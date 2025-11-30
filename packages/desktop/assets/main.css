@@ -1,0 +1,89 @@
+html {
+    --background-color: #E6E6E6;
+    --background-color-rgb: 230, 230, 230;
+    --route-outlet-background-color: #ffffff;
+
+    --player-bar-height: 5rem;
+
+    --navbar-full-width: 192px;
+    --navbar-collapsed-width: 72px;
+    --navbar-width: var(--navbar-collapsed-width);
+
+    --player-average-color-background: hsl(26, 60%, 60%);
+    --ym-background-color-primary-enabled-player: #999;
+
+    --ym-outline-color-primary-disabled: rgba(0,0,0,.1);
+
+    --space-s: 0.6rem;
+    --space-m: 0.75rem;
+    --space-xs: 0.5rem;
+    --space-l: 1.5rem;
+    --space-xl: 1.75rem;
+    --space-xxl: 2rem;
+
+    height: 100vh;
+    width: 100vw;
+
+}
+
+body {
+    background-color: var(--background-color);
+    color: #ffffff;
+    font-family: 'Helvetica', Tahoma, Geneva, Verdana, sans-serif;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+}
+
+#main {
+    width: 100%;
+    height: 100%;
+    /* box-sizing: border-box; */
+}
+
+#app-layout {
+    display: grid;
+    position: relative;
+    box-sizing: border-box;
+
+    grid-template-columns: var(--navbar-width) 1fr;
+    grid-template-rows: minmax(auto, calc(100% - var(--player-bar-height) - var(--space-m) - var(--space-m))) 1fr;
+    grid-template-areas: 
+        "navbar route-outlet"
+        "player-bar player-bar";
+    
+    height: 100%;
+    grid-column-gap: var(--space-m);
+    column-gap: var(--space-m);
+
+    padding-block-end:var(--space-m);
+    padding-block-start: var(--space-m);
+    padding-inline-end:var(--space-m);
+    padding-inline-start: var(--space-xs)
+    
+}
+
+#route-outlet {
+    display: flex;
+    overflow: hidden;
+    grid-area: route-outlet;
+
+    background-color: var(--route-outlet-background-color);
+    border: .0625rem solid var(--ym-outline-color-primary-disabled);
+
+    border-radius: 20px;
+    corner-shape: squircle;
+}
+
+#player {
+    margin-block-start: var(--space-m);
+    width: 100%;
+    
+    position: relative;
+    background-color: var(--player-average-color-background, var(--ym-background-color-primary-enabled-player));
+    display: flex;
+    justify-content: center;
+    
+    border-radius: 20px;
+    corner-shape: squircle;
+}

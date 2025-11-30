@@ -1,0 +1,29 @@
+.navbar-link {
+    --default-foreground-color: #666;
+    --active-foreground-color: #1a1a1a;
+
+    --icon-container-size: 1.5rem;
+    
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    color: var(--default-foreground-color);
+
+    text-decoration: none;
+
+    transition: color 0.2s ease;
+}
+
+.navbar-link-icon {
+    width: var(--icon-container-size);
+    height: var(--icon-container-size);
+}
+
+.navbar-link:hover {
+    color: var(--active-foreground-color);
+}
+
+.navbar-link.active {
+    color: var(--active-foreground-color);
+}

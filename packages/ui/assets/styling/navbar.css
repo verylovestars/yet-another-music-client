@@ -1,0 +1,112 @@
+#navbar {
+  grid-area: "navbar";
+
+  margin-top: 3rem;
+
+  --logo-color: rgb(211, 196, 23);
+
+  --top-fade-height: 1rem;
+  --bottom-fade-height: 1rem;
+
+  display: flex;
+  flex-direction: column;
+
+  align-items: center;
+  position: relative;
+
+  transition: width ease-in-out var(--navbar-collapse-duration);
+  width: var(--navbar-width);
+  grid-area: navbar;
+}
+
+#navbar .logo-container {
+  display: grid;
+  grid-template-areas: "logos";
+  position: relative;
+  color: var(--logo-color);
+}
+
+#navbar .logo-container .mini-logo {
+  justify-self: start;
+  position: relative;
+  grid-area: logos;
+}
+
+#navbar .navbar-links {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xl);
+
+  flex: 1;
+}
+
+#navbar .scrollable-content {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  padding-block-end:var(--bottom-fade-height);padding-block-start: var(--top-fade-height);
+  scroll-padding-block-end: var(--bottom-fade-height);
+  scroll-padding-block-start: var(--top-fade-height);
+  scrollbar-width: none;
+  transition: scrollbar-color .2s ease-in-out;
+  width: 100%;
+  
+}
+
+#navbar .scrollable-container {
+  margin-top: var(--space-xl);
+  display: flex;
+  width: 100%;
+  align-items: center;
+  height: 100%;
+  position: relative;
+  
+  scroll-padding-block-start: var(--top-fade-height);
+  scroll-padding-block-end: var(--top-fade-height);
+
+  padding-block-start: var(--top-fade-height);
+  padding-block-end: var(--top-fade-height);
+}
+
+#navbar .scrollable-container:before {
+  inset-block-start: 0;
+  content: "";
+  inset-inline-start: 0;
+  position: absolute;
+  width: 100%;
+  z-index: 2;
+  height: var(--top-fade-height);
+  background: linear-gradient(to top, var(--fade-color), rgb(var(--background-color-rgb), 1));
+
+
+}
+
+#navbar .scrollable-container:after {
+  inset-block-end: 0;
+  content: "";
+  inset-inline-start: 0;
+  position: absolute;
+  width: 100%;
+  z-index: 2;
+  height: var(--top-fade-height);
+  --fade-color: rgba(var(--background-color-rgb), 0);
+  background: linear-gradient(to bottom, var(--fade-color), rgb(var(--background-color-rgb), 1));
+
+}
+
+#navbar .navbar-footer {
+  padding-block-start: var(--top-fade-height);
+  padding-block-end: var(--top-fade-height);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+:where(svg:not([fill])) {
+  fill: currentcolor;
+}
