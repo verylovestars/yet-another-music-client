@@ -1,5 +1,5 @@
-html {
-    --background-color: #E6E6E6;
+:root {
+    --background-color: #e6e6e6;
     --background-color-rgb: 230, 230, 230;
     --route-outlet-background-color: #ffffff;
 
@@ -10,26 +10,42 @@ html {
     --navbar-width: var(--navbar-collapsed-width);
 
     --player-average-color-background: hsl(26, 60%, 60%);
-    --ym-background-color-primary-enabled-player: #999;
+    --background-color-primary-enabled-player: #999;
 
-    --ym-outline-color-primary-disabled: rgba(0,0,0,.1);
+    --outline-color-primary-disabled: rgba(0, 0, 0, 0.1);
+
+    --primary-color: #fed42b;
 
     --space-s: 0.6rem;
     --space-m: 0.75rem;
     --space-xs: 0.5rem;
+    --space-xxs: 0.25rem;
     --space-l: 1.5rem;
     --space-xl: 1.75rem;
     --space-xxl: 2rem;
 
+    --radius-size-xs: 0.25rem;
+    --radius-size-s: 0.375rem;
+    --radius-size-m: 0.5rem;
+    --radius-size-l: 0.75rem;
+    --radius-size-xl: 1rem;
+    --radius-size-xxl: 1.5rem;
+    --radius-size-xxxl: 6.25rem;
+    --radius-size-round: 50%;
+
+    --icon-size: 2.5rem;
+    --icon-size-xxs: 1.25rem;
+}
+
+html {
     height: 100vh;
     width: 100vw;
-
 }
 
 body {
     background-color: var(--background-color);
     color: #ffffff;
-    font-family: 'Helvetica', Tahoma, Geneva, Verdana, sans-serif;
+    font-family: "Helvetica", Tahoma, Geneva, Verdana, sans-serif;
     width: 100%;
     height: 100%;
     margin: 0;
@@ -46,21 +62,23 @@ body {
     position: relative;
     box-sizing: border-box;
 
+    row-gap: var(--space-m);
     grid-template-columns: var(--navbar-width) 1fr;
-    grid-template-rows: minmax(auto, calc(100% - var(--player-bar-height) - var(--space-m) - var(--space-m))) 1fr;
-    grid-template-areas: 
+    grid-template-rows:
+        minmax(auto, calc(100% - var(--player-bar-height) - var(--space-m)))
+        var(--player-bar-height);
+    grid-template-areas:
         "navbar route-outlet"
         "player-bar player-bar";
-    
+
     height: 100%;
     grid-column-gap: var(--space-m);
     column-gap: var(--space-m);
 
-    padding-block-end:var(--space-m);
+    padding-block-end: var(--space-m);
     padding-block-start: var(--space-m);
-    padding-inline-end:var(--space-m);
-    padding-inline-start: var(--space-xs)
-    
+    padding-inline-end: var(--space-m);
+    padding-inline-start: var(--space-xs);
 }
 
 #route-outlet {
@@ -69,21 +87,17 @@ body {
     grid-area: route-outlet;
 
     background-color: var(--route-outlet-background-color);
-    border: .0625rem solid var(--ym-outline-color-primary-disabled);
+    border: 0.0625rem solid var(--outline-color-primary-disabled);
 
-    border-radius: 20px;
+    border-radius: var(--radius-size-xl);
     corner-shape: squircle;
 }
 
-#player {
-    margin-block-start: var(--space-m);
+#player-section {
+    /* margin-block-start: var(--space-m); */
     width: 100%;
-    
+
     position: relative;
-    background-color: var(--player-average-color-background, var(--ym-background-color-primary-enabled-player));
-    display: flex;
-    justify-content: center;
-    
-    border-radius: 20px;
-    corner-shape: squircle;
+
+    grid-area: player-bar;
 }

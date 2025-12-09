@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 pub fn Collection() -> Element {
     rsx! {
         div {
-            
+
         }
 
     }

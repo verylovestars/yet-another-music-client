@@ -4,6 +4,8 @@ use dioxus::prelude::*;
 use ui::{Navbar, NavbarLink};
 use views::{Collection, Home};
 
+mod features;
+
 mod views;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -17,6 +19,7 @@ enum Route {
 }
 
 const MAIN_CSS: Asset = asset!("/assets/main.css");
+const BASE_CSS: Asset = asset!("/assets/base.css");
 
 fn main() {
     dioxus::LaunchBuilder::new()
@@ -39,7 +42,9 @@ fn App() -> Element {
 
     rsx! {
         // Global app resources
+        document::Link { rel: "stylesheet", href: BASE_CSS }
         document::Link { rel: "stylesheet", href: MAIN_CSS }
+
 
         Router::<Route> {}
     }
@@ -74,17 +79,9 @@ fn AppLayout() -> Element {
             }
 
             div {
-                id: "player",
-                grid_area: "player-bar",
+                id: "player-section",
 
-                div {
-                    id: "player-bar",
-                    height: "var(--player-bar-height)",
-
-                    div {
-                        id: "player-bar-inner",
-                    }
-                }
+                features::Player {}
             }
         }
     }

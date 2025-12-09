@@ -1,9 +1,9 @@
+use crate::icons::{Icon, IconData};
 use dioxus::prelude::*;
-use dioxus::router::navigation::{NavigationTarget};
-use crate::icons::{IconData, Icon};
+use dioxus::router::navigation::NavigationTarget;
 
 #[derive(Props, PartialEq, Clone)]
-pub struct NavbarLinkProps  {
+pub struct NavbarLinkProps {
     #[props(into)]
     to: NavigationTarget,
     #[props(into)]
@@ -22,13 +22,13 @@ pub fn NavbarLink(props: NavbarLinkProps) -> Element {
             to: props.to,
             class: "navbar-link",
             active_class: "active",
-            
+
             Icon {
                 data: props.icon_data,
                 size: "1.5rem",
                 color: "currentColor",
             }
-            
+
             {props.caption}
         }
     }
