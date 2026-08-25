@@ -1,0 +1,32 @@
+schema: spec-driven
+
+context: |
+  Rust cargo workspace, edition 2024. Desktop music client (Yandex Music).
+  UI framework: GPUI 0.2.x (Zed's GPU-accelerated Rust UI) + gpui-component 0.5.x.
+  Not a web stack — no DOM, no CSS, no reactivity graph.
+
+  Workspace layout:
+    packages/desktop/  binary: window setup, routes, feature views
+    packages/ui/       shared widgets, design tokens, embedded assets (rust-embed)
+    packages/ymapi/    Yandex Music API client
+    tools/icons/       sprite sheet + extraction script
+
+  Run: cargo run -p desktop
+  Check: cargo check --workspace / cargo clippy --workspace
+
+  Conventions (see AGENTS.md for full detail):
+  - State lives in Entity<T>; mutation requires cx.notify() to redraw.
+  - Stateless pieces are RenderOnce structs deriving IntoElement, not entities.
+  - Styling is a Tailwind-flavoured builder API on elements, not stylesheets.
+    Design tokens in ui::theme.
+  - Interactive elements need a stable .id(..).
+  - Assets resolved by path through ui::Assets; every icon is its own svg file.
+
+rules:
+  proposal:
+    - State which workspace package(s) the change touches.
+  design:
+    - Note GPUI constraints that shape the design (no z-index, no position:sticky,
+      no backdrop filter, alpha-mask svg tinting).
+  tasks:
+    - Each task must be verifiable with cargo check/clippy or a manual run of the app.
