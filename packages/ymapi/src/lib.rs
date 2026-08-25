@@ -1,31 +1,32 @@
-use reqwest;
-use url::ParseError;
+use anyhow::Result;
+
 mod config;
-use serde;
+
+pub use config::{Config, DEFAULT_BASE_URL, get_config};
 
 pub struct YMApi {
     client: reqwest::Client,
-    config: config::Config,
+    config: Config,
 }
 
 impl YMApi {
-    pub fn new() -> Result<Self, ParseError> {
-        let client = reqwest::Client::new();
+    /// Build a client using credentials from the environment (see `.env.example`).
+    pub fn new() -> Result<Self> {
+        Ok(Self::with_config(Config::from_env()?))
+    }
 
-        let config = config::Config::new(None, None, None);
-        Ok(Self { client, config })
+    pub fn with_config(config: Config) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            config,
+        }
     }
 
     pub fn build_url(&self, path: &str) -> String {
-        return self.config.base_url.clone() + path;
+        self.config.base_url.clone() + path
     }
 
-    pub async fn get_token_data(
-        &self,
-        username: &String,
-        password: &String,
-    ) -> Result<String, reqwest::Error> {
-        // let url = self.build_url("/token");
+    pub async fn get_token_data(&self, username: &str, password: &str) -> Result<String> {
         let response = self
             .client
             .post("https://oauth.yandex.ru/token")
@@ -41,9 +42,7 @@ impl YMApi {
             .send()
             .await?;
 
-        let text = response.text().await?;
-
-        Ok(text)
+        Ok(response.text().await?)
     }
 }
 
@@ -51,32 +50,30 @@ impl YMApi {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_get_token_data() {
-        let ymapi = YMApi::new().unwrap();
-
-        let username = String::from("REDACTED_EMAIL");
-        let password = String::from("REDACTED_PASSWORD");
-
-        // This will make an actual HTTP request, so it might fail in CI
-        // For a real test, you'd want to mock the HTTP client
-        match ymapi.get_token_data(&username, &password).await {
-            Ok(token_data) => {
-                println!("{}", token_data);
-                assert!(!token_data.is_empty());
-            }
-            Err(e) => {
-                // This test might fail if the API is unreachable or credentials are invalid
-                // In a real scenario, you'd mock the HTTP client
-                println!("API call failed (expected in test environment): {:?}", e);
-            }
-        }
+    #[test]
+    fn test_build_url() {
+        let api = YMApi::with_config(Config::new(None, "test-id", "test-secret"));
+        assert_eq!(
+            api.build_url("/token"),
+            "https://api.music.yandex.net:443/token"
+        );
     }
 
+    /// Live network test. Opt in with `cargo test -p ymapi -- --ignored` after
+    /// setting YM_CLIENT_ID / YM_CLIENT_SECRET / YM_TEST_USERNAME / YM_TEST_PASSWORD.
     #[tokio::test]
-    async fn test_build_url() {
-        let ymapi = YMApi::new().unwrap();
-        let url = ymapi.build_url("/token");
-        assert_eq!(url, "https://api.music.yandex.net:443/token");
+    #[ignore = "hits the live Yandex OAuth endpoint and needs credentials"]
+    async fn test_get_token_data() {
+        let api = YMApi::new().expect("YM_CLIENT_ID / YM_CLIENT_SECRET must be set");
+
+        let username = std::env::var("YM_TEST_USERNAME").expect("YM_TEST_USERNAME must be set");
+        let password = std::env::var("YM_TEST_PASSWORD").expect("YM_TEST_PASSWORD must be set");
+
+        let token_data = api
+            .get_token_data(&username, &password)
+            .await
+            .expect("token request failed");
+
+        assert!(!token_data.is_empty());
     }
 }
