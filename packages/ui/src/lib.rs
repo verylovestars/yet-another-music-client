@@ -1,22 +1,25 @@
 //! This crate contains all shared UI for the workspace.
 
-mod hero;
-pub use hero::Hero;
+mod assets;
+pub use assets::Assets;
 
-mod navbar;
-pub use navbar::Navbar;
+pub mod theme;
+pub use theme::*;
 
-mod icons;
-pub use icons::{gravity_ui, Icon};
+mod styled;
+pub use styled::FlexExt;
 
-mod link;
-pub use link::NavbarLink;
+mod icon;
+pub use icon::AppIcon;
 
 mod avatar;
 pub use avatar::Avatar;
 
-mod icon_button;
-pub use icon_button::*;
+mod navbar;
+pub use navbar::{NavLink, Navbar};
 
-mod sprite;
-pub use sprite::*;
+mod icon_button;
+pub use icon_button::IconButton;
+
+mod page;
+pub use page::*;

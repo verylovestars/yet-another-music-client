@@ -2,14 +2,16 @@
 resolver = "2"
 members = [
     "packages/ui",
-    "packages/web",
     "packages/desktop",
-    "packages/mobile",
     "packages/ymapi",
 ]
 
 [workspace.dependencies]
-dioxus = { version = "0.7.1" }
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+
+anyhow = "1.0"
+rust-embed = "8.7"
 
 # workspace
 ui = { path = "packages/ui" }

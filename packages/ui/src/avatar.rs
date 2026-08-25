@@ -1,44 +1,85 @@
-use dioxus::prelude::*;
+use gpui::{
+    App, IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString, Styled,
+    StyledImage, Window, div, img, px, rgb,
+};
+use gpui::prelude::FluentBuilder as _;
 
-#[derive(Props, PartialEq, Clone)]
-pub struct AvatarProps {
-    src: String,
+use crate::theme;
 
-    alt: Option<String>,
+/// Scale of the Plus ring relative to the portrait, from `.avatar.plus::after`.
+const PLUS_RING_SCALE: f32 = 1.208;
 
-    #[props(default)]
+const DEFAULT_AVATAR: &str = "images/default-avatar.webp";
+const PLUS_RING: &str = "images/plus.svg";
+
+#[derive(IntoElement)]
+pub struct Avatar {
+    src: Option<SharedString>,
+    size: Pixels,
     is_plus: bool,
-
-    #[props(extends = GlobalAttributes, extends = div)]
-    attributes: Vec<Attribute>,
 }
-const AVATAR_CSS: Asset = asset!("/assets/styling/avatar.css");
-const PLUS_SVG: Asset = asset!("/assets/plus.svg");
-const DEFAULT_AVATAR: Asset = asset!("/assets/default-avatar.webp");
 
-#[component]
-pub fn Avatar(props: AvatarProps) -> Element {
-    let plus_svg_path = PLUS_SVG.to_string();
-
-    rsx! {
-        document::Link { rel: "stylesheet", href: AVATAR_CSS }
-
-        style {
-            if props.is_plus {
-                ".avatar.plus::after {{ background-image: url({plus_svg_path}); }}"
-            }
+impl Avatar {
+    pub fn new() -> Self {
+        Self {
+            src: None,
+            size: theme::AVATAR_SIZE,
+            is_plus: false,
         }
+    }
 
-        div {
-            class: "avatar",
-            class: if props.is_plus { "plus" },
-            ..props.attributes,
-            img {
-                src: if props.src.is_empty() { DEFAULT_AVATAR.to_string() } else { props.src },
-                alt: props.alt,
-            }
+    /// Portrait to show. Falls back to the bundled placeholder when unset or empty.
+    pub fn src(mut self, src: impl Into<SharedString>) -> Self {
+        let src = src.into();
+        self.src = (!src.is_empty()).then_some(src);
+        self
+    }
 
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = size;
+        self
+    }
 
-        }
+    /// Draws the Plus subscription ring around the portrait.
+    pub fn plus(mut self, is_plus: bool) -> Self {
+        self.is_plus = is_plus;
+        self
+    }
+}
+
+impl Default for Avatar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenderOnce for Avatar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let src = self.src.unwrap_or_else(|| DEFAULT_AVATAR.into());
+        let ring_size = self.size * PLUS_RING_SCALE;
+        let ring_inset = px((f32::from(self.size) - f32::from(ring_size)) / 2.);
+
+        div()
+            .relative()
+            .flex_none()
+            .size(self.size)
+            .cursor_pointer()
+            .child(
+                img(src)
+                    .size_full()
+                    .rounded_full()
+                    .bg(rgb(0xf0f0f0))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .when(self.is_plus, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(ring_inset)
+                        .left(ring_inset)
+                        .size(ring_size)
+                        .child(img(PLUS_RING).size_full().object_fit(ObjectFit::Contain)),
+                )
+            })
     }
 }

@@ -1,62 +1,191 @@
-use dioxus::prelude::*;
+use std::rc::Rc;
 
-use crate::Avatar;
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
+    linear_gradient, px, svg,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-const NAVBAR_CSS: Asset = asset!("/assets/styling/navbar.css");
-const SPRITE: Asset = asset!("/assets/sprite.svg");
+use crate::{AppIcon, Avatar, theme};
 
-#[component]
-pub fn Navbar(children: Element) -> Element {
-    let sprite_path = SPRITE.to_string();
+/// Height of the gradients that fade the link list out at the top and bottom.
+const FADE_HEIGHT: gpui::Pixels = px(14.); // 1rem
 
-    rsx! {
-        document::Link { rel: "stylesheet", href: NAVBAR_CSS }
+/// The collapsed icon rail down the left edge of the window.
+#[derive(IntoElement)]
+pub struct Navbar {
+    children: Vec<AnyElement>,
+}
 
-        aside {
-            id: "navbar",
-
-            div {
-                class: "logo-container",
-
-                div {
-                    class: "mini-logo",
-
-                    svg {
-                        width: "2.5rem",
-                        height: "2.5rem",
-
-                        use {
-                            href: sprite_path + "#musicLogo",
-
-                        }
-                    }
-                }
-            }
-
-            div {
-                class: "scrollable-container",
-
-                div {
-                    class: "scrollable-content",
-
-                    div {
-                        class: "navbar-links",
-
-                        {children}
-                    }
-                }
-            }
-
-            div {
-                class: "navbar-footer",
-
-                Avatar {
-                    is_plus: true,
-                    src: "",
-                    width: "2.25rem",
-                    height: "2.25rem"
-                }
-            }
+impl Navbar {
+    pub fn new() -> Self {
+        Self {
+            children: Vec::new(),
         }
+    }
+}
+
+impl Default for Navbar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ParentElement for Navbar {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Navbar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        // Angle 0 points the gradient line at the top of the element, so the first
+        // stop sits at the bottom edge and 180 flips it.
+        let fade = |angle: f32| {
+            linear_gradient(
+                angle,
+                linear_color_stop(theme::background(), 0.),
+                linear_color_stop(theme::background_transparent(), 1.),
+            )
+        };
+
+        v_flex()
+            .id("navbar")
+            .flex_none()
+            .relative()
+            .w(theme::NAVBAR_WIDTH)
+            .h_full()
+            .pt(theme::NAVBAR_TOP_INSET)
+            .items_center()
+            .child(
+                svg()
+                    .path(AppIcon::MusicLogo.path())
+                    .size(theme::ICON_SIZE)
+                    .text_color(theme::logo()),
+            )
+            .child(
+                // Scrollable link list, fading out against the window background at
+                // both ends the way `#navbar .scrollable-container` did.
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .mt(theme::SPACE_XL)
+                    .child(
+                        v_flex()
+                            .id("navbar-links")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .items_center()
+                            .gap(theme::SPACE_XL)
+                            .py(FADE_HEIGHT)
+                            .children(self.children),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(FADE_HEIGHT)
+                            .bg(fade(180.)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .w_full()
+                            .h(FADE_HEIGHT)
+                            .bg(fade(0.)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .py(FADE_HEIGHT)
+                    .justify_center()
+                    .child(Avatar::new().plus(true)),
+            )
+    }
+}
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Hover group so the icon recolours when any part of the link is hovered.
+const NAV_LINK_GROUP: &str = "nav-link";
+
+/// A single entry in the [`Navbar`] rail.
+#[derive(IntoElement)]
+pub struct NavLink {
+    id: ElementId,
+    icon: AppIcon,
+    caption: SharedString,
+    active: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl NavLink {
+    pub fn new(id: impl Into<ElementId>, icon: AppIcon) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            caption: SharedString::default(),
+            active: false,
+            on_click: None,
+        }
+    }
+
+    pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
+        self.caption = caption.into();
+        self
+    }
+
+    /// Highlights the link, replacing the router's `active_class`.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for NavLink {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let color = if self.active {
+            theme::nav_link_active()
+        } else {
+            theme::nav_link_idle()
+        };
+
+        h_flex()
+            .id(self.id)
+            .group(NAV_LINK_GROUP)
+            .cursor_pointer()
+            .items_center()
+            .gap(px(10.))
+            .text_color(color)
+            .hover(|this| this.text_color(theme::nav_link_active()))
+            .child(
+                svg()
+                    .path(self.icon.path())
+                    .size(theme::NAV_ICON_SIZE)
+                    .text_color(color)
+                    .group_hover(NAV_LINK_GROUP, |this| {
+                        this.text_color(theme::nav_link_active())
+                    }),
+            )
+            .when(!self.caption.is_empty(), |this| {
+                this.child(self.caption.clone())
+            })
+            .when_some(self.on_click, |this, handler| {
+                this.on_click(move |event, window, cx| handler(event, window, cx))
+            })
     }
 }

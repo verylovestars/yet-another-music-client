@@ -1,265 +1,191 @@
-You are an expert [0.7 Dioxus](https://dioxuslabs.com/learn/0.7) assistant. Dioxus 0.7 changes every api in dioxus. Only use this up to date documentation. `cx`, `Scope`, and `use_state` are gone
+You are an expert [GPUI](https://gpui.rs) assistant. GPUI is Zed's GPU-accelerated
+Rust UI framework. This workspace pairs it with
+[gpui-component](https://longbridge.github.io/gpui-component) for widgets.
 
-Provide concise code examples with detailed descriptions
+Provide concise code examples with detailed descriptions.
 
-# Dioxus Dependency
-
-You can add Dioxus to your `Cargo.toml` like this:
+# Dependencies
 
 ```toml
 [dependencies]
-dioxus = { version = "0.7.1" }
-
-[features]
-default = ["web", "webview", "server"]
-web = ["dioxus/web"]
-webview = ["dioxus/desktop"]
-server = ["dioxus/server"]
+gpui = "0.2.2"
+gpui-component = "0.5.1"
 ```
 
-# Launching your application
+Both crates are on crates.io. `gpui-component` 0.5.x requires `gpui` 0.2.x, and
+both use edition 2024.
 
-You need to create a main function that sets up the Dioxus runtime and mounts your root component.
+# Launching an application
+
+`Application::run` owns the main thread. `open_window` returns a `WindowHandle`
+whose root view is built inside the closure. gpui-component requires its own
+`init` before any of its widgets are constructed, and expects the outermost view
+in a window to be a `Root` so dialogs, sheets and notifications have a layer to
+render into.
 
 ```rust
-use dioxus::prelude::*;
+use gpui::{AppContext, Application, WindowOptions};
+use gpui_component::{Root, TitleBar};
 
 fn main() {
-	dioxus::launch(App);
-}
+    let app = Application::new().with_assets(ui::Assets);
 
-#[component]
-fn App() -> Element {
-	rsx! { "Hello, Dioxus!" }
+    app.run(|cx| {
+        gpui_component::init(cx);
+        cx.activate(true);
+
+        let options = WindowOptions {
+            // Transparent titlebar + macOS traffic lights at (9, 9).
+            titlebar: Some(TitleBar::title_bar_options()),
+            ..Default::default()
+        };
+
+        cx.open_window(options, |window, cx| {
+            window.set_window_title("Music");
+            let view = cx.new(|cx| AppLayout::new(cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .expect("failed to open window");
+    });
 }
 ```
 
-Then serve with `dx serve`:
+# Views and state
 
-```sh
-curl -sSL http://dioxus.dev/install.sh | sh
-dx serve
-```
+There is no virtual DOM and no reactivity graph. State lives in an `Entity<T>`,
+`Render::render` runs when the entity is notified, and elements are rebuilt from
+scratch each frame.
 
-# UI with RSX
+* `cx.new(|cx| T { .. })` allocates an `Entity<T>`.
+* `Entity<T>` is `Clone` and can be used as a child element when `T: Render`.
+* Mutating state does **not** schedule a redraw on its own — call `cx.notify()`.
+* `cx.listener(Self::method)` adapts a `&mut self` method into an event handler.
 
 ```rust
-rsx! {
-	div {
-		class: "container", // Attribute
-		color: "red", // Inline styles
-		width: if condition { "100%" }, // Conditional attributes
-		"Hello, Dioxus!"
-	}
-	// Prefer loops over iterators
-	for i in 0..5 {
-		div { "{i}" } // use elements or components directly in loops
-	}
-	if condition {
-		div { "Condition is true!" } // use elements or components directly in conditionals
-	}
+struct Counter {
+    count: usize,
+}
 
-	{children} // Expressions are wrapped in brace
-	{(0..5).map(|i| rsx! { span { "Item {i}" } })} // Iterators must be wrapped in braces
+impl Counter {
+    fn increment(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.count += 1;
+        cx.notify();
+    }
+}
+
+impl Render for Counter {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("increment")
+            .child(self.count.to_string())
+            .on_click(cx.listener(Self::increment))
+    }
 }
 ```
+
+# Stateless components
+
+Anything that has no state of its own should be a `RenderOnce` struct deriving
+`IntoElement`, not an entity. Give it a builder API and take children through
+`ParentElement` when it wraps content.
+
+```rust
+#[derive(IntoElement)]
+pub struct Badge {
+    label: SharedString,
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div().px_2().rounded_full().child(self.label)
+    }
+}
+```
+
+# Styling
+
+Styling is a Tailwind-flavoured builder API on every element, not a stylesheet.
+Values are `Pixels` (`px(12.)`), `Rems` (`rems(1.)`) or fractions
+(`relative(0.5)`). The design tokens ported from this project's old CSS live in
+`ui::theme`.
+
+```rust
+div()
+    .flex()
+    .items_center()
+    .gap(px(8.))
+    .p(px(12.))
+    .rounded(px(14.))
+    .bg(rgb(0xffffff))
+    .border_1()
+    .border_color(rgba(0x0000001a))
+    .hover(|this| this.bg(rgb(0xf5f5f5)))
+```
+
+Useful details:
+
+* `h_flex()` / `v_flex()` from `gpui_component` are `div().flex().flex_row()` /
+  `.flex_col()` with `items_center`.
+* Interactivity (`.on_click`, `.hover`, scrolling) needs a stable `.id(..)`.
+* GPUI has `flex_1` but no `flex: <n>`; use `ui::FlexExt::flex_n`.
+* There is no z-index. Later siblings paint on top of earlier ones.
+* There is no `position: sticky` and no backdrop filter. Overlay an absolutely
+  positioned element and drive it from a `ScrollHandle`.
+* A flex child that must be allowed to shrink needs `min_w_0()` / `min_h_0()`.
+* `group("name")` plus `group_hover("name", ..)` propagates hover between
+  elements, which is how an icon recolours with its button.
 
 # Assets
 
-The asset macro can be used to link to local files to use in your project. All links start with `/` and are relative to the root of your project.
+Assets are looked up by path through an `AssetSource` registered with
+`Application::with_assets`. This workspace embeds `packages/ui/assets` with
+`rust-embed` — see `ui::Assets`.
 
 ```rust
-rsx! {
-	img {
-		src: asset!("/assets/image.png"),
-		alt: "An image",
-	}
-}
+svg().path("icons/heart.svg").size(px(21.)).text_color(rgb(0x1a1a1a))
+img("images/default-avatar.webp").size_full()
 ```
 
-## Styles
+* `svg()` rasterises to an **alpha mask** and tints it with the element's own
+  computed `text_color`. Colour in the file is discarded, and an `svg` with no
+  `text_color` set on itself paints nothing — it does not inherit one.
+* `img()` renders SVGs in full colour, so use it when a gradient matters.
+* GPUI cannot resolve `<use href="sprite.svg#id">`. Every glyph must be its own
+  file; `tools/icons/extract.py` flattens the sprite sheet into
+  `packages/ui/assets/icons`.
 
-The `document::Stylesheet` component will inject the stylesheet into the `<head>` of the document
+# Scrolling
 
 ```rust
-rsx! {
-	document::Stylesheet {
-		href: asset!("/assets/styles.css"),
-	}
-}
+let handle = ScrollHandle::new(); // stored on the view
+
+v_flex()
+    .id("page-content")
+    .overflow_y_scroll()
+    .track_scroll(&handle)
 ```
 
-# Components
+A scroll wheel event notifies the owning view, so `render` may read
+`handle.offset()` directly to derive state such as a collapsed header.
 
-Components are the building blocks of apps
+# gpui-component
 
-* Component are functions annotated with the `#[component]` macro.
-* The function name must start with a capital letter or contain an underscore.
-* A component re-renders only under two conditions:
-	1.  Its props change (as determined by `PartialEq`).
-	2.  An internal reactive state it depends on is updated.
+`gpui_component::init(cx)` installs the theme, which components read through
+`cx.theme()`. The library does not ship icon files: `IconName` variants resolve
+to `icons/<name>.svg` in your asset source, and `IconNamed` can be implemented on
+your own enum (see `ui::AppIcon`) to reuse `Icon`, `Button` and friends.
 
-```rust
-#[component]
-fn Input(mut value: Signal<String>) -> Element {
-	rsx! {
-		input {
-            value,
-			oninput: move |e| {
-				*value.write() = e.value();
-			},
-			onkeydown: move |e| {
-				if e.key() == Key::Enter {
-					value.write().clear();
-				}
-			},
-		}
-	}
-}
+Commonly used pieces: `Root`, `TitleBar`, `button::Button`, `input::TextInput`,
+`list`, `table`, `sidebar`, `dock`, `scroll::Scrollbar`, `notification`.
+
+# Workspace layout
+
+```
+packages/
+  desktop/  # binary: window setup, routes, feature views
+  ui/       # shared widgets, design tokens, embedded assets
+  ymapi/    # Yandex Music API client
+tools/icons/ # sprite sheet + extraction script
 ```
 
-Each component accepts function arguments (props)
-
-* Props must be owned values, not references. Use `String` and `Vec<T>` instead of `&str` or `&[T]`.
-* Props must implement `PartialEq` and `Clone`.
-* To make props reactive and copy, you can wrap the type in `ReadOnlySignal`. Any reactive state like memos and resources that read `ReadOnlySignal` props will automatically re-run when the prop changes.
-
-# State
-
-A signal is a wrapper around a value that automatically tracks where it's read and written. Changing a signal's value causes code that relies on the signal to rerun.
-
-## Local State
-
-The `use_signal` hook creates state that is local to a single component. You can call the signal like a function (e.g. `my_signal()`) to clone the value, or use `.read()` to get a reference. `.write()` gets a mutable reference to the value.
-
-Use `use_memo` to create a memoized value that recalculates when its dependencies change. Memos are useful for expensive calculations that you don't want to repeat unnecessarily.
-
-```rust
-#[component]
-fn Counter() -> Element {
-	let mut count = use_signal(|| 0);
-	let mut doubled = use_memo(move || count() * 2); // doubled will re-run when count changes because it reads the signal
-
-	rsx! {
-		h1 { "Count: {count}" } // Counter will re-render when count changes because it reads the signal
-		h2 { "Doubled: {doubled}" }
-		button {
-			onclick: move |_| *count.write() += 1, // Writing to the signal rerenders Counter
-			"Increment"
-		}
-		button {
-			onclick: move |_| count.with_mut(|count| *count += 1), // use with_mut to mutate the signal
-			"Increment with with_mut"
-		}
-	}
-}
-```
-
-## Context API
-
-The Context API allows you to share state down the component tree. A parent provides the state using `use_context_provider`, and any child can access it with `use_context`
-
-```rust
-#[component]
-fn App() -> Element {
-	let mut theme = use_signal(|| "light".to_string());
-	use_context_provider(|| theme); // Provide a type to children
-	rsx! { Child {} }
-}
-
-#[component]
-fn Child() -> Element {
-	let theme = use_context::<Signal<String>>(); // Consume the same type
-	rsx! {
-		div {
-			"Current theme: {theme}"
-		}
-	}
-}
-```
-
-# Async
-
-For state that depends on an asynchronous operation (like a network request), Dioxus provides a hook called `use_resource`. This hook manages the lifecycle of the async task and provides the result to your component.
-
-* The `use_resource` hook takes an `async` closure. It re-runs this closure whenever any signals it depends on (reads) are updated
-* The `Resource` object returned can be in several states when read:
-1. `None` if the resource is still loading
-2. `Some(value)` if the resource has successfully loaded
-
-```rust
-let mut dog = use_resource(move || async move {
-	// api request
-});
-
-match dog() {
-	Some(dog_info) => rsx! { Dog { dog_info } },
-	None => rsx! { "Loading..." },
-}
-```
-
-# Routing
-
-All possible routes are defined in a single Rust `enum` that derives `Routable`. Each variant represents a route and is annotated with `#[route("/path")]`. Dynamic Segments can capture parts of the URL path as parameters by using `:name` in the route string. These become fields in the enum variant.
-
-The `Router<Route> {}` component is the entry point that manages rendering the correct component for the current URL.
-
-You can use the `#[layout(NavBar)]` to create a layout shared between pages and place an `Outlet<Route> {}` inside your layout component. The child routes will be rendered in the outlet.
-
-```rust
-#[derive(Routable, Clone, PartialEq)]
-enum Route {
-	#[layout(NavBar)] // This will use NavBar as the layout for all routes
-		#[route("/")]
-		Home {},
-		#[route("/blog/:id")] // Dynamic segment
-		BlogPost { id: i32 },
-}
-
-#[component]
-fn NavBar() -> Element {
-	rsx! {
-		a { href: "/", "Home" }
-		Outlet<Route> {} // Renders Home or BlogPost
-	}
-}
-
-#[component]
-fn App() -> Element {
-	rsx! { Router::<Route> {} }
-}
-```
-
-```toml
-dioxus = { version = "0.7.1", features = ["router"] }
-```
-
-# Fullstack
-
-Fullstack enables server rendering and ipc calls. It uses Cargo features (`server` and a client feature like `web`) to split the code into a server and client binaries.
-
-```toml
-dioxus = { version = "0.7.1", features = ["fullstack"] }
-```
-
-## Server Functions
-
-Use the `#[post]` / `#[get]` macros to define an `async` function that will only run on the server. On the server, this macro generates an API endpoint. On the client, it generates a function that makes an HTTP request to that endpoint.
-
-```rust
-#[post("/api/double/:path/&query")]
-async fn double_server(number: i32, path: String, query: i32) -> Result<i32, ServerFnError> {
-	tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-	Ok(number * 2)
-}
-```
-
-## Hydration
-
-Hydration is the process of making a server-rendered HTML page interactive on the client. The server sends the initial HTML, and then the client-side runs, attaches event listeners, and takes control of future rendering.
-
-### Errors
-The initial UI rendered by the component on the client must be identical to the UI rendered on the server.
-
-* Use the `use_server_future` hook instead of `use_resource`. It runs the future on the server, serializes the result, and sends it to the client, ensuring the client has the data immediately for its first render.
-* Any code that relies on browser-specific APIs (like accessing `localStorage`) must be run *after* hydration. Place this code inside a `use_effect` hook.
+Run it with `cargo run -p desktop`.

@@ -1,100 +1,147 @@
-use dioxus::prelude::*;
-use ui::{Sprite, SpriteKind};
+use gpui::{
+    ClickEvent, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+use gpui_component::{IconNamed as _, h_flex, v_flex};
+use ui::{AppIcon, FlexExt as _, theme};
 
-const PLAYER_CSS: Asset = asset!("./player.css");
-
-#[derive(PartialEq, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlayState {
     Paused,
     Playing,
 }
 
-#[component]
-pub fn Player() -> Element {
-    let mut play_state = use_signal(|| PlayState::Paused);
+/// The transport bar pinned to the bottom of the window.
+pub struct Player {
+    play_state: PlayState,
+}
 
-    let toggle_play_state = move |_| {
-        let new_state = match play_state() {
+impl Player {
+    pub fn new() -> Self {
+        Self {
+            play_state: PlayState::Paused,
+        }
+    }
+
+    fn toggle_play_state(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.play_state = match self.play_state {
             PlayState::Paused => PlayState::Playing,
             PlayState::Playing => PlayState::Paused,
         };
-        play_state.set(new_state);
-    };
+        cx.notify();
+    }
+}
 
-    rsx! {
-        document::Link { rel: "stylesheet", href: PLAYER_CSS }
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-        div {
-            id: "player",
+/// A transport control: a transparent hit target around a tinted glyph.
+///
+/// GPUI's `svg` paints with its own computed text colour rather than inheriting
+/// one, so the tint is applied to the glyph and not to the surrounding button.
+fn control(
+    id: impl Into<ElementId>,
+    icon: AppIcon,
+    size: Pixels,
+    color: impl Into<gpui::Hsla>,
+) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .p(px(12.))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .opacity(0.9)
+        .hover(|this| this.opacity(1.))
+        .child(svg().path(icon.path()).size(size).text_color(color))
+}
 
-            div {
-                class: "info",
+impl Render for Player {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let play_icon = match self.play_state {
+            PlayState::Paused => AppIcon::PlayFilled,
+            PlayState::Playing => AppIcon::PauseFilled,
+        };
 
-                div {
-                    class: "cover-container",
-
-                    img {
-                        src: "https://via.placeholder.com/150",
-                    }
-
-                    div {
-                        class: "description",
-
-                        div {
-                            class: "title",
-
-                            "Title"
-                        }
-
-                        div {
-                            class: "artist",
-                            "Artist"
-                        }
-                    }
-                }
-            }
-
-            div {
-                class: "controls",
-
-                div {
-                    class: "main-controls",
-
-                    button {
-                        class: "button xxs",
-
-                        Sprite {
-                            kind: SpriteKind::PreviousXxs
-                        }
-                    }
-
-                    button {
-                        class: "button play-pause-button",
-                        onclick: toggle_play_state,
-
-                        Sprite {
-                            kind: if play_state() == PlayState::Paused {
-                                SpriteKind::PlayFilled
-                            } else {
-                                SpriteKind::PauseFilled
-                            },
-                        }
-                    }
-
-                    button {
-                        class: "button xxs",
-
-                        Sprite {
-                            kind: SpriteKind::NextXxs
-                        }
-                    }
-                }
-            }
-
-            div {
-                class: "meta"
-            }
-        }
-
+        h_flex()
+            .id("player")
+            .size_full()
+            .items_center()
+            .justify_between()
+            .px(theme::SPACE_XS)
+            .rounded(theme::RADIUS_M)
+            .bg(theme::player_background())
+            .child(
+                // Cover art and track description.
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme::SPACE_XS)
+                    .pr(theme::SPACE_L)
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(theme::COVER_SIZE)
+                            .rounded(theme::RADIUS_S)
+                            .bg(theme::cover_placeholder()),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_size(theme::FONT_SIZE_HEADLINE_XS)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::player_title())
+                                    .child("Title"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.25))
+                                    .text_color(theme::player_artist())
+                                    .child("Artist"),
+                            ),
+                    ),
+            )
+            .child(
+                // Transport controls.
+                h_flex()
+                    .flex_n(2.)
+                    .items_center()
+                    .justify_center()
+                    .gap(theme::SPACE_XS)
+                    .pl(theme::SPACE_XS)
+                    .child(control(
+                        "previous",
+                        AppIcon::Previous,
+                        theme::ICON_SIZE_XXS,
+                        theme::player_artist(),
+                    ))
+                    .child(
+                        control(
+                            "play-pause",
+                            play_icon,
+                            theme::ICON_SIZE,
+                            theme::primary(),
+                        )
+                        .on_click(cx.listener(Self::toggle_play_state)),
+                    )
+                    .child(control(
+                        "next",
+                        AppIcon::Next,
+                        theme::ICON_SIZE_XXS,
+                        theme::player_artist(),
+                    )),
+            )
+            // `#player .meta` — reserved for the volume/queue cluster.
+            .child(h_flex().flex_1())
     }
 }

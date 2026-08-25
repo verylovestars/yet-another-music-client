@@ -1,13 +1,11 @@
 [package]
 name = "desktop"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
-dioxus = { workspace = true, features = ["router"] }
+gpui = { workspace = true }
+gpui-component = { workspace = true }
 ui = { workspace = true }
 
-[features]
-default = ["desktop"]
-desktop = ["dioxus/desktop"]
-
+anyhow = { workspace = true }
