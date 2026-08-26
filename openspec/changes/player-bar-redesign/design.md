@@ -367,6 +367,16 @@ demo affordance in `main.rs` is exactly the sort of thing that survives to produ
   the same slot, and an anonymous session always has a standing notice, so a guest never sees
   those three controls. That may be intended, or the standing (no-track) notice may belong
   somewhere else — for instance only once a track is loaded.
+
+  **Answered empirically while implementing.** Yes, permanently. With no track loaded the
+  standing notice occupies the slot; and every one of eight tracks probed anonymously through
+  the real endpoint — from four different searches, including podcasts and classical — came
+  back `PlaybackLimit::Preview { 30s }`, so loading a track replaces one notice with another.
+  An anonymous session therefore never reaches repeat, volume or the queue at all, in any
+  state. That also makes those three controls unverifiable by running the app without an
+  account; they are covered headlessly instead. This now needs the designer's decision rather
+  than a note: the likeliest fix is that the standing no-track notice belongs somewhere other
+  than the Output slot.
 - **What is the queue panel's width, and does it dismiss on outside click?** Neither is drawn.
   This change proposes matching the account popover's behaviour (dismiss on outside click and
   on Escape) and leaves the width to implementation until the design covers it.

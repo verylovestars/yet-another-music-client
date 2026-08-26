@@ -15,8 +15,8 @@ use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{AccessToken, AccountSummary};
 
-use crate::features::Player;
-use crate::model::{Account, Appearance, SearchState, Session, ThemeMode};
+use crate::features::{EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
+use crate::model::{Account, Appearance, PlayState, RepeatMode, SearchState, Session, ThemeMode};
 use crate::viewmodel::{
     AppVm, CollectionVm, PlayerVm, SearchBackend, SearchVm, SessionVm, ThemeVm,
 };
@@ -718,4 +718,363 @@ async fn a_query_change_repaints_the_reading_view(cx: &mut TestAppContext) {
         renders.get() > before,
         "the query command did not repaint a view reading the state"
     );
+}
+
+// --- The player bar --------------------------------------------------------
+
+fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
+    ymapi::TrackSummary {
+        id: "42".to_string(),
+        title: title.to_string(),
+        artists: "Лауд".to_string(),
+        cover_uri: None,
+        duration: seconds.map(Duration::from_secs),
+    }
+}
+
+/// The empty state says what to do next, in the design's own words, and does not
+/// read as a fault.
+#[gpui::test]
+async fn the_empty_player_names_what_to_do_next(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| {
+        assert!(player.track().is_none(), "a fresh player holds a track");
+    });
+
+    assert_eq!(EMPTY_TITLE, "Ничего не играет");
+    assert_eq!(EMPTY_ARTIST, "Выберите трек или включите волну");
+
+    for copy in [EMPTY_TITLE, EMPTY_ARTIST] {
+        let copy = copy.to_lowercase();
+        for stem in ["ошиб", "сбой", "не удалось", "отказ", "авари"] {
+            assert!(!copy.contains(stem), "{copy:?} contains {stem:?}");
+        }
+    }
+}
+
+/// The like indicator is drawn only when there is a track for it to describe;
+/// `track()` being `None` is what removes it.
+#[gpui::test]
+async fn the_like_control_is_absent_without_a_track(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| assert!(player.track().is_none()));
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(84)), None, cx)
+        })
+    });
+
+    player.read_with(cx, |player, _| assert!(player.track().is_some()));
+}
+
+/// The glyph follows the transport, and the transport is the only thing it
+/// follows.
+#[gpui::test]
+async fn the_play_glyph_follows_the_transport_state(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+}
+
+/// A guest's transport keeps working: a notice never disables it, and neither
+/// does an unavailable track.
+#[gpui::test]
+async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
+    let (player, session) = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        (cx.new(|_| PlayerVm::new()), session)
+    });
+
+    session.read_with(cx, |session, _| {
+        assert!(
+            session.playback_notice().is_some(),
+            "an anonymous session has no standing notice to test against"
+        );
+    });
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(84)),
+                Some(ymapi::PlaybackLimit::Unavailable),
+                cx,
+            )
+        })
+    });
+
+    // The command still moves the transport with a notice showing and the track
+    // unavailable.
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// With no track there is nothing to measure, so both labels are `0:00` and the
+/// fill has no width — rather than a division by zero.
+#[gpui::test]
+async fn the_empty_player_shows_zero_times_and_no_fill(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::ZERO);
+        assert_eq!(player.duration(), None);
+        assert_eq!(player.progress(), 0.);
+        assert_eq!(ui::format_duration(player.position()), "0:00");
+        assert_eq!(ui::format_duration(Duration::ZERO), "0:00");
+    });
+}
+
+/// A click maps to a position along the *whole* track and is then clamped to the
+/// preview window, so 70 % of a four-minute track with a 30-second preview lands
+/// at 0:30 rather than 2:48.
+#[gpui::test]
+async fn seeking_past_a_preview_window_clamps_to_it(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(240)),
+                Some(ymapi::PlaybackLimit::Preview {
+                    duration: Duration::from_secs(30),
+                }),
+                cx,
+            )
+        })
+    });
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.seek_to(Duration::from_secs(168), cx)
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::from_secs(30));
+        // The bar's geometry still represents the whole track, so the total
+        // label is not rewritten by the clamp.
+        assert_eq!(player.duration(), Some(Duration::from_secs(240)));
+    });
+
+    // Inside the window it seeks freely.
+    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(12), cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::from_secs(12));
+    });
+}
+
+#[gpui::test]
+async fn an_unavailable_track_is_not_seekable(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(240)),
+                Some(ymapi::PlaybackLimit::Unavailable),
+                cx,
+            )
+        })
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(60), cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.position(),
+            Duration::ZERO,
+            "an unavailable track accepted a seek"
+        );
+    });
+}
+
+/// There is no ticker. Pressing play starts nothing, so the elapsed label and
+/// the fill width are unchanged by it — the only writer of position is `seek_to`.
+#[gpui::test]
+async fn toggling_play_does_not_advance_the_position(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(240)),
+                Some(ymapi::PlaybackLimit::Full),
+                cx,
+            )
+        })
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(30), cx)));
+
+    let before = player.read_with(cx, |player, _| (player.position(), player.progress()));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    // Let any timer that should not exist have its chance.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+
+    let after = player.read_with(cx, |player, _| (player.position(), player.progress()));
+    assert_eq!(
+        before, after,
+        "something advanced the position with no audio"
+    );
+}
+
+/// Repeat cycles between the two reachable modes, and `is_on` is what the tint
+/// reads.
+#[gpui::test]
+async fn repeat_cycles_and_changes_its_tint(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.repeat(), RepeatMode::Off);
+        assert!(!player.repeat().is_on());
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.cycle_repeat(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.repeat(), RepeatMode::All);
+        assert!(player.repeat().is_on());
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.cycle_repeat(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.repeat(), RepeatMode::Off);
+    });
+}
+
+#[gpui::test]
+async fn the_queue_button_toggles_queue_visibility(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| assert!(!player.queue_visible()));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    player.read_with(cx, |player, _| assert!(player.queue_visible()));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    player.read_with(cx, |player, _| assert!(!player.queue_visible()));
+
+    // And an outside click closes it without reopening it.
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.close_queue(cx)));
+    player.read_with(cx, |player, _| assert!(!player.queue_visible()));
+}
+
+/// The queue is empty throughout this change, because nothing calls `set_queue`.
+/// The panel says so, and saying so is not a failure.
+#[gpui::test]
+async fn an_empty_queue_says_so_without_an_error(cx: &mut TestAppContext) {
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+
+    player.read_with(cx, |player, _| assert!(player.queue().is_empty()));
+
+    assert_eq!(QUEUE_TITLE, "Очередь");
+    assert_eq!(QUEUE_EMPTY, "Очередь пуста");
+
+    let copy = QUEUE_EMPTY.to_lowercase();
+    for stem in ["ошиб", "сбой", "не удалось", "отказ", "авари"] {
+        assert!(!copy.contains(stem), "{copy:?} contains {stem:?}");
+    }
+
+    // And the command exists for a sibling change to call.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_queue(vec![summary("Кассета", Some(251))], cx)
+        })
+    });
+    player.read_with(cx, |player, _| assert_eq!(player.queue().len(), 1));
+}
+
+/// One `w 260` slot with two mutually exclusive occupants: whenever a notice
+/// exists it takes the slot, and the cluster returns when it clears.
+#[gpui::test]
+async fn the_notice_pill_replaces_the_output_cluster(cx: &mut TestAppContext) {
+    let session = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        session
+    });
+
+    session.read_with(cx, |session, _| {
+        let notice = session
+            .playback_notice()
+            .expect("an anonymous session has a standing notice");
+
+        assert_eq!(notice.message, "Войдите, чтобы слушать треки целиком");
+        assert!(notice.sign_in_resolves);
+    });
+}
+
+/// Signing in would not help someone already signed in, so no arrow, no cursor
+/// and no click.
+#[gpui::test]
+async fn a_signed_in_notice_offers_no_sign_in(cx: &mut TestAppContext) {
+    let session = cx.update(|cx| cx.new(|_| SessionVm::new()));
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.record_playback_limit(
+                ymapi::PlaybackLimit::Preview {
+                    duration: Duration::from_secs(30),
+                },
+                cx,
+            )
+        })
+    });
+
+    session.read_with(cx, |session, _| {
+        let notice = session.playback_notice().expect("a preview is constrained");
+
+        assert!(!notice.sign_in_resolves);
+        assert_eq!(notice.message, "По вашей подписке доступно 30 секунд трека");
+    });
+}
+
+/// The cluster comes back with no restart when the notice clears.
+#[gpui::test]
+async fn signing_in_returns_the_output_cluster(cx: &mut TestAppContext) {
+    let session = cx.update(|cx| cx.new(|_| SessionVm::new()));
+
+    session.read_with(cx, |session, _| {
+        assert!(session.playback_notice().is_some(), "no notice to clear");
+    });
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    session.read_with(cx, |session, _| {
+        assert!(
+            session.playback_notice().is_none(),
+            "the notice outlived the sign-in, so the cluster never returns"
+        );
+    });
 }

@@ -1,5 +1,7 @@
 use ymapi::PlaybackLimit;
 
+use crate::model::plural::seconds;
+
 /// What to tell the user about a constrained track, and whether signing in would
 /// lift the constraint.
 ///
@@ -16,33 +18,42 @@ pub struct PlaybackNotice {
 
 impl PlaybackNotice {
     /// The notice for a limit, or `None` when nothing constrains playback.
+    ///
+    /// The guest message is the design's string (§8) *rendered* from the limit
+    /// rather than pasted: the design writes `"Гостям доступно 30 секунд трека"`,
+    /// and taking the 30 literally would contradict the standing rule that a
+    /// preview duration is read from the response and never assumed. Formatted
+    /// from `duration.as_secs()`, it reproduces the design's string exactly in
+    /// the 30-second case and stays true in every other.
     pub fn for_limit(limit: PlaybackLimit, signed_in: bool) -> Option<Self> {
         match (limit, signed_in) {
             (PlaybackLimit::Full, _) => None,
 
-            (PlaybackLimit::Preview { duration }, false) => Some(Self {
-                message: format!(
-                    "You are hearing a {}-second preview. Sign in to play the whole track.",
-                    duration.as_secs()
-                ),
-                sign_in_resolves: true,
-            }),
+            (PlaybackLimit::Preview { duration }, false) => {
+                let n = duration.as_secs();
 
-            (PlaybackLimit::Preview { duration }, true) => Some(Self {
-                message: format!(
-                    "Your plan gives a {}-second preview of this track.",
-                    duration.as_secs()
-                ),
-                sign_in_resolves: false,
-            }),
+                Some(Self {
+                    message: format!("Гостям доступно {n} {} трека", seconds(n)),
+                    sign_in_resolves: true,
+                })
+            }
+
+            (PlaybackLimit::Preview { duration }, true) => {
+                let n = duration.as_secs();
+
+                Some(Self {
+                    message: format!("По вашей подписке доступно {n} {} трека", seconds(n)),
+                    sign_in_resolves: false,
+                })
+            }
 
             (PlaybackLimit::Unavailable, false) => Some(Self {
-                message: "This track cannot be played without an account.".to_string(),
+                message: "Трек доступен после входа в аккаунт".to_string(),
                 sign_in_resolves: true,
             }),
 
             (PlaybackLimit::Unavailable, true) => Some(Self {
-                message: "This track is not available for your account.".to_string(),
+                message: "Трек недоступен для вашего аккаунта".to_string(),
                 sign_in_resolves: false,
             }),
         }
@@ -58,8 +69,7 @@ impl PlaybackNotice {
         }
 
         Some(Self {
-            message: "Sign in to play whole tracks. Without an account you get previews."
-                .to_string(),
+            message: "Войдите, чтобы слушать треки целиком".to_string(),
             sign_in_resolves: true,
         })
     }
@@ -81,8 +91,16 @@ mod tests {
         assert!(PlaybackNotice::for_limit(PlaybackLimit::Full, true).is_none());
     }
 
+    /// The 30-second case must reproduce the design's string (§8) exactly.
+    #[test]
+    fn the_guest_notice_is_the_designs_string() {
+        let notice = PlaybackNotice::for_limit(PREVIEW, false).expect("a preview is constrained");
+
+        assert_eq!(notice.message, "Гостям доступно 30 секунд трека");
+    }
+
     /// The duration comes from the limit, so it is whatever the service said —
-    /// never a hard-coded 30.
+    /// never a hard-coded 30 — and the noun agrees with it.
     #[test]
     fn the_preview_length_is_taken_from_the_limit() {
         let limit = PlaybackLimit::Preview {
@@ -91,7 +109,25 @@ mod tests {
 
         let notice = PlaybackNotice::for_limit(limit, false).expect("a preview is constrained");
 
-        assert!(notice.message.contains("45-second"));
+        assert_eq!(notice.message, "Гостям доступно 45 секунд трека");
+    }
+
+    #[test]
+    fn the_seconds_noun_agrees_with_the_number() {
+        let for_secs = |n: u64| {
+            PlaybackNotice::for_limit(
+                PlaybackLimit::Preview {
+                    duration: Duration::from_secs(n),
+                },
+                false,
+            )
+            .expect("a preview is constrained")
+            .message
+        };
+
+        assert_eq!(for_secs(21), "Гостям доступно 21 секунда трека");
+        assert_eq!(for_secs(22), "Гостям доступно 22 секунды трека");
+        assert_eq!(for_secs(30), "Гостям доступно 30 секунд трека");
     }
 
     #[test]
@@ -99,7 +135,7 @@ mod tests {
         let notice = PlaybackNotice::for_limit(PREVIEW, false).expect("constrained");
 
         assert!(notice.sign_in_resolves);
-        assert!(notice.message.contains("Sign in"));
+        assert!(notice.message.contains("Гостям"));
     }
 
     /// Signing in would not help someone who is already signed in, so the notice
@@ -109,7 +145,8 @@ mod tests {
         let notice = PlaybackNotice::for_limit(PREVIEW, true).expect("constrained");
 
         assert!(!notice.sign_in_resolves);
-        assert!(!notice.message.contains("Sign in"));
+        assert!(notice.message.contains("подписке"));
+        assert!(!notice.message.contains("Войдите"));
     }
 
     #[test]
@@ -142,6 +179,12 @@ mod tests {
     }
 
     /// Nothing here may read as a crash or a fault.
+    ///
+    /// The stems are Russian because the copy is: scanning for `error` or
+    /// `failed` against Russian strings would pass trivially and prove nothing.
+    /// `недоступ` is deliberately *not* banned — it appears in "Трек недоступен
+    /// для вашего аккаунта", which states an availability fact rather than a
+    /// failure.
     #[test]
     fn no_notice_is_worded_as_an_error() {
         let mut messages: Vec<String> = Vec::new();
@@ -160,8 +203,9 @@ mod tests {
         for message in messages {
             let message = message.to_lowercase();
 
-            for word in ["error", "failed", "failure", "denied", "crash"] {
-                assert!(!message.contains(word), "{message:?} contains {word:?}");
+            for stem in ["ошиб", "сбой", "не удалось", "отказ", "авари"]
+            {
+                assert!(!message.contains(stem), "{message:?} contains {stem:?}");
             }
         }
     }

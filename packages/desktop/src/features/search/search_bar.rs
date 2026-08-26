@@ -7,7 +7,7 @@ use gpui_component::v_flex;
 use ui::{SEARCH_PLACEHOLDER, SearchField, TrackRow, TypeScaleExt as _, theme};
 
 use crate::model::SearchState;
-use crate::viewmodel::{PlayerVm, SearchBackend, SearchVm, SessionVm};
+use crate::viewmodel::{PlayerVm, SearchBackend, SearchVm};
 
 /// Copy this change adds beyond what the design draws. Recorded in the change's
 /// `design.md`; every string here is reproduced from that table verbatim.
@@ -140,18 +140,18 @@ impl SearchBar {
                                 let player = player.clone();
                                 let track = handed_over.clone();
                                 move |_, _, cx| {
-                                    let id = track.id.clone();
+                                    // The player resolves the track's limit from
+                                    // response fields and hands it to the session,
+                                    // so its notice describes this track rather
+                                    // than the session in general — and one
+                                    // activation costs one fetch, not two.
                                     let track = track.clone();
-
-                                    player.update(cx, |player, cx| player.play_track(track, cx));
-
-                                    // Capability is read from the response's
-                                    // fields for the track now in hand, so the
-                                    // player's notice describes this track rather
-                                    // than the session in general.
-                                    SessionVm::global(cx).update(cx, |session, cx| {
-                                        session.evaluate_playback(&id, cx)
+                                    player.update(cx, |player, cx| {
+                                        player.set_track(track, None, cx);
                                     });
+
+                                    let id = handed_over.id.clone();
+                                    player.update(cx, |player, cx| player.load_track(&id, cx));
                                 }
                             })
                         }))

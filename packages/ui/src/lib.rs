@@ -28,4 +28,4 @@ mod search_field;
 pub use search_field::{SEARCH_PLACEHOLDER, SearchField};
 
 mod track_row;
-pub use track_row::TrackRow;
+pub use track_row::{TrackRow, format_duration};

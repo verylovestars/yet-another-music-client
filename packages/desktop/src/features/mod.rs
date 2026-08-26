@@ -1,5 +1,7 @@
 mod player;
 pub use player::Player;
+#[cfg(test)]
+pub(crate) use player::{EMPTY_ARTIST, EMPTY_TITLE, QUEUE_EMPTY, QUEUE_TITLE};
 
 mod favorites;
 pub use favorites::Favorites;

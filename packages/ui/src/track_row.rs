@@ -90,7 +90,12 @@ impl TrackRow {
 }
 
 /// `m:ss`, the form the design writes durations in — `1:24`, `4:11`.
-fn formatted(duration: Duration) -> String {
+///
+/// Public because the player bar and the queue panel render the same form, and
+/// this crate is the only one both of them and `TrackRow` can reach: the
+/// framework-free `model/` layer may not depend on it, and it may not depend on
+/// `model/`.
+pub fn format_duration(duration: Duration) -> String {
     let total = duration.as_secs();
     format!("{}:{:02}", total / 60, total % 60)
 }
@@ -184,7 +189,7 @@ impl RenderOnce for TrackRow {
                         .flex_none()
                         .type_scale(theme::TEXT_SMALL)
                         .text_color(tokens.text_tertiary)
-                        .child(formatted(duration)),
+                        .child(format_duration(duration)),
                 )
             })
     }
@@ -196,10 +201,11 @@ mod tests {
 
     #[test]
     fn durations_render_as_minutes_and_padded_seconds() {
-        assert_eq!(formatted(Duration::from_secs(84)), "1:24");
-        assert_eq!(formatted(Duration::from_secs(251)), "4:11");
-        assert_eq!(formatted(Duration::from_secs(7)), "0:07");
-        assert_eq!(formatted(Duration::from_secs(600)), "10:00");
+        assert_eq!(format_duration(Duration::from_secs(0)), "0:00");
+        assert_eq!(format_duration(Duration::from_secs(9)), "0:09");
+        assert_eq!(format_duration(Duration::from_secs(84)), "1:24");
+        assert_eq!(format_duration(Duration::from_secs(251)), "4:11");
+        assert_eq!(format_duration(Duration::from_secs(600)), "10:00");
     }
 
     #[test]

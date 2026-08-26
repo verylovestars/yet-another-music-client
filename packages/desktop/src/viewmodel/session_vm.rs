@@ -281,6 +281,19 @@ impl SessionVm {
             .detach();
     }
 
+    /// Command: record a limit another command already fetched.
+    ///
+    /// `PlayerVm::load_track` needs the same answer, and one activation must not
+    /// call the endpoint twice, so whichever command fetched it hands it over.
+    pub fn record_playback_limit(&mut self, limit: PlaybackLimit, cx: &mut Context<Self>) {
+        if self.playback_limit == Some(limit) {
+            return;
+        }
+
+        self.playback_limit = Some(limit);
+        cx.notify();
+    }
+
     /// Ask the API what this session may do with a track, and record it.
     ///
     /// Capability is read from response fields — never from an HTTP status and

@@ -1,25 +1,66 @@
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, StatefulInteractiveElement, Styled, Window, div, px, rgba, svg,
+    Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
+    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative, rgba, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, FlexExt as _, TypeScaleExt as _, theme};
+use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
 
-use crate::model::{PlayState, PlaybackNotice};
+use crate::model::{PlayState, PlaybackNotice, RepeatMode};
 use crate::viewmodel::{PlayerVm, SessionVm};
+
+/// Copy the design draws for the state with no track loaded (board
+/// "Player bar: состояния").
+pub(crate) const EMPTY_TITLE: &str = "Ничего не играет";
+pub(crate) const EMPTY_ARTIST: &str = "Выберите трек или включите волну";
+
+/// Copy this change adds: the queue panel is an extension the design does not
+/// draw, recorded in the change's `design.md`.
+pub(crate) const QUEUE_TITLE: &str = "Очередь";
+pub(crate) const QUEUE_EMPTY: &str = "Очередь пуста";
+
+/// Zone widths (design §8).
+const NOW_PLAYING_WIDTH: Pixels = px(300.);
+const OUTPUT_WIDTH: Pixels = px(260.);
+
+/// Track geometry (design §8). Both the progress and the volume tracks are an
+/// `h_flex` with a fractional fill and a `flex_1` remainder — no stacking, which
+/// GPUI could not give us anyway.
+const TRACK_HEIGHT: Pixels = px(3.);
+const TRACK_RADIUS: Pixels = px(2.);
+const VOLUME_WIDTH: Pixels = px(72.);
+
+const PLAY_BUTTON: Pixels = px(38.);
+const QUEUE_PANEL_WIDTH: Pixels = px(300.);
 
 /// The transport bar pinned to the bottom of the window.
 ///
-/// Holds no transport state of its own: `play_state` lives on [`PlayerVm`] so
-/// that surfaces other than this bar can read and drive it.
+/// Holds no transport state of its own: it all lives on [`PlayerVm`] so that
+/// surfaces other than this bar can read and drive it.
 pub struct Player {
     vm: Entity<PlayerVm>,
+    /// The progress track's bounds, recorded during paint so a click can be
+    /// mapped to a position. GPUI hands a mouse handler a window coordinate and
+    /// not the element it hit, so the bounds have to be captured.
+    progress_bounds: Rc<Cell<Bounds<Pixels>>>,
+    volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether a volume drag is in progress. Render-local interaction state.
+    dragging_volume: Rc<Cell<bool>>,
 }
 
 impl Player {
     pub fn new(vm: Entity<PlayerVm>) -> Self {
-        Self { vm }
+        Self {
+            vm,
+            progress_bounds: Rc::new(Cell::new(Bounds::default())),
+            volume_bounds: Rc::new(Cell::new(Bounds::default())),
+            dragging_volume: Rc::new(Cell::new(false)),
+        }
     }
 
     fn toggle_play(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -29,7 +70,6 @@ impl Player {
 
         // Capability is re-read whenever the transport starts, so the notice
         // reflects the current session rather than a verdict from an older one.
-        // With no track in hand there is nothing to ask about.
         let Some(track_id) = self.vm.read(cx).track().map(|track| track.id.clone()) else {
             return;
         };
@@ -42,42 +82,53 @@ impl Player {
     }
 }
 
-/// The constraint on the current track, shown before the preview runs out
-/// rather than when it does.
-///
-/// Reaching the end of a preview is an expected limit, so this is an
-/// explanation, not an error, and the transport stays interactive behind it.
-fn constraint_notice(notice: &PlaybackNotice, tokens: &theme::Tokens) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id("playback-constraint")
-        // `min_w_0` is what lets this shrink below the text's intrinsic width, so
-        // a long message wraps inside the bar instead of running off its edge.
-        .min_w_0()
-        .max_w(px(320.))
-        .items_center()
-        .gap(theme::SPACE_XS)
-        .px(theme::SPACE_XS)
-        .py(theme::SPACE_XS)
-        .rounded(theme::RADIUS_S)
-        // The guest notice pill, which the design records as a deliberate
-        // literal rather than a token (§8).
-        .bg(rgba(0xFFFFFF1F))
-        .type_scale(theme::TEXT_MICRO)
-        .text_color(tokens.text_on_dark_dim)
-        .child(div().flex_1().min_w_0().child(notice.message.clone()))
-        // Never a dead end: when signing in would lift the limit, the notice is
-        // itself the way there.
-        .when(notice.sign_in_resolves, |this| {
-            this.cursor_pointer()
-                .hover(|this| this.opacity(0.85))
+/// The fraction of `bounds`' width that `x` sits at, clamped to `0.0..=1.0`.
+fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
+    let width = f32::from(bounds.size.width);
+    if width <= 0. {
+        return 0.;
+    }
+
+    ((f32::from(x) - f32::from(bounds.origin.x)) / width).clamp(0., 1.)
+}
+
+/// A track with a fractional fill: `h_flex` of a sized fill plus a `flex_1`
+/// remainder, which is the construction the design's own notes prescribe (§9).
+fn filled_track(
+    filled: f32,
+    fill: gpui::Hsla,
+    background: gpui::Hsla,
+    bounds: &Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement {
+    let bounds = bounds.clone();
+
+    v_flex()
+        .w_full()
+        .child(
+            // Records where the track sits, so a click can be mapped onto it.
+            // Zero height, full width, above the track in a column: it takes no
+            // vertical space and its horizontal bounds are the track's, so no
+            // absolute positioning is needed to measure.
+            canvas(move |painted, _, _| bounds.set(painted), |_, _, _, _| {})
+                .w_full()
+                .h(px(0.)),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .h(TRACK_HEIGHT)
+                .rounded(TRACK_RADIUS)
+                .bg(background)
+                .overflow_hidden()
                 .child(
-                    svg()
-                        .path(AppIcon::ArrowRight.path())
-                        .size(px(12.))
-                        .flex_none()
-                        .text_color(tokens.text_on_dark_dim),
+                    div()
+                        .h_full()
+                        .w(relative(filled))
+                        .rounded(TRACK_RADIUS)
+                        .bg(fill),
                 )
-        })
+                .child(div().h_full().flex_1()),
+        )
 }
 
 /// A transport control: a transparent hit target around a tinted glyph.
@@ -92,7 +143,6 @@ fn control(
 ) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
-        .p(px(12.))
         .flex_none()
         .items_center()
         .justify_center()
@@ -105,10 +155,18 @@ fn control(
 impl Render for Player {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Reading the ViewModel here is the subscription: it registers `vm` as a
-        // dependency of the window, so `toggle_play`'s notify redraws this bar
-        // without an explicit observation. `PlayState` is `Copy`, so the borrow
-        // on the context ends on this line rather than spanning the builder.
-        let play_state = self.vm.read(cx).play_state();
+        // dependency of the window, so a command's notify redraws this bar with
+        // no explicit observation.
+        let vm = self.vm.read(cx);
+        let play_state = vm.play_state();
+        let track = vm.track().cloned();
+        let position = vm.position();
+        let total = vm.duration();
+        let progress = vm.progress();
+        let volume = vm.volume();
+        let repeat = vm.repeat();
+        let queue_visible = vm.queue_visible();
+        let queue: Vec<_> = vm.queue().to_vec();
 
         // Reading the session here too. The global holds the *entity*, and it is
         // reading that entity that subscribes this bar to it — a global's own
@@ -117,101 +175,435 @@ impl Render for Player {
         let notice = SessionVm::global(cx).read(cx).playback_notice();
         let tokens = theme::tokens(cx);
 
-        // The bar's own copy and its empty state belong to
-        // `player-bar-redesign`; this only shows the track a surface handed over.
-        let (title, artist) = match self.vm.read(cx).track() {
-            Some(track) => (track.title.clone(), track.artists.clone()),
-            None => ("Title".to_string(), "Artist".to_string()),
-        };
-
         let play_icon = match play_state {
-            PlayState::Paused => AppIcon::PlayFilled,
-            PlayState::Playing => AppIcon::PauseFilled,
+            PlayState::Paused => AppIcon::Play,
+            PlayState::Playing => AppIcon::Pause,
         };
 
-        h_flex()
-            .id("player")
+        v_flex()
+            .relative()
             .size_full()
-            .items_center()
-            .justify_between()
-            .px(theme::SPACE_XS)
-            .rounded(theme::RADIUS_M)
-            .bg(tokens.bg_player)
             .child(
-                // Cover art and track description.
                 h_flex()
+                    .id("player")
+                    .w_full()
                     .flex_1()
-                    .min_w_0()
                     .items_center()
-                    .gap(theme::SPACE_XS)
-                    .pr(theme::SPACE_L)
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(theme::COVER_SIZE)
-                            .rounded(theme::RADIUS_S)
-                            .bg(tokens.cover_placeholder),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .type_scale(theme::TEXT_BODY_STRONG)
-                                    .text_color(tokens.text_on_dark)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .type_scale(theme::TEXT_SMALL)
-                                    .text_color(tokens.text_on_dark_dim)
-                                    .child(artist),
-                            ),
-                    ),
-            )
-            .child(
-                // Transport controls.
-                h_flex()
-                    .flex_n(2.)
-                    .items_center()
-                    .justify_center()
-                    .gap(theme::SPACE_XS)
-                    .pl(theme::SPACE_XS)
-                    // Every glyph is sized at its use site (§8): the design
-                    // gives no generic icon size.
-                    .child(control(
-                        "previous",
-                        AppIcon::SkipBack,
-                        px(18.),
-                        tokens.text_on_dark_dim,
+                    .gap(theme::SPACE_M)
+                    .px(theme::SPACE_M)
+                    .rounded(theme::RADIUS_L)
+                    .bg(tokens.bg_player)
+                    .child(now_playing(track.as_ref(), &tokens))
+                    .child(transport(
+                        play_icon,
+                        position,
+                        total,
+                        progress,
+                        &self.progress_bounds,
+                        &tokens,
+                        cx,
                     ))
-                    .child(
-                        control("play-pause", play_icon, px(16.), tokens.accent)
-                            .on_click(cx.listener(Self::toggle_play)),
-                    )
-                    .child(control(
-                        "next",
-                        AppIcon::SkipForward,
-                        px(18.),
-                        tokens.text_on_dark_dim,
-                    )),
+                    .child(match notice {
+                        Some(notice) => notice_pill(&notice, &tokens, cx).into_any_element(),
+                        None => output_cluster(
+                            volume,
+                            repeat,
+                            &self.volume_bounds,
+                            &self.dragging_volume,
+                            &tokens,
+                            cx,
+                        )
+                        .into_any_element(),
+                    }),
             )
-            // `#player .meta` — the constraint notice, and eventually the
-            // volume/queue cluster.
-            .child(h_flex().flex_1().items_center().justify_end().when_some(
-                notice,
-                |this, notice| {
-                    let resolves = notice.sign_in_resolves;
-
-                    this.child(
-                        constraint_notice(&notice, &tokens).when(resolves, |notice| {
-                            notice.on_click(cx.listener(Self::sign_in))
-                        }),
-                    )
-                },
-            ))
+            // Last child of this view, and the bar's own overlay: GPUI has no
+            // z-index, so paint order is the only mechanism.
+            .when(queue_visible, |this| {
+                this.child(queue_panel(&queue, &tokens, &self.vm))
+            })
     }
+}
+
+/// Cover, title, artist and the like indicator (design §8).
+fn now_playing(
+    track: Option<&ymapi::TrackSummary>,
+    tokens: &theme::Tokens,
+) -> impl IntoElement + use<> {
+    // The states board's literals, not the `cover-placeholder` token: that token
+    // is designed for cards on `bg-surface` and is themed, where this square sits
+    // on a bar that is dark in both themes.
+    let cover = match track {
+        Some(_) => rgba(0xD8D4CCFF),
+        None => rgba(0xFFFFFF14),
+    };
+
+    let (title, artist) = match track {
+        Some(track) => (track.title.clone(), track.artists.clone()),
+        None => (EMPTY_TITLE.to_string(), EMPTY_ARTIST.to_string()),
+    };
+
+    let title_color = if track.is_some() {
+        tokens.text_on_dark
+    } else {
+        tokens.text_on_dark_dim
+    };
+
+    h_flex()
+        .flex_none()
+        .w(NOW_PLAYING_WIDTH)
+        .items_center()
+        .gap(theme::SPACE_S)
+        .child(
+            div()
+                .flex_none()
+                .size(theme::COVER_SIZE)
+                .rounded(theme::RADIUS_S)
+                .bg(cover),
+        )
+        .child(
+            v_flex()
+                // The text block is the one that yields, so a long title cannot
+                // push the transport out of its zone.
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_BODY_STRONG)
+                        .text_color(title_color)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_SMALL)
+                        .text_color(tokens.text_on_dark_dim)
+                        .child(artist),
+                ),
+        )
+        .when(track.is_some(), |this| {
+            this.child(
+                // An indicator, not a button: `ymapi` exposes no like or unlike
+                // endpoint, so there is no click to offer. No cursor, no hover.
+                svg()
+                    .path(AppIcon::Heart.path())
+                    .size(px(17.))
+                    .flex_none()
+                    .text_color(tokens.text_on_dark_dim),
+            )
+        })
+}
+
+/// Controls above the progress row (design §8).
+fn transport(
+    play_icon: AppIcon,
+    position: Duration,
+    total: Option<Duration>,
+    progress: f32,
+    progress_bounds: &Rc<Cell<Bounds<Pixels>>>,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
+) -> gpui::Div {
+    let bounds_for_click = progress_bounds.clone();
+
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(5.))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(theme::SPACE_M)
+                .child(control(
+                    "skip-back",
+                    AppIcon::SkipBack,
+                    px(18.),
+                    tokens.text_on_dark,
+                ))
+                .child(
+                    h_flex()
+                        .id("play-pause")
+                        .flex_none()
+                        .size(PLAY_BUTTON)
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(tokens.accent)
+                        .cursor_pointer()
+                        .hover(|this| this.opacity(0.9))
+                        .child(
+                            svg()
+                                .path(play_icon.path())
+                                .size(px(16.))
+                                // Pinned, not themed. The design names this
+                                // `text-primary`, which is #F2F0EC in dark mode
+                                // and about 1.5:1 on the yellow; §9 gives the
+                                // figure it means, #1A1A1A at 11.6:1. `accent` is
+                                // theme-independent, so its foreground must be.
+                                .text_color(theme::Tokens::light().text_primary),
+                        )
+                        .on_click(cx.listener(Player::toggle_play)),
+                )
+                .child(control(
+                    "skip-forward",
+                    AppIcon::SkipForward,
+                    px(18.),
+                    tokens.text_on_dark,
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(theme::SPACE_XS)
+                .child(
+                    div()
+                        .flex_none()
+                        .type_scale(theme::TEXT_MICRO)
+                        .text_color(tokens.text_on_dark_dim)
+                        .child(format_duration(position)),
+                )
+                .child(
+                    div()
+                        .id("progress")
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .child(filled_track(
+                            progress,
+                            tokens.accent,
+                            // The design records this as a deliberate literal
+                            // rather than a token (§1).
+                            rgba(0xFFFFFF26).into(),
+                            progress_bounds,
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                let fraction =
+                                    fraction_at(bounds_for_click.get(), event.position.x);
+                                let Some(total) = this.vm.read(cx).duration() else {
+                                    return;
+                                };
+
+                                let target = total.mul_f32(fraction);
+                                this.vm.update(cx, |vm, cx| vm.seek_to(target, cx));
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .type_scale(theme::TEXT_MICRO)
+                        .text_color(tokens.text_on_dark_dim)
+                        .child(format_duration(total.unwrap_or(Duration::ZERO))),
+                ),
+        )
+}
+
+/// Repeat, volume and the queue button (design §8).
+fn output_cluster(
+    volume: f32,
+    repeat: RepeatMode,
+    volume_bounds: &Rc<Cell<Bounds<Pixels>>>,
+    dragging: &Rc<Cell<bool>>,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
+) -> gpui::Div {
+    let repeat_color = if repeat.is_on() {
+        tokens.text_on_dark
+    } else {
+        tokens.text_on_dark_dim
+    };
+
+    let bounds_for_down = volume_bounds.clone();
+    let bounds_for_move = volume_bounds.clone();
+    let dragging_on_down = dragging.clone();
+    let dragging_on_move = dragging.clone();
+    let dragging_on_up = dragging.clone();
+    let dragging_on_track_up = dragging.clone();
+
+    h_flex()
+        .flex_none()
+        .w(OUTPUT_WIDTH)
+        .items_center()
+        .justify_end()
+        .gap(theme::SPACE_M)
+        .child(
+            control("repeat", AppIcon::Repeat, px(16.), repeat_color).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.vm.update(cx, |vm, cx| vm.cycle_repeat(cx));
+                },
+            )),
+        )
+        .child(
+            svg()
+                .path(AppIcon::Volume2.path())
+                .size(px(16.))
+                .flex_none()
+                .text_color(tokens.text_on_dark_dim),
+        )
+        .child(
+            div()
+                .id("volume")
+                .flex_none()
+                .w(VOLUME_WIDTH)
+                .cursor_pointer()
+                .child(filled_track(
+                    volume,
+                    tokens.text_on_dark,
+                    rgba(0xFFFFFF26).into(),
+                    volume_bounds,
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        dragging_on_down.set(true);
+                        let level = fraction_at(bounds_for_down.get(), event.position.x);
+                        this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    if !dragging_on_move.get() {
+                        return;
+                    }
+
+                    let level = fraction_at(bounds_for_move.get(), event.position.x);
+                    this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
+                }))
+                // GPUI has no pointer capture, so a drag that leaves the 72x3
+                // rectangle would never end. The window-level up is what ends it.
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(move |_, _: &MouseUpEvent, _, _| {
+                        dragging_on_up.set(false);
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |_, _: &MouseUpEvent, _, _| {
+                        dragging_on_track_up.set(false);
+                    }),
+                ),
+        )
+        .child(
+            control(
+                "queue",
+                AppIcon::ListMusic,
+                px(16.),
+                tokens.text_on_dark_dim,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vm.update(cx, |vm, cx| vm.toggle_queue(cx));
+            })),
+        )
+}
+
+/// The constraint on the current track, shown before the preview runs out
+/// rather than when it does.
+///
+/// Occupies the Output cluster's slot whenever a notice exists — §9 puts the
+/// notice there, and it is one slot with two mutually exclusive occupants rather
+/// than a special case for one session state.
+fn notice_pill(
+    notice: &PlaybackNotice,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
+) -> gpui::Div {
+    let resolves = notice.sign_in_resolves;
+
+    h_flex().flex_none().w(OUTPUT_WIDTH).justify_end().child(
+        h_flex()
+            .id("playback-constraint")
+            // `min_w_0` is what lets this shrink below the text's intrinsic
+            // width, so a long message wraps inside the bar.
+            .min_w_0()
+            .items_center()
+            .gap(theme::SPACE_XS)
+            .px(theme::SPACE_S)
+            .py(theme::SPACE_XS)
+            .rounded(theme::RADIUS_S)
+            // The design records this as a deliberate literal (§8).
+            .bg(rgba(0xFFFFFF1F))
+            .type_scale(theme::TEXT_MICRO)
+            .text_color(tokens.text_on_dark_dim)
+            .child(div().flex_1().min_w_0().child(notice.message.clone()))
+            // Never a dead end: when signing in would lift the limit the
+            // whole pill is the way there, not a 12 px glyph.
+            .when(resolves, |this| {
+                this.cursor_pointer()
+                    .hover(|this| this.opacity(0.85))
+                    .child(
+                        svg()
+                            .path(AppIcon::ArrowRight.path())
+                            .size(px(12.))
+                            .flex_none()
+                            .text_color(tokens.text_on_dark_dim),
+                    )
+                    .on_click(cx.listener(Player::sign_in))
+            }),
+    )
+}
+
+/// The queue panel. An extension beyond the design, which draws the button but
+/// no surface — recorded in this change's `design.md`.
+fn queue_panel(
+    queue: &[ymapi::TrackSummary],
+    tokens: &theme::Tokens,
+    vm: &Entity<PlayerVm>,
+) -> impl IntoElement + use<> {
+    let vm = vm.clone();
+    let rows: Vec<_> = queue
+        .iter()
+        .map(|track| {
+            ui::TrackRow::new(
+                gpui::SharedString::from(format!("queue-{}", track.id)),
+                track.title.clone(),
+            )
+            .artist(track.artists.clone())
+            .duration(track.duration)
+        })
+        .collect();
+    let is_empty = rows.is_empty();
+
+    div()
+        .absolute()
+        .bottom(theme::PLAYER_BAR_HEIGHT)
+        .right(theme::SPACE_M)
+        .child(
+            v_flex()
+                .id("queue-panel")
+                .w(QUEUE_PANEL_WIDTH)
+                .p(theme::SPACE_S)
+                .gap(theme::SPACE_XS)
+                // The account popover's construction (§7), the only surface
+                // treatment the design defines for a floating panel.
+                .rounded(theme::RADIUS_L)
+                .bg(tokens.bg_surface)
+                .border_1()
+                .border_color(tokens.border_hairline)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_SECTION_TITLE)
+                        .text_color(tokens.text_primary)
+                        .child(QUEUE_TITLE),
+                )
+                .when(is_empty, |this| {
+                    this.child(
+                        // A statement, not a failure: nothing has queued
+                        // anything yet.
+                        div()
+                            .type_scale(theme::TEXT_SMALL)
+                            .text_color(tokens.text_tertiary)
+                            .child(QUEUE_EMPTY),
+                    )
+                })
+                .children(rows)
+                // Dismiss on an outside click, matching the account popover.
+                .on_mouse_down_out(move |_, _, cx| {
+                    vm.update(cx, |vm, cx| vm.close_queue(cx));
+                }),
+        )
 }
