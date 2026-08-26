@@ -142,7 +142,10 @@ impl Session {
     /// speculatively. The rail avatar no longer draws a ring — the design draws
     /// a plain circle — so the only reader in the shipped binary arrives with
     /// `account-menu-redesign`, which surfaces Plus in the popover.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by account-menu-redesign"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by account-menu-redesign")
+    )]
     pub fn has_plus(&self) -> bool {
         self.account()
             .is_some_and(|account| account.summary().has_plus)
@@ -363,7 +366,10 @@ mod tests {
     fn an_absent_account_has_no_initials() {
         assert_eq!(Session::Anonymous.initials(), None);
         assert_eq!(Session::Authenticating(SignIn::Starting).initials(), None);
-        assert_eq!(Session::Authenticated(account()).initials(), Some("A".to_string()));
+        assert_eq!(
+            Session::Authenticated(account()).initials(),
+            Some("A".to_string())
+        );
     }
 
     #[test]

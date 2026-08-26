@@ -23,3 +23,9 @@ pub use icon_button::IconButton;
 
 mod page;
 pub use page::*;
+
+mod search_field;
+pub use search_field::{SEARCH_PLACEHOLDER, SearchField};
+
+mod track_row;
+pub use track_row::TrackRow;

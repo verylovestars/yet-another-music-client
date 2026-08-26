@@ -84,7 +84,12 @@ impl RenderOnce for Navbar {
                             .size(px(28.))
                             .text_color(tokens.logo),
                     )
-                    .child(v_flex().items_center().gap(ITEM_GAP).children(self.children)),
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap(ITEM_GAP)
+                            .children(self.children),
+                    ),
             )
             .when_some(self.account, |this, account| {
                 this.child(div().flex_none().child(account))

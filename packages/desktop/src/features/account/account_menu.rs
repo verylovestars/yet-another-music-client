@@ -128,11 +128,16 @@ impl Render for AccountMenu {
                     )
                     .child({
                         let app_vm = app_vm.clone();
-                        row("menu-settings", AppIcon::Settings, "Settings", false, &tokens).on_click(
-                            move |_, _, cx| {
-                                app_vm.update(cx, |app, cx| app.navigate(Route::Settings, cx));
-                            },
+                        row(
+                            "menu-settings",
+                            AppIcon::Settings,
+                            "Settings",
+                            false,
+                            &tokens,
                         )
+                        .on_click(move |_, _, cx| {
+                            app_vm.update(cx, |app, cx| app.navigate(Route::Settings, cx));
+                        })
                     })
                     .child({
                         let this = this.clone();

@@ -1,7 +1,7 @@
 use gpui::{
-    AppContext, Application, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    AppContext, Application, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, Styled, Subscription, Window, WindowAppearance, WindowBounds,
-    WindowOptions, div, px, size,
+    WindowOptions, actions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
@@ -19,6 +19,17 @@ mod model;
 mod viewmodel;
 mod views;
 
+/// The key context the shell dispatches its own chords in.
+const KEY_CONTEXT: &str = "Music";
+
+actions!(
+    music,
+    [
+        /// Move keyboard focus into the showing route's search field.
+        FocusSearch
+    ]
+);
+
 fn main() {
     let app = Application::new().with_assets(Assets);
 
@@ -33,6 +44,15 @@ fn main() {
         cx.text_system()
             .add_fonts(fonts)
             .expect("the bundled fonts loaded");
+
+        // `gpui_component::input` binds the same chords to its own `Search`
+        // action inside the `Input` context, which sees them first once focus is
+        // already in a field — which is the only time this binding is not
+        // wanted anyway.
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", FocusSearch, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-f", FocusSearch, Some(KEY_CONTEXT)),
+        ]);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
@@ -103,9 +123,9 @@ impl AppLayout {
 
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
-            home: cx.new(|_| Home),
-            collection: cx.new(|_| Collection::new(collection_vm)),
-            settings: cx.new(|_| Settings::new()),
+            home: cx.new(|cx| Home::new(player_vm.clone(), window, cx)),
+            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), window, cx)),
+            settings: cx.new(|cx| Settings::new(player_vm.clone(), window, cx)),
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,
             theme,
@@ -115,6 +135,23 @@ impl AppLayout {
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
         self.app.update(cx, |app, cx| app.navigate(route, cx));
+    }
+
+    /// Dispatched from the shell rather than from the page, because an action
+    /// travels from the focused element up to the root: bound here it fires
+    /// wherever focus happens to be.
+    fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        match self.app.read(cx).route() {
+            Route::Home => self
+                .home
+                .update(cx, |view, cx| view.focus_search(window, cx)),
+            Route::Collection => self
+                .collection
+                .update(cx, |view, cx| view.focus_search(window, cx)),
+            Route::Settings => self
+                .settings
+                .update(cx, |view, cx| view.focus_search(window, cx)),
+        }
     }
 
     fn navbar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement {
@@ -183,6 +220,8 @@ impl Render for AppLayout {
         let tokens = self.theme.read(cx).tokens();
 
         v_flex()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(Self::focus_search))
             .size_full()
             .gap(theme::SPACE_S)
             .pt(theme::SPACE_S)

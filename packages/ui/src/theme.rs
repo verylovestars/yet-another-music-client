@@ -40,10 +40,6 @@ pub const AVATAR_SIZE: Pixels = px(32.);
 /// The player-bar cover, 52×52 (§8).
 pub const COVER_SIZE: Pixels = px(52.);
 
-/// Height the sticky page header occupies. Removed by `page-header-and-search`,
-/// which replaces the sticky header with a fixed row.
-pub const STICKY_HEADER_HEIGHT: Pixels = px(112.);
-
 // --- Type scale (§1, "Typography") ----------------------------------------
 
 /// One row of the design's type scale: a size, a weight and a line-height that

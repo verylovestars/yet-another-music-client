@@ -6,3 +6,6 @@ pub use favorites::Favorites;
 
 mod account;
 pub use account::{AccountMenu, appearance_options, language_options};
+
+mod search;
+pub use search::SearchBar;

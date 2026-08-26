@@ -29,9 +29,8 @@ impl Player {
 
         // Capability is re-read whenever the transport starts, so the notice
         // reflects the current session rather than a verdict from an older one.
-        // This change ships no content, so `current_track` is always `None` and
-        // no request is issued.
-        let Some(track_id) = self.vm.read(cx).current_track().map(str::to_string) else {
+        // With no track in hand there is nothing to ask about.
+        let Some(track_id) = self.vm.read(cx).track().map(|track| track.id.clone()) else {
             return;
         };
 
@@ -118,6 +117,13 @@ impl Render for Player {
         let notice = SessionVm::global(cx).read(cx).playback_notice();
         let tokens = theme::tokens(cx);
 
+        // The bar's own copy and its empty state belong to
+        // `player-bar-redesign`; this only shows the track a surface handed over.
+        let (title, artist) = match self.vm.read(cx).track() {
+            Some(track) => (track.title.clone(), track.artists.clone()),
+            None => ("Title".to_string(), "Artist".to_string()),
+        };
+
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::PlayFilled,
             PlayState::Playing => AppIcon::PauseFilled,
@@ -156,13 +162,13 @@ impl Render for Player {
                                 div()
                                     .type_scale(theme::TEXT_BODY_STRONG)
                                     .text_color(tokens.text_on_dark)
-                                    .child("Title"),
+                                    .child(title),
                             )
                             .child(
                                 div()
                                     .type_scale(theme::TEXT_SMALL)
                                     .text_color(tokens.text_on_dark_dim)
-                                    .child("Artist"),
+                                    .child(artist),
                             ),
                     ),
             )
@@ -201,8 +207,9 @@ impl Render for Player {
                     let resolves = notice.sign_in_resolves;
 
                     this.child(
-                        constraint_notice(&notice, &tokens)
-                            .when(resolves, |notice| notice.on_click(cx.listener(Self::sign_in))),
+                        constraint_notice(&notice, &tokens).when(resolves, |notice| {
+                            notice.on_click(cx.listener(Self::sign_in))
+                        }),
                     )
                 },
             ))

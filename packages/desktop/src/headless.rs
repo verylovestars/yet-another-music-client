@@ -4,19 +4,22 @@
 //! no clicking. They cover the claims the layering rests on — the ones a plain
 //! unit test cannot reach because they are about *when GPUI repaints*.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
     AppContext as _, Context, Global, IntoElement, Render, Styled as _, TestAppContext,
     VisualTestContext, Window, WindowAppearance, div,
 };
+use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{AccessToken, AccountSummary};
 
 use crate::features::Player;
-use crate::model::{Account, Appearance, Session, ThemeMode};
-use crate::viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm, ThemeVm};
+use crate::model::{Account, Appearance, SearchState, Session, ThemeMode};
+use crate::viewmodel::{
+    AppVm, CollectionVm, PlayerVm, SearchBackend, SearchVm, SessionVm, ThemeVm,
+};
 use crate::views::Collection;
 
 /// What a [`Probe`] reads during `render`.
@@ -236,15 +239,23 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
 /// changes what it renders — with no navigation and no restart.
 #[gpui::test]
 async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
-    let (collection_vm, session) = cx.update(|cx| {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        // The route's header renders a real gpui-component input, which reads
+        // the widget library's theme — the same `init` the app runs at startup.
+        gpui_component::init(cx);
+
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
-        (cx.new(|_| CollectionVm::new()), session)
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new()),
+            session,
+        )
     });
 
     let (_, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |_, _| Collection::new(collection_vm)
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
     });
     cx.run_until_parked();
 
@@ -507,5 +518,204 @@ async fn a_mode_change_publishes_the_palette_and_repaints(cx: &mut TestAppContex
     assert!(
         renders.get() > before,
         "a mode change did not repaint a view reading the theme"
+    );
+}
+
+// --- Search ----------------------------------------------------------------
+
+/// A backend that records what it was asked for and answers with whatever the
+/// test set. No network: the debounce, the cancellation and the failure path are
+/// all reachable without one.
+fn recording_backend(
+    answer: impl Fn(String) -> Result<Vec<ymapi::TrackSummary>, ymapi::ApiError> + 'static,
+) -> (SearchBackend, Rc<RefCell<Vec<String>>>) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+
+    let backend = SearchBackend::new({
+        let seen = seen.clone();
+        move |query| {
+            seen.borrow_mut().push(query.clone());
+            let result = answer(query);
+            Box::pin(async move { result })
+        }
+    });
+
+    (backend, seen)
+}
+
+fn found(title: &str) -> Vec<ymapi::TrackSummary> {
+    vec![ymapi::TrackSummary {
+        id: "42".to_string(),
+        title: title.to_string(),
+        artists: "Лауд".to_string(),
+        cover_uri: None,
+        duration: Some(Duration::from_secs(84)),
+    }]
+}
+
+/// Whitespace is not a query: nothing is spawned, so nothing can be issued.
+#[gpui::test]
+async fn a_whitespace_query_issues_no_request(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("   ".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.has_task(), "a whitespace query spawned work");
+        assert!(matches!(vm.state(), SearchState::Idle));
+    });
+    assert!(
+        seen.borrow().is_empty(),
+        "a request went out for whitespace"
+    );
+}
+
+/// A burst of keystrokes inside the debounce window issues one request, for the
+/// query as it stood after the last one.
+#[gpui::test]
+async fn typing_debounces_into_a_single_request(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    for query in ["х", "хм", "хму", "хмур"] {
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed(query.to_string(), cx)));
+        // Well inside the 250 ms debounce.
+        cx.executor().advance_clock(Duration::from_millis(40));
+    }
+
+    // Nothing yet: every timer but the last was cancelled by being replaced.
+    assert!(seen.borrow().is_empty(), "a request went out mid-burst");
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Pending),
+            "the pending state does not cover the debounce wait"
+        );
+    });
+
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        &*seen.borrow(),
+        &["хмур".to_string()],
+        "the burst did not collapse into one request for the final query"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.state(), SearchState::Results(_)));
+    });
+}
+
+/// A request made obsolete by more typing cannot land, whichever order the two
+/// would have completed in. The single task field is the whole mechanism.
+#[gpui::test]
+async fn a_superseded_search_result_never_renders(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|query| {
+        if query == "хмурый" {
+            Ok(found("Хмурый"))
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("х".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(50));
+
+    // Supersede it before its timer fires.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        &*seen.borrow(),
+        &["хмурый".to_string()],
+        "the superseded query was still issued"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Results(_)),
+            "the superseded empty answer overwrote the newer query's results"
+        );
+    });
+}
+
+/// A failure is a state. Nothing unwraps, and the rest of the app is untouched.
+#[gpui::test]
+async fn a_failed_search_is_a_state_not_a_panic(cx: &mut TestAppContext) {
+    let (backend, _) = recording_backend(|_| Err(ymapi::ApiError::Service("503".to_string())));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.state(), SearchState::Failed(_)));
+    });
+
+    // And the retry control re-runs the same query.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry(cx)));
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.state(), SearchState::Pending));
+    });
+}
+
+/// Emptying the query — by deletion or by Escape, which travels the same
+/// `Change` path — restores the route's body and issues nothing.
+#[gpui::test]
+async fn clearing_the_query_restores_the_page_body(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.state().is_active(), "results did not replace the body");
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed(String::new(), cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            !vm.state().is_active(),
+            "clearing the query left the search surface up"
+        );
+        assert_eq!(vm.query(), "");
+    });
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "clearing the query issued a request of its own"
+    );
+}
+
+/// The query changes only through the command, and the command notifies, so a
+/// view reading the state in `render` repaints.
+#[gpui::test]
+async fn a_query_change_repaints_the_reading_view(cx: &mut TestAppContext) {
+    let (backend, _) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    let (renders, cx) = probe_window(cx, {
+        let vm = vm.clone();
+        move |cx| {
+            let _ = vm.read(cx).state().is_active();
+        }
+    });
+
+    let before = renders.get();
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("х".to_string(), cx)));
+    cx.run_until_parked();
+
+    assert!(
+        renders.get() > before,
+        "the query command did not repaint a view reading the state"
     );
 }

@@ -1,3 +1,6 @@
+mod page;
+pub use page::route_page;
+
 mod home;
 pub use home::Home;
 

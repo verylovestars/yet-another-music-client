@@ -1,61 +1,76 @@
 use gpui::{
-    Context, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, Window, div,
-    px,
+    Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled,
+    Window, div, px,
 };
 use gpui_component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsSurface,
 };
-use ui::{PageContainer, PageContent, PageHeader, PageHeaderKind, TypeScaleExt as _, theme};
+use ui::{TypeScaleExt as _, theme};
 
-use crate::features::{appearance_options, language_options};
+use super::route_page;
+use crate::features::{SearchBar, appearance_options, language_options};
+use crate::viewmodel::{PlayerVm, SessionVm, ThemeVm};
+
+/// The page title, verbatim from the design (§3).
+const TITLE: &str = "Настройки";
 
 /// Height the settings widget lays itself out in. It sizes its sidebar and its
 /// content pane against this, so an automatic height leaves both collapsed.
 const SETTINGS_HEIGHT: gpui::Pixels = px(460.);
-use crate::viewmodel::{SessionVm, ThemeVm};
 
 /// App-level settings.
 ///
 /// Both pickers here are stubs: they open, they list their options, and they
 /// apply nothing. The setters are empty on purpose rather than absent, so the
 /// shape the wiring will take is visible.
-#[derive(Default)]
 pub struct Settings {
-    /// Render-local, like every other page's scroll position.
+    search: SearchBar,
+    /// Render-local: a scroll position belongs to this instance of the view.
     scroll_handle: ScrollHandle,
 }
 
 impl Settings {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            search: SearchBar::new(player, window, cx),
+            scroll_handle: ScrollHandle::new(),
+        }
+    }
+
+    /// Move keyboard focus into this route's search field.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.focus(window, cx);
     }
 }
 
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Reading the session subscribes this page to it, so signing in or out
-        // updates the account group without re-navigating.
-        let session = SessionVm::global(cx);
-        let session = session.read(cx);
-        let signed_in = session.is_authenticated();
-        let persisted = session.is_persisted();
-        let account_label = session.account_label().map(str::to_string);
+        route_page(
+            "settings-body",
+            TITLE,
+            &self.search,
+            &self.scroll_handle,
+            cx,
+            |cx| {
+                // Reading the session subscribes this page to it, so signing in or out
+                // updates the account group without re-navigating.
+                let session = SessionVm::global(cx);
+                let session = session.read(cx);
+                let signed_in = session.is_authenticated();
+                let persisted = session.is_persisted();
+                let account_label = session.account_label().map(str::to_string);
 
-        // The mode actually in effect, so the stub does not display a mode the
-        // app has not resolved. Reading it is not wiring the setter — the
-        // callback below still applies nothing.
-        let theme_mode = ThemeVm::global(cx).read(cx).mode();
+                // The mode actually in effect, so the stub does not display a mode the
+                // app has not resolved. Reading it is not wiring the setter — the
+                // callback below still applies nothing.
+                let theme_mode = ThemeVm::global(cx).read(cx).mode();
 
-        let sticky = PageContent::is_scrolled(&self.scroll_handle);
-
-        PageContainer::new()
-            .child(
-                PageContent::new(&self.scroll_handle).child(
-                    // The settings widget lays its sidebar and content out
-                    // against its own height. Inside a scroll container that
-                    // height is auto, which collapses everything below the first
-                    // group heading, so it gets an explicit one.
-                    div().w_full().h(SETTINGS_HEIGHT).child(
+                vec![
+                // The settings widget lays its sidebar and content out against
+                // its own height. Inside a scroll container that height is auto,
+                // which collapses everything below the first group heading, so it
+                // gets an explicit one.
+                div().w_full().h(SETTINGS_HEIGHT).child(
                     SettingsSurface::new("settings")
                         .page(
                             SettingPage::new("General")
@@ -122,13 +137,10 @@ impl Render for Settings {
                                     ),
                                 ),
                         ),
-                    ),
-                ),
-            )
-            .child(
-                PageHeader::new(PageHeaderKind::Text)
-                    .sticky(sticky)
-                    .child("Settings"),
-            )
+                )
+                .into_any_element(),
+            ]
+            },
+        )
     }
 }

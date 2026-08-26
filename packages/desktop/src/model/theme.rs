@@ -100,7 +100,10 @@ mod tests {
 
     #[test]
     fn the_system_mode_follows_the_system() {
-        assert_eq!(ThemeMode::System.resolve(Appearance::Dark), Appearance::Dark);
+        assert_eq!(
+            ThemeMode::System.resolve(Appearance::Dark),
+            Appearance::Dark
+        );
         assert_eq!(
             ThemeMode::System.resolve(Appearance::Light),
             Appearance::Light

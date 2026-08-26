@@ -8,6 +8,7 @@ mod collection;
 mod play_state;
 mod playback;
 mod route;
+mod search;
 mod session;
 mod theme;
 
@@ -15,5 +16,6 @@ pub use collection::CollectionSection;
 pub use play_state::PlayState;
 pub use playback::PlaybackNotice;
 pub use route::Route;
+pub use search::{SearchState, is_query};
 pub use session::{Account, Session, SignIn};
 pub use theme::{Appearance, ThemeMode};
