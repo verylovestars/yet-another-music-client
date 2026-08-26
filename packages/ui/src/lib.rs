@@ -15,6 +15,9 @@ pub use icon::AppIcon;
 mod avatar;
 pub use avatar::Avatar;
 
+mod bordered_button;
+pub use bordered_button::BorderedButton;
+
 mod navbar;
 pub use navbar::{NavRailItem, Navbar};
 

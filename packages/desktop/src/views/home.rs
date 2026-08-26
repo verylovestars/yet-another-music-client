@@ -5,9 +5,12 @@ use gpui::{
     linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme};
+use ui::{
+    AppIcon, BorderedButton, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme,
+};
 
 use super::route_page;
+use crate::copy::RETRY;
 use crate::features::SearchBar;
 use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
 use crate::viewmodel::{HomeVm, PlayerVm};
@@ -38,7 +41,6 @@ const WAVE_LOADING: &str = "Включаем волну…";
 const WAVE_FAILED: &str = "Не удалось включить волну";
 const SHELF_LOADING: &str = "Собираем подборку…";
 const SHELF_FAILED: &str = "Не удалось загрузить подборку";
-const RETRY: &str = "Повторить";
 
 /// Hero geometry (§4.1).
 const HERO_HEIGHT: gpui::Pixels = px(126.);
@@ -335,23 +337,11 @@ fn shelf_section(
                             )
                         })
                         .when(shelf.has_failed(), |this| {
-                            this.child(
-                                div()
-                                    .id("shelf-retry")
-                                    .px(theme::SPACE_M)
-                                    .py(px(8.))
-                                    .rounded(theme::RADIUS_M)
-                                    .border_1()
-                                    .border_color(tokens.border_hairline)
-                                    .cursor_pointer()
-                                    .type_scale(theme::TEXT_BODY)
-                                    .text_color(tokens.text_primary)
-                                    .hover(|this| this.bg(tokens.hover_overlay))
-                                    .child(RETRY)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        retry_vm.update(cx, |vm, cx| vm.retry_shelf(cx));
-                                    })),
-                            )
+                            this.child(BorderedButton::new("shelf-retry", RETRY).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    retry_vm.update(cx, |vm, cx| vm.retry_shelf(cx));
+                                }),
+                            ))
                         })
                         .child(
                             div()

@@ -6,6 +6,10 @@ pub use home::Home;
 
 mod collection;
 pub use collection::Collection;
+#[cfg(test)]
+pub(crate) fn collection_copy() -> &'static [&'static str] {
+    collection::COPY
+}
 
 mod settings;
 pub use settings::Settings;

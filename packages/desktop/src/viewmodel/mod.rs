@@ -23,6 +23,8 @@ mod theme_vm;
 
 pub use app_vm::AppVm;
 pub use collection_vm::CollectionVm;
+#[cfg(test)]
+pub(crate) use collection_vm::UNLIKE_FAILED;
 pub use home_vm::HomeVm;
 pub use player_vm::PlayerVm;
 pub use search_vm::{SearchBackend, SearchVm};

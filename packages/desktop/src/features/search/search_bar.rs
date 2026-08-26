@@ -1,11 +1,12 @@
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement, SharedString,
+    Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::v_flex;
-use ui::{SEARCH_PLACEHOLDER, SearchField, TrackRow, TypeScaleExt as _, theme};
+use ui::{BorderedButton, SEARCH_PLACEHOLDER, SearchField, TrackRow, TypeScaleExt as _, theme};
 
+use crate::copy::RETRY;
 use crate::model::SearchState;
 use crate::viewmodel::{PlayerVm, SearchBackend, SearchVm};
 
@@ -17,7 +18,6 @@ const EMPTY_TITLE: &str = "Ничего не нашлось";
 const EMPTY_DETAIL: &str = "Попробуйте другой запрос";
 const FAILED_TITLE: &str = "Не удалось выполнить поиск";
 const FAILED_DETAIL: &str = "Проверьте подключение и попробуйте ещё раз";
-const RETRY: &str = "Повторить";
 
 /// The search field and the state it drives, for one route.
 ///
@@ -174,23 +174,11 @@ impl SearchBar {
                         .items_start()
                         .gap(theme::SPACE_S)
                         .child(notice(FAILED_TITLE, FAILED_DETAIL, &tokens))
-                        .child(
-                            div()
-                                .id("search-retry")
-                                .px(theme::SPACE_M)
-                                .py(px(8.))
-                                .rounded(theme::RADIUS_M)
-                                .border_1()
-                                .border_color(tokens.border_hairline)
-                                .cursor_pointer()
-                                .type_scale(theme::TEXT_BODY)
-                                .text_color(tokens.text_primary)
-                                .hover(|this| this.bg(tokens.hover_overlay))
-                                .child(RETRY)
-                                .on_click(move |_, _, cx| {
-                                    vm.update(cx, |vm, cx| vm.retry(cx));
-                                }),
-                        )
+                        .child(BorderedButton::new("search-retry", RETRY).on_click(
+                            move |_, _, cx| {
+                                vm.update(cx, |vm, cx| vm.retry(cx));
+                            },
+                        ))
                         .into_any_element(),
                 ]
             }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use yandex_music::YandexMusicClient;
 use yandex_music::api::landing::get_landing::GetLandingOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
@@ -5,6 +7,8 @@ use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
 use yandex_music::api::track::get_track::GetTrackOptions;
+use yandex_music::api::track::get_tracks::GetTracksOptions;
+use yandex_music::api::track::remove_liked_tracks::RemoveLikedTracksOptions;
 use yandex_music::model::landing::LandingType;
 
 use crate::account::AccountSummary;
@@ -14,6 +18,21 @@ use crate::runtime::run;
 use crate::shelf::ShelfEntry;
 use crate::token::AccessToken;
 use crate::track::TrackSummary;
+
+/// Re-sort a batch answer into the order the ids were asked for, dropping ids
+/// the service did not answer for.
+///
+/// Pure, so the ordering rule is testable without a request. The service does
+/// not promise an order and may answer for fewer ids than were asked about, so a
+/// caller that zipped positionally would mislabel every row after the first gap.
+fn ordered_by_request(requested: &[String], answered: Vec<TrackSummary>) -> Vec<TrackSummary> {
+    let mut by_id: HashMap<String, TrackSummary> = answered
+        .into_iter()
+        .map(|track| (track.id.clone(), track))
+        .collect();
+
+    requested.iter().filter_map(|id| by_id.remove(id)).collect()
+}
 
 /// The well-known station id for "Моя волна".
 const MY_WAVE_STATION: &str = "user:onyourwave";
@@ -202,6 +221,68 @@ impl YMApi {
         .await?
     }
 
+    /// Metadata for a batch of track ids, in the order they were asked for.
+    ///
+    /// One request per batch instead of one per track: a library of hundreds
+    /// would otherwise be hundreds of round trips. The service may answer for
+    /// fewer ids than were asked about, and it does not promise an order, so the
+    /// result is re-sorted here and unanswered ids are dropped — a caller that
+    /// zipped requests against responses positionally would otherwise mislabel
+    /// every row after the first gap.
+    pub async fn tracks(&self, track_ids: &[String]) -> Result<Vec<TrackSummary>, ApiError> {
+        if track_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let requested = track_ids.to_vec();
+        let client = self.detached();
+
+        run(async move {
+            let answered = client
+                .get_tracks(&GetTracksOptions::new(requested.clone()))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(ordered_by_request(
+                &requested,
+                answered.iter().map(TrackSummary::from).collect(),
+            ))
+        })
+        .await?
+    }
+
+    /// Remove a track from the account's liked tracks.
+    ///
+    /// The only mutation this crate wraps. `add_liked_tracks` stays unwrapped
+    /// until a surface exists that can reach it: every row in the collection is
+    /// by construction already liked, so the only transition reachable from
+    /// there is removal.
+    ///
+    /// The revision the service returns is discarded — nothing in this app
+    /// tracks library revisions.
+    pub async fn unlike_track(&self, track_id: &str) -> Result<(), ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let track_id = track_id.to_string();
+        let client = self.detached();
+
+        run(async move {
+            client
+                .remove_liked_tracks(&RemoveLikedTracksOptions::new(uid, [track_id]))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(())
+        })
+        .await?
+    }
+
     /// The personal-playlist entities behind the landing feed, reduced to what a
     /// shelf card renders.
     ///
@@ -346,5 +427,60 @@ mod tests {
             api.wave_tracks().await,
             Err(ApiError::RequiresAccount)
         ));
+        assert!(matches!(
+            api.unlike_track("42").await,
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+
+    /// An empty batch is answered without touching the network.
+    #[tokio::test]
+    async fn an_empty_batch_asks_nothing() {
+        let api = YMApi::anonymous().expect("built");
+
+        assert_eq!(api.tracks(&[]).await.expect("no request"), Vec::new());
+    }
+
+    fn summary(id: &str) -> TrackSummary {
+        TrackSummary {
+            id: id.to_string(),
+            title: format!("track {id}"),
+            artists: String::new(),
+            cover_uri: None,
+            duration: None,
+        }
+    }
+
+    /// The service does not promise an order, and may answer for fewer ids than
+    /// were asked about. Both are handled by the requested order winning and
+    /// unanswered ids being dropped.
+    #[test]
+    fn tracks_are_returned_in_the_requested_order() {
+        let requested: Vec<String> = ["10", "20", "30", "40"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+
+        // Shuffled, and missing "30" entirely.
+        let answered = vec![summary("40"), summary("10"), summary("20")];
+
+        let ordered = ordered_by_request(&requested, answered);
+
+        assert_eq!(
+            ordered.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["10", "20", "40"],
+            "the batch was not re-sorted into the requested order"
+        );
+    }
+
+    /// A duplicate id is answered once: the second occurrence has nothing left
+    /// to take, which is better than cloning a row the service sent once.
+    #[test]
+    fn a_repeated_id_is_not_duplicated() {
+        let requested: Vec<String> = ["10", "10"].iter().map(ToString::to_string).collect();
+
+        let ordered = ordered_by_request(&requested, vec![summary("10")]);
+
+        assert_eq!(ordered.len(), 1);
     }
 }

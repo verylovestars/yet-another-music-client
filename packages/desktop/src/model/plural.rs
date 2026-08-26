@@ -8,7 +8,7 @@
 /// 23…), and `many` the form for everything else, which includes the whole
 /// 11–14 band.
 #[must_use]
-pub fn plural<'a>(count: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+pub(crate) fn plural<'a>(count: u64, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
     let last_two = count % 100;
     if (11..=14).contains(&last_two) {
         return many;

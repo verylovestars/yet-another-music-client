@@ -6,6 +6,7 @@
 
 mod collection;
 mod home;
+mod library;
 mod play_state;
 mod playback;
 mod plural;
@@ -14,9 +15,11 @@ mod route;
 mod search;
 mod session;
 mod theme;
+mod track_count;
 
-pub use collection::CollectionSection;
+pub use collection::CollectionTab;
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
+pub use library::LibraryState;
 pub use play_state::PlayState;
 pub use playback::PlaybackNotice;
 pub use repeat::RepeatMode;
@@ -24,3 +27,4 @@ pub use route::Route;
 pub use search::{SearchState, is_query};
 pub use session::{Account, Session, SignIn};
 pub use theme::{Appearance, ThemeMode};
+pub use track_count::track_count;

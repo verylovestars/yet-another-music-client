@@ -12,6 +12,7 @@ use model::{Appearance, Route};
 use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm, ThemeVm};
 use views::{Collection, Home, Settings};
 
+mod copy;
 mod features;
 #[cfg(test)]
 mod headless;

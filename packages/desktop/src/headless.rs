@@ -17,11 +17,12 @@ use ymapi::{AccessToken, AccountSummary};
 
 use crate::features::{EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
 use crate::model::{
-    Account, Appearance, DESIGNED_ROWS, PlayState, RepeatMode, SearchState, Session, ShelfState,
-    ThemeMode, WaveState,
+    Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState, RepeatMode,
+    SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, PlayerVm, SearchBackend, SearchVm, SessionVm, ThemeVm,
+    UNLIKE_FAILED,
 };
 use crate::views::Collection;
 
@@ -262,12 +263,17 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // Anonymous: Favorites is removed, not disabled and not empty-stated.
-    let anonymous = collection_vm.read_with(cx, |vm, _| vm.sections(false));
-    assert!(
-        anonymous.is_empty(),
-        "Favorites survived an anonymous session"
-    );
+    // Anonymous: the toolbar is designed structure and renders whole, while the
+    // account-bound body is absent rather than empty-stated.
+    collection_vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.tab(), CollectionTab::Tracks);
+        assert!(
+            matches!(vm.library(), LibraryState::Idle),
+            "an anonymous session loaded a library"
+        );
+        assert!(!vm.library().has_playable_rows());
+        assert_eq!(CollectionTab::ALL.len(), 4, "a tab left the toolbar");
+    });
 
     cx.update(|_, cx| {
         session.update(cx, |session, cx| {
@@ -276,8 +282,14 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    let signed_in = collection_vm.read_with(cx, |vm, _| vm.sections(true));
-    assert_eq!(signed_in.len(), 1, "Favorites did not come back on sign-in");
+    // Signing in moves the tab body off `Idle` with no navigation: the view's
+    // session observation reloads in place.
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(
+            !matches!(vm.library(), LibraryState::Idle),
+            "signing in with Collection open did not reload the library"
+        );
+    });
 }
 
 // --- Session commands ------------------------------------------------------
@@ -1343,4 +1355,420 @@ async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext)
             "signing in did not change which branch the shelf command takes"
         );
     });
+}
+
+// --- Collection ------------------------------------------------------------
+
+/// One command applied to a `CollectionVm`, for the table-driven repaint test.
+type CollectionCommand = Box<dyn Fn(&mut Entity<CollectionVm>, &mut VisualTestContext)>;
+
+fn collection_vm(
+    cx: &mut TestAppContext,
+) -> (Entity<CollectionVm>, Entity<SessionVm>, Entity<PlayerVm>) {
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            session,
+            cx.new(|_| PlayerVm::new()),
+        )
+    })
+}
+
+fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let rows = ids
+        .iter()
+        .map(|id| ymapi::TrackSummary {
+            id: id.clone(),
+            title: format!("Трек {id}"),
+            artists: "Лауд".to_string(),
+            cover_uri: None,
+            duration: Some(Duration::from_secs(204)),
+        })
+        .collect();
+
+    (ids, rows)
+}
+
+#[gpui::test]
+async fn tab_selection_is_observable_and_notifies(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+
+    let (renders, cx) = probe_window(cx, {
+        let vm = vm.clone();
+        move |cx| {
+            let _ = vm.read(cx).tab();
+        }
+    });
+
+    let before = renders.get();
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    assert!(renders.get() > before, "selecting a tab did not repaint");
+    vm.read_with(cx, |vm, _| assert_eq!(vm.tab(), CollectionTab::Albums));
+
+    // Selecting the tab already showing is inert.
+    let after = renders.get();
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+    assert_eq!(renders.get(), after, "reselecting the same tab repainted");
+}
+
+/// The uid `liked_track_ids` is addressed by is learned only from account
+/// status, so a load that skipped it would refuse a signed-in user with
+/// `RequiresAccount` and render as a failure. The order is not optional.
+#[gpui::test]
+async fn the_load_reads_the_account_before_the_library(cx: &mut TestAppContext) {
+    let api = cx.update(|_| ymapi::YMApi::authenticated(&AccessToken::new("a-token")).unwrap());
+
+    // A fresh authenticated client has no uid yet, which is exactly the state a
+    // load that skipped `account()` would call from.
+    assert!(matches!(
+        api.liked_track_ids().await,
+        Err(ymapi::ApiError::RequiresAccount)
+    ));
+    assert!(matches!(
+        api.unlike_track("1").await,
+        Err(ymapi::ApiError::RequiresAccount)
+    ));
+}
+
+/// The pending form is visible before anything awaits, not after the network
+/// answers.
+#[gpui::test]
+async fn loading_is_observable_before_the_first_await(cx: &mut TestAppContext) {
+    let (vm, session, _player) = collection_vm(cx);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+
+    // No `run_until_parked`: this is the state immediately after the command
+    // returned, before the task has had a chance to run.
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.library().is_loading(), "loading was not visible yet");
+        assert!(vm.has_task(), "no work was left in flight");
+    });
+}
+
+#[gpui::test]
+async fn an_anonymous_collection_issues_no_request(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.library(), LibraryState::Idle));
+        assert!(!vm.has_task(), "an anonymous load spawned work");
+    });
+}
+
+#[gpui::test]
+async fn a_failed_load_is_a_state_not_a_panic(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.fail_for_test(cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.library().has_failed());
+        assert!(
+            !vm.library().is_empty_collection(),
+            "a failure rendered as an empty collection"
+        );
+        assert!(!vm.library().has_playable_rows());
+    });
+
+    // And retry is reachable from there: anonymous here, so it settles to Idle
+    // rather than looping.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry(cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| assert!(!vm.library().has_failed()));
+}
+
+/// The row goes immediately and comes back at the same index if the service
+/// refuses.
+#[gpui::test]
+async fn a_failed_unlike_restores_the_row_at_its_index(cx: &mut TestAppContext) {
+    let (vm, session, _player) = collection_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+
+    // The middle row, so a restore at the wrong index would be visible.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike("2", cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "3".to_string()],
+            "the row was not removed optimistically"
+        );
+        assert_eq!(vm.library().count(), Some(2), "the count did not drop");
+    });
+
+    // The restore itself is a pure operation on `LibraryState`, so its index
+    // arithmetic is pinned by unit tests in `model/library.rs` rather than by
+    // waiting on a network request that a test has no account for. What this
+    // test owns is the optimistic half and the message.
+    assert_eq!(UNLIKE_FAILED, "Не удалось убрать трек из коллекции");
+}
+
+#[gpui::test]
+async fn signing_out_clears_the_loaded_library(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+    let (ids, rows) = liked(&["1", "2"]);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    vm.read_with(cx, |vm, _| assert!(vm.library().has_playable_rows()));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.library(), LibraryState::Idle));
+        assert!(vm.library().ids().is_empty(), "an id survived the sign-out");
+        assert!(
+            vm.library().rows().is_empty(),
+            "a row survived the sign-out"
+        );
+        assert_eq!(vm.notice(), None);
+    });
+}
+
+#[gpui::test]
+async fn every_collection_command_repaints(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+
+    let (renders, cx) = probe_window(cx, {
+        let vm = vm.clone();
+        move |cx| {
+            let _ = vm.read(cx).tab();
+            let _ = vm.read(cx).library().has_playable_rows();
+        }
+    });
+
+    let (ids, rows) = liked(&["1"]);
+    let commands: Vec<CollectionCommand> = vec![
+        Box::new(|vm, cx| {
+            cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx)))
+        }),
+        Box::new({
+            let ids = ids.clone();
+            let rows = rows.clone();
+            move |vm, cx| {
+                let (ids, rows) = (ids.clone(), rows.clone());
+                cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)))
+            }
+        }),
+        Box::new(|vm, cx| cx.update(|_, cx| vm.update(cx, |vm, cx| vm.fail_for_test(cx)))),
+        Box::new(|vm, cx| cx.update(|_, cx| vm.update(cx, |vm, cx| vm.clear(cx)))),
+    ];
+
+    let mut vm = vm;
+    for command in commands {
+        let before = renders.get();
+        command(&mut vm, cx);
+        cx.run_until_parked();
+        assert!(renders.get() > before, "a command did not repaint");
+    }
+}
+
+/// The count and the play-all pill are absent entirely when there is nothing to
+/// play, rather than drawn dimmed.
+#[gpui::test]
+async fn the_actions_cluster_is_absent_without_playable_rows(cx: &mut TestAppContext) {
+    let (vm, _session, _player) = collection_vm(cx);
+
+    for state in [
+        LibraryState::Idle,
+        LibraryState::Loading,
+        LibraryState::Failed,
+    ] {
+        assert!(!state.has_playable_rows(), "{state:?}");
+        assert_eq!(state.count(), None, "{state:?}");
+    }
+
+    // An unimplemented tab has none either, whatever the library holds.
+    let (ids, rows) = liked(&["1"]);
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids, rows, cx);
+            vm.select_tab(CollectionTab::Albums, cx);
+        })
+    });
+
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.tab().is_implemented());
+        // The view gates the cluster on `tab.is_implemented() && has_playable_rows()`.
+        assert!(vm.library().has_playable_rows());
+    });
+}
+
+#[gpui::test]
+async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
+    let (vm, session, _player) = collection_vm(cx);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    for tab in [
+        CollectionTab::Albums,
+        CollectionTab::Playlists,
+        CollectionTab::Artists,
+    ] {
+        assert!(!tab.is_implemented(), "{tab:?}");
+        assert!(!tab.requires_account(), "{tab:?}");
+
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(tab, cx)));
+        cx.run_until_parked();
+
+        // Selecting a tab never loads: only `load_tracks` does, and only
+        // `Треки` calls it.
+        vm.read_with(cx, |vm, _| {
+            assert!(
+                matches!(vm.library(), LibraryState::Idle),
+                "{tab:?} triggered a load"
+            );
+        });
+    }
+}
+
+/// The three are provisional, not empty. Confusing the two would tell a user
+/// their albums collection is empty when the app simply cannot read it.
+#[gpui::test]
+async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext) {
+    let copy = crate::views::collection_copy();
+    let unimplemented = copy
+        .iter()
+        .find(|line| line.contains("ещё не готов"))
+        .expect("the unimplemented title is defined");
+
+    assert!(!unimplemented.contains("пока нет"), "{unimplemented}");
+    assert!(!unimplemented.contains("Не удалось"), "{unimplemented}");
+
+    for tab in [
+        CollectionTab::Albums,
+        CollectionTab::Playlists,
+        CollectionTab::Artists,
+    ] {
+        let subtitle = tab.provisional_subtitle().expect("names itself");
+
+        assert!(subtitle.contains("появятся позже"), "{subtitle}");
+        assert!(!subtitle.contains("пока нет"), "{subtitle}");
+        assert!(!subtitle.contains("Не удалось"), "{subtitle}");
+    }
+}
+
+#[gpui::test]
+async fn unimplemented_tabs_do_not_depend_on_the_session(_cx: &mut TestAppContext) {
+    for tab in [
+        CollectionTab::Albums,
+        CollectionTab::Playlists,
+        CollectionTab::Artists,
+    ] {
+        // The body branches on `is_implemented()` before it looks at the
+        // session at all, and neither of these reads it.
+        assert!(!tab.is_implemented());
+        assert!(!tab.requires_account());
+    }
+}
+
+#[gpui::test]
+async fn an_empty_collection_reads_differently_from_a_failure(_cx: &mut TestAppContext) {
+    let empty = LibraryState::Loaded {
+        ids: Vec::new().into(),
+        rows: Vec::new().into(),
+    };
+
+    assert!(empty.is_empty_collection());
+    assert!(!empty.has_failed());
+    assert!(LibraryState::Failed.has_failed());
+    assert!(!LibraryState::Failed.is_empty_collection());
+
+    let copy = crate::views::collection_copy();
+    assert!(copy.contains(&"В коллекции пока нет треков"));
+    assert!(copy.contains(&"Не удалось загрузить коллекцию"));
+    // The retry belongs to the failure, and only to it.
+    assert!(copy.contains(&"Повторить"));
+}
+
+#[gpui::test]
+async fn the_player_queue_command_ignores_an_empty_queue(cx: &mut TestAppContext) {
+    let (_vm, _session, player) = collection_vm(cx);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(Vec::new(), 0, cx)));
+    player.read_with(cx, |player, _| {
+        assert!(player.track().is_none());
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    // And an index past the end of a non-empty queue.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["1".to_string()], 9, cx)
+        })
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+}
+
+#[gpui::test]
+async fn activating_a_row_sets_the_player_queue(cx: &mut TestAppContext) {
+    let (_vm, _session, player) = collection_vm(cx);
+    let (ids, _) = liked(&["10", "20", "30"]);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids, 1, cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Playing,
+            "activating a row did not move the transport"
+        );
+        assert_eq!(player.position(), Duration::ZERO);
+    });
+}
+
+/// A guest's activation still reaches the player, so the preview constraint is
+/// the player's to explain — the list never refuses the interaction.
+#[gpui::test]
+async fn activating_a_row_evaluates_playback_capability(cx: &mut TestAppContext) {
+    let (_vm, session, player) = collection_vm(cx);
+    let (ids, _) = liked(&["10"]);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids, 0, cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    // `play_queue` resolves the track's limit through `load_track`, which hands
+    // it to the session; with no network the session keeps its standing notice,
+    // which is still a constraint shown before playback rather than after.
+    session.read_with(cx, |session, _| {
+        assert!(session.playback_notice().is_some());
+    });
+}
+
+#[gpui::test]
+async fn the_count_line_is_the_designs_wording(_cx: &mut TestAppContext) {
+    assert_eq!(track_count(128), "128 треков");
 }

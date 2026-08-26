@@ -228,6 +228,24 @@ impl PlayerVm {
         cx.notify();
     }
 
+    /// Command: take an ordered queue of track ids and start one of them.
+    ///
+    /// A no-op for an empty queue or an out-of-range index rather than a panic:
+    /// the caller is a list that may have changed under it.
+    pub fn play_queue(&mut self, ids: Vec<String>, start: usize, cx: &mut Context<Self>) {
+        let Some(id) = ids.get(start).cloned() else {
+            return;
+        };
+
+        self.position = Duration::ZERO;
+        self.play_state = PlayState::Playing;
+        cx.notify();
+
+        // The metadata and the limit for the chosen track, in one fetch. The
+        // queue itself is ids only until something needs their metadata.
+        self.load_track(&id, cx);
+    }
+
     /// Command: replace the queue.
     ///
     /// Defined and called by nothing here: a surface that invented queue content
