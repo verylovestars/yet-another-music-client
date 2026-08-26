@@ -92,9 +92,29 @@ The account popover SHALL offer the entries `"Мой профиль"` (icon `use
 - **AND** the popover closes
 - **AND** the same route value is reached as when the rail's Настройки destination is used
 
-### Requirement: Language and Appearance are stubs in this change
+### Requirement: Authenticated menu replaces the sign-in prompt
 
-The `"Язык"` and `"Оформление"` entries SHALL NOT be stubs. Each SHALL render a trailing value showing the setting's current value, read live from the state that owns it, and activating either SHALL open the real control for that setting on the Настройки screen. No provisional or "not yet applied" indication SHALL be rendered anywhere in the account popover.
+When the session is `Authenticated`, the account popover SHALL replace the sign-in prompt and **`"Войти"`** button with the designed identity header and a sign-out entry labelled `"Выйти из аккаунта"` carrying the `log-out` icon, placed in its own second menu group beneath a 1 px top `divider`.
+
+#### Scenario: Authenticated menu contents
+
+- **WHEN** an authenticated user opens the account popover
+- **THEN** the identity header is shown in place of the `"Войдите в аккаунт"` text
+- **AND** `"Выйти из аккаунта"` is present in a second menu group in place of the **`"Войти"`** button
+- **AND** no sign-in prompt, token-paste disclosure or failure message is shown
+
+#### Scenario: Sign-out from the menu
+
+- **WHEN** the user activates `"Выйти из аккаунта"` from the popover
+- **THEN** the session becomes `Anonymous`
+- **AND** the popover contents revert to the anonymous form
+- **AND** the persisted token is cleared, as `account-session` requires
+
+## ADDED Requirements
+
+### Requirement: Language and Appearance reflect real application state
+
+The `"Язык"` and `"Оформление"` entries SHALL render a trailing value showing the setting's current value, read live from the state that owns it, and activating either SHALL open the real control for that setting on the Настройки screen. No provisional or "not yet applied" indication SHALL be rendered anywhere in the account popover.
 
 #### Scenario: Activating the Language entry
 
@@ -117,31 +137,11 @@ The `"Язык"` and `"Оформление"` entries SHALL NOT be stubs. Each S
 - **AND** `"Оформление"` shows the current theme mode as its trailing value, `"Системное"` by default
 - **AND** both values are read during render from the state that owns them rather than held as a copy on the view
 
-#### Scenario: Stubs are visibly provisional
+#### Scenario: No provisional indication remains
 
 - **WHEN** the account popover is open in any session state
 - **THEN** no "Not applied yet." text or equivalent provisional note is rendered
 - **AND** no control in the popover accepts a selection it does not apply
-
-### Requirement: Authenticated menu replaces the sign-in prompt
-
-When the session is `Authenticated`, the account popover SHALL replace the sign-in prompt and **`"Войти"`** button with the designed identity header and a sign-out entry labelled `"Выйти из аккаунта"` carrying the `log-out` icon, placed in its own second menu group beneath a 1 px top `divider`.
-
-#### Scenario: Authenticated menu contents
-
-- **WHEN** an authenticated user opens the account popover
-- **THEN** the identity header is shown in place of the `"Войдите в аккаунт"` text
-- **AND** `"Выйти из аккаунта"` is present in a second menu group in place of the **`"Войти"`** button
-- **AND** no sign-in prompt, token-paste disclosure or failure message is shown
-
-#### Scenario: Sign-out from the menu
-
-- **WHEN** the user activates `"Выйти из аккаунта"` from the popover
-- **THEN** the session becomes `Anonymous`
-- **AND** the popover contents revert to the anonymous form
-- **AND** the persisted token is cleared, as `account-session` requires
-
-## ADDED Requirements
 
 ### Requirement: Account popover chrome matches the design
 

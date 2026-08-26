@@ -29,23 +29,10 @@ The section model this requirement was originally written against no longer exis
 - **AND** the sign-in invitation returns in their place
 - **AND** no track from the previous account remains visible
 
+## REMOVED Requirements
+
 ### Requirement: Collections sections are structural placeholders in this change
 
-Collections SHALL NOT render account-bound content as a structural placeholder once that content has a working implementation. The `Треки` tab performs a real content request against the account's liked tracks and renders the result, so the original blanket freeze on Collections content no longer holds.
+**Reason**: The requirement froze Collections content for the duration of the `guest-mode-and-auth` change, when no tab had a backing implementation. The `Треки` tab now performs a real request against the account's liked tracks and renders the result, so a blanket freeze on Collections content is false.
 
-Placeholder rendering SHALL be confined to the tabs that have no implementation — `Альбомы`, `Плейлисты` and `Артисты`. Each of those SHALL render an explicitly provisional placeholder that names the tab and states that it is not ready yet, SHALL NOT perform a content request, and SHALL NOT be presented as an empty collection or as a failure. A tab whose backing endpoint is simply unwrapped SHALL NOT be made to look like a library the user has not filled.
-
-#### Scenario: The Tracks tab renders real content
-
-- **WHEN** Collections renders with `Треки` selected and the session `Authenticated`
-- **THEN** the account's liked tracks are requested and rendered as rows
-- **AND** the tab is not a structural placeholder
-- **AND** the absence of content, when the account has liked nothing, is reported as an empty collection and not as an error
-
-#### Scenario: Unimplemented tabs render as provisional, not as empty
-
-- **WHEN** Collections renders `Альбомы`, `Плейлисты` or `Артисты`, in either session state
-- **THEN** each renders a provisional placeholder that names the tab and says it is not ready yet
-- **AND** no content request is performed for that tab
-- **AND** the placeholder is not worded as an empty collection
-- **AND** the absence of content is not reported to the user as an error
+**Migration**: The rule that survives — that a tab without an implementation is never dressed up as an empty collection — is carried forward by `### Requirement: An unimplemented tab is never presented as an empty collection` in the `collection-library` capability, which applies it to `Альбомы`, `Плейлисты` and `Артисты` specifically. No behaviour is lost; the scope narrows from every section to the three unimplemented tabs.

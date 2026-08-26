@@ -106,8 +106,12 @@ The active state is a **filled pill**, not merely a colour change — see §9.
 ## 3. Header + search
 
 Fixed row inside the content card, **not sticky**:
-`h_flex gap 21, padding [16,21], justify space_between, items center` — 64 px tall on
-Home/Collection (54 on Settings, where the group titles supply the extra breathing room).
+`h_flex gap 21, padding [16,21], justify space_between, items center`.
+
+The row measures 64 px on Home/Collection and 54 px on Settings, but that is a *measured*
+height, not a property: all three `Header` frames carry identical padding, gap, alignment and
+the same 260×32 search field. Height is whatever padding plus the tallest child produce — do
+not introduce a header height constant.
 
 - Page Title 18/700 `text-primary`: `"Главное"` / `"Коллекция"` / `"Настройки"`
 - Search field: `260×32`, radius-m 8, fill `bg-sunken`, `h_flex gap 8, padding [0,10]`
@@ -264,6 +268,8 @@ root — GPUI has no z-index.
   unpredictable contrast; a dark bar holds AA against any cover.
 - Progress bar: an `h_flex` of `flex_1` with a filled `div` inside. Needs neither z-index nor sticky.
 - Play button: 38 px circle, fill `#fed42b`, glyph `#1a1a1a` — contrast 11.6:1.
+  (§8 names the glyph token `text-primary`, which resolves to `#F2F0EC` in dark mode — about
+  1.5:1 on the yellow. The literal `#1A1A1A` wins; the play glyph is not themed.)
 - Right cluster: repeat, volume, queue. The guest notice occupies the same slot.
 - No CSS grid: every shelf and row is an `h_flex`/`v_flex` with `gap`.
 - No transitions or animations: `MOTION_INTENSITY 2`, hover and active states only.
@@ -272,10 +278,15 @@ root — GPUI has no z-index.
 - `svg()` rasterises to an alpha mask: one `text_color` per glyph; colour inside the file is discarded.
 - A flex child that must shrink needs `min_w_0`. Every text row accounts for this.
 - `packages/ui/assets/icons` holds 17 files. The design needs nine more: `search`, `house`,
-  `repeat`, `volume`, `list-music`, `chevron-down`, `user`, `sun-moon`, `audio-lines`.
-  The gravity-ui sprite already carries equivalents; `tools/icons/extract.py` writes each to its
-  own file because GPUI cannot resolve `use href`. `AppIcon` gains nine variants and
-  `every_icon_resolves_to_an_embedded_file` covers them.
+  `repeat`, `volume-2`, `list-music`, `chevron-down`, `user`, `sun-moon`, `audio-lines`.
+  `tools/icons/extract.py` writes each to its own file because GPUI cannot resolve `use href`.
+  `AppIcon` gains nine variants and `every_icon_resolves_to_an_embedded_file` covers them.
+  Two corrections to this note, verified against the tree: the glyph is `volume-2` (as §8 and
+  §10 use it), not `volume`; and the equivalents live in the **Yandex sprite**
+  `tools/icons/sprite.svg` (`search_xs`, `home_m`, `repeat_xs`, `volume_xs`, `playQueue_xs`,
+  `arrowDown_xs`, `artist_xxs` cover seven of the nine), not in `tools/icons/gravity_ui.rs`,
+  which contains only six consts. `sun-moon`, `audio-lines` and `audio-waveform` have no
+  source and must be hand-authored.
 - The design is set in Inter; `theme::FONT_FAMILY` is Helvetica. Inter is closer to YS Text in
   proportion and width. The font file goes in `packages/ui/assets/fonts` and loads through
   `AssetSource`.
