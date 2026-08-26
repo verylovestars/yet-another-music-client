@@ -79,30 +79,32 @@ Content shown to an anonymous user SHALL come only from endpoints that succeed w
 
 ### Requirement: Collections renders the same structure minus Favorites
 
-The Collections route SHALL render the same section layout for anonymous and authenticated users, except that the Favorites section SHALL be absent when the session is `Anonymous`. The absence SHALL be a removal of the section, not a disabled or empty-state rendering of it.
+The Collections route SHALL render the same toolbar and tab layout for anonymous and authenticated users — the same four tabs, in the same order, with the same active and idle styling. The account-bound content of the `Треки` tab SHALL be absent when the session is `Anonymous`, together with the track count and the Play-All action that describe it. The absence SHALL be a removal of that content, not a disabled or empty-state rendering of it: the anonymous body SHALL NOT be a greyed-out list, a dimmed pill, or a list rendered as though the collection were empty. What takes its place SHALL be a sign-in invitation carrying a route into sign-in, so the surface satisfies "Anonymous state is never a dead end" rather than leaving a hole where the list would be.
+
+The section model this requirement was originally written against no longer exists: `Треки`, `Альбомы`, `Плейлисты` and `Артисты` replace it, and the single `Favorites` section is the `Треки` tab's body. The rule is unchanged in substance — account-bound content is removed rather than disabled — and it now applies to a tab body instead of a whole section, because the tab row itself is designed structure that must render identically in both states.
 
 #### Scenario: Anonymous user opens Collections
 
 - **WHEN** an anonymous user navigates to Collections
-- **THEN** the page header and every non-Favorites section render exactly as they do for an authenticated user
-- **AND** the Favorites section is not present in the layout
-- **AND** no gap or placeholder is left where Favorites would be
+- **THEN** the page header and the whole toolbar render exactly as they do for an authenticated user, including all four tabs and their labels
+- **AND** the account's liked-tracks list is not present in the layout
+- **AND** the track count and the Play-All pill are not present either
+- **AND** no gap, dimmed control or empty-list placeholder is left where the liked-tracks list would be
+- **AND** a sign-in invitation with a route into sign-in occupies that body instead
 
 #### Scenario: Favorites appears on sign-in
 
 - **WHEN** the session transitions to `Authenticated` while Collections is open
-- **THEN** the Favorites section appears without a manual refresh or re-navigation
+- **THEN** the account's liked tracks are fetched and the list appears in the `Треки` tab without a manual refresh or re-navigation
+- **AND** the track count and the Play-All pill appear with it
+- **AND** the sign-in invitation is removed
 
-### Requirement: Collections sections are structural placeholders in this change
+#### Scenario: Signing out removes the account-bound content again
 
-Collections SHALL render its sections as structural placeholders. This change SHALL NOT populate any section with content from the API, for either session state.
-
-#### Scenario: Sections render without content
-
-- **WHEN** Collections renders in either session state
-- **THEN** each section renders its heading and layout
-- **AND** no section performs a content request
-- **AND** the absence of content is not reported to the user as an error
+- **WHEN** the session returns to `Anonymous` while Collections is open
+- **THEN** the liked-tracks list, the count and the Play-All pill are removed from state and from the screen
+- **AND** the sign-in invitation returns in their place
+- **AND** no track from the previous account remains visible
 
 ### Requirement: Constrained surfaces offer a route into sign-in
 
