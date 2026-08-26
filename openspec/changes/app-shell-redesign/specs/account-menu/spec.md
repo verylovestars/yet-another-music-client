@@ -11,10 +11,11 @@
 - **AND** no initials are drawn
 - **AND** no Plus ring is drawn
 
-#### Scenario: Authenticated avatar
+#### Scenario: Authenticated avatar without a picture
 
 - **WHEN** the session is `Authenticated`
-- **THEN** the avatar renders the account's initials
+- **THEN** there is no picture to render, because `AccountSummary` carries none
+- **AND** the avatar renders the account's initials instead
 - **AND** no Plus ring is drawn, whether or not the account holds Plus
 
 #### Scenario: Authenticated account yields no initial
