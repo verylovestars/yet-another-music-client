@@ -51,6 +51,9 @@ impl Player {
 fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id("playback-constraint")
+        // `min_w_0` is what lets this shrink below the text's intrinsic width, so
+        // a long message wraps inside the bar instead of running off its edge.
+        .min_w_0()
         .max_w(px(320.))
         .items_center()
         .gap(theme::SPACE_XXS)
@@ -60,7 +63,7 @@ fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
         .bg(theme::notice_overlay())
         .text_size(px(11.5))
         .text_color(theme::player_artist())
-        .child(div().child(notice.message.clone()))
+        .child(div().flex_1().min_w_0().child(notice.message.clone()))
         // Never a dead end: when signing in would lift the limit, the notice is
         // itself the way there.
         .when(notice.sign_in_resolves, |this| {

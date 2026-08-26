@@ -8,6 +8,10 @@ use gpui_component::setting::{
 use ui::{PageContainer, PageContent, PageHeader, PageHeaderKind, theme};
 
 use crate::features::{appearance_options, language_options};
+
+/// Height the settings widget lays itself out in. It sizes its sidebar and its
+/// content pane against this, so an automatic height leaves both collapsed.
+const SETTINGS_HEIGHT: gpui::Pixels = px(460.);
 use crate::viewmodel::SessionVm;
 
 /// App-level settings.
@@ -42,6 +46,11 @@ impl Render for Settings {
         PageContainer::new()
             .child(
                 PageContent::new(&self.scroll_handle).child(
+                    // The settings widget lays its sidebar and content out
+                    // against its own height. Inside a scroll container that
+                    // height is auto, which collapses everything below the first
+                    // group heading, so it gets an explicit one.
+                    div().w_full().h(SETTINGS_HEIGHT).child(
                     SettingsSurface::new("settings")
                         .page(
                             SettingPage::new("General")
@@ -111,6 +120,7 @@ impl Render for Settings {
                                     ),
                                 ),
                         ),
+                    ),
                 ),
             )
             .child(

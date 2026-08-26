@@ -12,6 +12,8 @@ use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm};
 use views::{Collection, Home, Settings};
 
 mod features;
+#[cfg(test)]
+mod headless;
 mod model;
 mod viewmodel;
 mod views;

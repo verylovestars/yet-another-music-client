@@ -10,3 +10,10 @@ ui = { workspace = true }
 ymapi = { workspace = true }
 
 anyhow = { workspace = true }
+
+[dev-dependencies]
+# `test-support` brings `TestAppContext`, the headless executor and the
+# `#[gpui::test]` macro. It is a *dev* dependency on purpose: dev dependencies are
+# not compiled for `cargo build`/`cargo run`, so the shipped binary never gets
+# test-support or its leak detection.
+gpui = { workspace = true, features = ["test-support"] }

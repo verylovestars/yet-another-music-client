@@ -340,6 +340,25 @@ fn apply_failure(this: &gpui::WeakEntity<SessionVm>, cx: &mut gpui::AsyncApp, re
         .ok();
 }
 
+#[cfg(test)]
+impl SessionVm {
+    /// Put the session straight into `Authenticated` with no network round-trip.
+    ///
+    /// Test-only: the real path goes through the device flow, which a headless
+    /// test has no business driving.
+    pub fn authenticate_for_test(&mut self, account: Account, cx: &mut Context<Self>) {
+        self.session = Session::Authenticated(account);
+        self.persisted = true;
+        cx.notify();
+    }
+
+    /// Whether a command left work in flight. Used to assert that a rejected
+    /// input spawns nothing at all.
+    pub fn has_task(&self) -> bool {
+        self.task.is_some()
+    }
+}
+
 /// Discovery for the session, following Zed: a global that *wraps* the entity
 /// rather than holding the data.
 ///

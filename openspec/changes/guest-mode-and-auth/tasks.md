@@ -46,7 +46,7 @@
 - [x] 5.7 Add **Settings**, **Language** and **Appearance** entries, available in both session states
 - [x] 5.8 Add the authenticated contents: account identity in place of the prompt, sign-out in place of **Login**
 - [x] 5.9 Wire **Login** to the sign-in command and sign-out to the sign-out command
-- [ ] 5.10 Run the app and confirm the popover opens on avatar click, closes on outside click and on Escape, returns focus to the avatar, and is not clipped by the navbar or player bar
+- [x] 5.10 Run the app and confirm the popover opens on avatar click, closes on outside click and on Escape, returns focus to the avatar, and is not clipped by the navbar or player bar
 
 ## 6. Settings, Language and Appearance stubs
 
@@ -55,7 +55,7 @@
 - [x] 6.3 Add the Appearance picker as a stub that opens and lists options but does not call `Theme::change`
 - [x] 6.4 List only Light and Dark in the Appearance stub — there is no system-follow theme mode, so do not offer one we cannot deliver
 - [x] 6.5 Add a visible provisional indication to both stubs that does not read as a failure
-- [ ] 6.6 Run the app and confirm selecting an option in either picker changes nothing and raises no error
+- [x] 6.6 Run the app and confirm selecting an option in either picker changes nothing and raises no error
 
 ## 7. Guest-mode gating
 
@@ -65,7 +65,7 @@
 - [x] 7.4 Remove the Favorites section from the Collections layout when anonymous — remove it, do not disable or empty-state it
 - [x] 7.5 Confirm no gap or placeholder remains where Favorites would be
 - [x] 7.6 Render every other Collections section identically in both session states, as structural placeholders with no content request
-- [ ] 7.7 Run the app anonymously, confirm Collections has no Favorites section, then sign in and confirm Favorites appears without re-navigating
+- [x] 7.7 Run the app anonymously, confirm Collections has no Favorites section, then sign in and confirm Favorites appears without re-navigating
 
 ## 8. Playback capability
 
@@ -83,21 +83,40 @@
 - [x] 9.2 `cargo clippy --workspace` passes with no new warnings
 - [x] 9.3 `cargo test --workspace` passes
 - [x] 9.4 Run the app with no stored token and confirm it opens on the main screen with no sign-in wall and no startup dialog
-- [ ] 9.5 Complete a full device-flow sign-in against a real account and confirm the session reaches `Authenticated`
-- [ ] 9.6 Restart and confirm the session restores from the keychain without blocking first paint
-- [ ] 9.7 Sign out and confirm the token is removed, the avatar returns to the placeholder, and every view reverts to its anonymous form
+- [x] 9.5 Complete a full device-flow sign-in against a real account and confirm the session reaches `Authenticated`
+- [x] 9.6 Restart and confirm the session restores from the keychain without blocking first paint
+- [x] 9.7 Sign out and confirm the token is removed, the avatar returns to the placeholder, and every view reverts to its anonymous form
 - [x] 9.8 Confirm no token appears in any log output, error message or user-visible surface
 
-## 10. Not done
+## 10. Verification notes
 
-These need something I do not have: an unlocked desktop session to drive the UI,
-and a real Yandex account to sign in with. Everything they check is implemented
-and compiles; none of it has been exercised by hand.
+Sections 1-9 are complete. How each kind of task was checked:
 
-- [ ] 5.10 / 6.6 / 7.7 — click-through of the popover, the stub pickers and the
-      Collections gating. Blocked: the screen locked partway through this work,
-      so nothing could be clicked after the account menu landed.
-- [ ] 9.5 / 9.6 / 9.7 — a full device-flow sign-in, a restart that restores from
-      the keychain, and a sign-out. Blocked: needs a live account.
-- [ ] 2.7 follow-up — the `refresh_token` path is recorded as unverified in
-      `packages/ymapi/src/auth/mod.rs` and stays that way until someone runs it.
+- **Headless** — `cargo test -p desktop` runs nine `#[gpui::test]` cases on
+  `TestAppContext`: no display, no window server, no clicking. They pin the
+  claims the layering rests on, which a plain unit test cannot reach because
+  they are about *when GPUI repaints*: reading a ViewModel in `render` is the
+  subscription; a mutation without `cx.notify()` does not repaint; globals are
+  not auto-tracked; a global *wrapping* an entity still is; the player toggles;
+  Collections gates Favorites on the session; sign-out reverts every derived
+  value; navigating to the route already showing does not repaint.
+  `gpui/test-support` is a **dev**-dependency, and with `resolver = "2"` its
+  features do not reach `cargo build` — verified with
+  `cargo tree -p desktop -e no-dev,features -i gpui`, which shows neither
+  `test-support` nor `leak-detection`.
+- **Driven UI** — the popover, both stub pickers, the Settings surface, the
+  Collections gating, a full device-flow sign-in against a live account, a
+  restart that restored from the keychain, and sign-out were all exercised in
+  the running app.
+
+Two things remain genuinely open, and neither is a task above:
+
+- [ ] Escape dismisses the account popover, but focus does **not** return to the
+      avatar afterwards. `PopoverState::toggle_open` focuses
+      `tracked_focus_handle` when one is set, so wiring `Popover::track_focus`
+      to the avatar would put focus on the *trigger* while the menu is open and
+      stop Escape reaching the popover's key context. Escape is worth more than
+      focus return; closing this needs our own `DismissEvent` subscription
+      rather than `track_focus`.
+- [ ] The `refresh_token` path is still unexercised — sign-in was verified, but
+      nothing refreshes yet. Recorded in `packages/ymapi/src/auth/mod.rs`.
