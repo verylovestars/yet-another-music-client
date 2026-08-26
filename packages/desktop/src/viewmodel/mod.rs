@@ -1,0 +1,22 @@
+//! Observable application state and the commands that mutate it.
+//!
+//! A ViewModel is a GPUI entity that does **not** implement `Render`. That one
+//! line is the whole boundary: `Render` is what makes an entity a view, so its
+//! absence is what makes an entity a ViewModel, and it is checkable by eye.
+//!
+//! Views hold `Entity<Vm>` and read it inside `render`. Reading an entity during
+//! `render` registers it as a dependency of the window, so a later `cx.notify()`
+//! on the ViewModel re-renders the reading view with no observation registered
+//! anywhere. Writing `cx.observe(&vm, |_, _, cx| cx.notify())` next to a view
+//! that already reads `vm` in `render` is dead code.
+//!
+//! Mutation flows one way. A view calls a named command; the command mutates and
+//! calls `cx.notify()` in the same method. Views never assign to these fields.
+
+mod app_vm;
+mod collection_vm;
+mod player_vm;
+
+pub use app_vm::AppVm;
+pub use collection_vm::CollectionVm;
+pub use player_vm::PlayerVm;

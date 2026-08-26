@@ -1,8 +1,8 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, IntoElement, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString, Styled,
     StyledImage, Window, div, img, px, rgb,
 };
-use gpui::prelude::FluentBuilder as _;
 
 use crate::theme;
 

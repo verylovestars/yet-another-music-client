@@ -9,6 +9,8 @@ use gpui_component::{IconNamed as _, h_flex};
 
 use crate::{AppIcon, theme};
 
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 const ICON_BUTTON_GROUP: &str = "icon-button";
 
 /// A square, transparent button wrapping a single icon.
@@ -17,7 +19,7 @@ pub struct IconButton {
     id: ElementId,
     icon: AppIcon,
     icon_size: Pixels,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<ClickHandler>,
 }
 
 impl IconButton {

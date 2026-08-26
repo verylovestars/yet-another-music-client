@@ -83,6 +83,122 @@ impl Render for Counter {
 }
 ```
 
+# State layering (MVVM)
+
+State is split into three layers, enforced by where the code lives rather than
+by a trait or a naming convention:
+
+* `packages/desktop/src/model/` — plain Rust domain types. **No `gpui` import.**
+  Constructible in an ordinary `cargo test` with no `App`, `Window` or `Context`.
+* `packages/desktop/src/viewmodel/` — entities that do **not** implement
+  `Render`. They hold observable state and the commands that mutate it.
+* views — entities that **do** implement `Render`, plus `RenderOnce` structs.
+
+`Render` is what makes an entity a view, so its absence is what makes an entity a
+ViewModel. That is checkable by reading one line.
+
+## Reading in `render` is the subscription
+
+Reading an `Entity<T>` inside `Render::render` registers it as a dependency of
+the window. A later `cx.notify()` on that entity re-renders the reading view with
+**no observation registered anywhere**.
+
+```rust
+impl Render for Player {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // This read is the subscription. `PlayState` is `Copy`, so the borrow on
+        // the context ends here rather than spanning the element builder.
+        let play_state = self.vm.read(cx).play_state();
+        ...
+    }
+}
+```
+
+So `cx.observe(&vm, |_, _, cx| cx.notify())` next to a view that already reads
+`vm` in `render` is dead code. Register an observation only when the view caches
+derived state instead of reading through, or needs a one-shot side effect — and
+then prefer `cx.subscribe` with a typed event over `cx.observe`.
+
+Three consequences worth knowing:
+
+* **Observation alone does not paint.** Only a notify (or a tracked read) does.
+* **Globals are not auto-tracked.** A view reading a `Global` in `render` does
+  *not* re-render when it mutates. Register an explicit global observation.
+* **A notify re-renders the window's view tree**, not only the changed entity.
+  Splitting a ViewModel to narrow redraw scope accomplishes nothing.
+
+## Commands mutate; commands notify
+
+A view calls a named method on the ViewModel. The ViewModel mutates and calls
+`cx.notify()` in that same method. Views never assign to ViewModel fields.
+
+```rust
+// viewmodel — owns the invariant and the notify
+impl PlayerVm {
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        self.play_state = self.play_state.toggled();
+        cx.notify();
+    }
+}
+
+// view — forwards intent, nothing else
+fn toggle_play(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    self.vm.update(cx, |vm, cx| vm.toggle_play(cx));
+}
+```
+
+## Async: command spawns, task applies, ViewModel notifies
+
+```rust
+impl SessionVm {
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        self.state = Session::Authenticating; // 1. pending state…
+        cx.notify();                          //    …visible before anything awaits
+
+        // 2. store the handle — dropping a Task cancels the work immediately.
+        //    Reassigning this field cancels the previous one: latest-wins.
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = do_network_work().await;
+
+            // 3. back on the main thread: apply to the ViewModel, then notify.
+            this.update(cx, |this, cx| {
+                this.state = match result {
+                    Ok(token) => Session::Authenticated { token },
+                    // 4. failure is a state, never an unwrap.
+                    Err(reason) => Session::Failed { reason },
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+}
+```
+
+Genuinely blocking or CPU-bound work goes to `cx.background_executor().spawn(..)`.
+A background spawn receives no context at all, so it is structurally incapable of
+touching entities — results must cross back through a foreground task.
+
+Views never `await`.
+
+## Failures that are silent
+
+These produce no error, no warning and no panic. Review is the only thing that
+catches them:
+
+1. **Mutation without `cx.notify()`** — the state changes, the screen does not.
+2. **A dropped `Subscription`** — delivery stops. Store it in a named field;
+   binding it to `_` drops it immediately. Detach explicitly if you mean to leak.
+3. **A dropped `Task`** — the work is cancelled mid-flight.
+4. **A redraw requested during the draw phase is discarded** — which is why
+   `render` must not mutate state or request a redraw.
+
+One related failure is loud but confusing: re-entrant entity access panics with
+`cannot update <T> while it is already being updated`. Reading an entity inside
+its own update panics too, because the lease removes the value from the map for
+the duration. Nesting updates on a *different* entity is fine. The rule: always
+use the inner context from a closure, never the outer one.
+
 # Stateless components
 
 Anything that has no state of its own should be a `RenderOnce` struct deriving

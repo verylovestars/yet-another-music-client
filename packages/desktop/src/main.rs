@@ -7,19 +7,14 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use ui::{AppIcon, Assets, NavLink, Navbar, theme};
 
 use features::Player;
+use model::Route;
+use viewmodel::{AppVm, CollectionVm, PlayerVm};
 use views::{Collection, Home};
 
 mod features;
-
+mod model;
+mod viewmodel;
 mod views;
-
-/// The screens reachable from the navbar. Replaces the Dioxus `Route` enum: GPUI
-/// has no router, so the active screen is just a field on [`AppLayout`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Route {
-    Home,
-    Collection,
-}
 
 fn main() {
     let app = Application::new().with_assets(Assets);
@@ -38,7 +33,7 @@ fn main() {
 
         cx.open_window(options, |window, cx| {
             window.set_window_title("Music");
-            let layout = cx.new(|cx| AppLayout::new(cx));
+            let layout = cx.new(AppLayout::new);
             cx.new(|cx| Root::new(layout, window, cx))
         })
         .expect("failed to open window");
@@ -46,8 +41,11 @@ fn main() {
 }
 
 /// The shell shared by every route: navbar rail, route outlet, player bar.
+///
+/// Owns the root ViewModel graph. Views are constructed with the ViewModel they
+/// render, so no view reaches sideways for state it does not own.
 struct AppLayout {
-    route: Route,
+    app: Entity<AppVm>,
     home: Entity<Home>,
     collection: Entity<Collection>,
     player: Entity<Player>,
@@ -55,37 +53,37 @@ struct AppLayout {
 
 impl AppLayout {
     fn new(cx: &mut Context<Self>) -> Self {
+        let collection_vm = cx.new(|_| CollectionVm::new());
+        let player_vm = cx.new(|_| PlayerVm::new());
+
         Self {
-            route: Route::Home,
+            app: cx.new(|_| AppVm::new()),
             home: cx.new(|_| Home),
-            collection: cx.new(|_| Collection::new()),
-            player: cx.new(|_| Player::new()),
+            collection: cx.new(|_| Collection::new(collection_vm)),
+            player: cx.new(|_| Player::new(player_vm)),
         }
     }
 
     fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
-        if self.route != route {
-            self.route = route;
-            cx.notify();
-        }
+        self.app.update(cx, |app, cx| app.navigate(route, cx));
     }
 
-    fn navbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn navbar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement {
         Navbar::new()
             .child(
                 NavLink::new("home", AppIcon::MusicNote)
-                    .active(self.route == Route::Home)
+                    .active(route == Route::Home)
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Home, cx))),
             )
             .child(
                 NavLink::new("collection", AppIcon::Heart)
-                    .active(self.route == Route::Collection)
+                    .active(route == Route::Collection)
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Collection, cx))),
             )
     }
 
-    fn route_outlet(&self) -> impl IntoElement {
-        let view = match self.route {
+    fn route_outlet(&self, route: Route) -> impl IntoElement {
+        let view = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
         };
@@ -107,6 +105,11 @@ impl AppLayout {
 
 impl Render for AppLayout {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Reading `AppVm` here subscribes this view to it; `AppVm::navigate`
+        // notifies and the shell redraws. The borrow ends on this line because
+        // `Route` is `Copy`.
+        let route = self.app.read(cx).route();
+
         v_flex()
             .size_full()
             .gap(theme::SPACE_M)
@@ -124,8 +127,8 @@ impl Render for AppLayout {
                     .min_h_0()
                     .w_full()
                     .gap(theme::SPACE_M)
-                    .child(self.navbar(cx))
-                    .child(self.route_outlet()),
+                    .child(self.navbar(route, cx))
+                    .child(self.route_outlet(route)),
             )
             .child(
                 div()

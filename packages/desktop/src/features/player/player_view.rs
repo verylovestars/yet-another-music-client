@@ -1,40 +1,30 @@
 use gpui::{
-    ClickEvent, Context, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, FlexExt as _, theme};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlayState {
-    Paused,
-    Playing,
-}
+use crate::model::PlayState;
+use crate::viewmodel::PlayerVm;
 
 /// The transport bar pinned to the bottom of the window.
+///
+/// Holds no transport state of its own: `play_state` lives on [`PlayerVm`] so
+/// that surfaces other than this bar can read and drive it.
 pub struct Player {
-    play_state: PlayState,
+    vm: Entity<PlayerVm>,
 }
 
 impl Player {
-    pub fn new() -> Self {
-        Self {
-            play_state: PlayState::Paused,
-        }
+    pub fn new(vm: Entity<PlayerVm>) -> Self {
+        Self { vm }
     }
 
-    fn toggle_play_state(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.play_state = match self.play_state {
-            PlayState::Paused => PlayState::Playing,
-            PlayState::Playing => PlayState::Paused,
-        };
-        cx.notify();
-    }
-}
-
-impl Default for Player {
-    fn default() -> Self {
-        Self::new()
+    fn toggle_play(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        // The command owns both the mutation and the notify. Updating a
+        // *different* entity from inside this one's context is not re-entrant.
+        self.vm.update(cx, |vm, cx| vm.toggle_play(cx));
     }
 }
 
@@ -62,7 +52,13 @@ fn control(
 
 impl Render for Player {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let play_icon = match self.play_state {
+        // Reading the ViewModel here is the subscription: it registers `vm` as a
+        // dependency of the window, so `toggle_play`'s notify redraws this bar
+        // without an explicit observation. `PlayState` is `Copy`, so the borrow
+        // on the context ends on this line rather than spanning the builder.
+        let play_state = self.vm.read(cx).play_state();
+
+        let play_icon = match play_state {
             PlayState::Paused => AppIcon::PlayFilled,
             PlayState::Playing => AppIcon::PauseFilled,
         };
@@ -126,13 +122,8 @@ impl Render for Player {
                         theme::player_artist(),
                     ))
                     .child(
-                        control(
-                            "play-pause",
-                            play_icon,
-                            theme::ICON_SIZE,
-                            theme::primary(),
-                        )
-                        .on_click(cx.listener(Self::toggle_play_state)),
+                        control("play-pause", play_icon, theme::ICON_SIZE, theme::primary())
+                            .on_click(cx.listener(Self::toggle_play)),
                     )
                     .child(control(
                         "next",

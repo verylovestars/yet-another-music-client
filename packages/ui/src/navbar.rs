@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
     linear_gradient, px, svg,
 };
-use gpui::prelude::FluentBuilder as _;
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, Avatar, theme};
@@ -150,7 +150,10 @@ impl NavLink {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }

@@ -1,0 +1,13 @@
+//! Plain domain types, free of any UI framework.
+//!
+//! Nothing in this module may import `gpui` or `gpui_component`. That rule is
+//! what makes the types here constructible in an ordinary `cargo test` with no
+//! `App`, `Window` or `Context` — see the tests beside each type.
+
+mod collection;
+mod play_state;
+mod route;
+
+pub use collection::CollectionSection;
+pub use play_state::PlayState;
+pub use route::Route;
