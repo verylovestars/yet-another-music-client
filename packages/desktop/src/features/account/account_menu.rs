@@ -77,6 +77,7 @@ impl Render for AccountMenu {
         let session = session_vm.read(cx).session().clone();
         let open_picker = self.open_picker;
         let tokens = theme::tokens(cx);
+        let initials = session_vm.read(cx).account_initials();
         // Which mode is in effect, so the stub does not tick an option that is
         // not the one the app resolved. Reading the mode is not wiring the
         // setter: `on_select` below still applies nothing.
@@ -92,10 +93,11 @@ impl Render for AccountMenu {
             .anchor(Corner::BottomLeft)
             .overlay_closable(true)
             .trigger(
-                Avatar::new("account-avatar")
-                    // Anonymous renders the embedded placeholder, and the Plus
-                    // ring is drawn only when the account actually holds Plus.
-                    .plus(session.has_plus()),
+                // Initials on a `logo` circle once there is an account, and the
+                // embedded placeholder otherwise. No Plus ring: the design draws
+                // the rail avatar as a plain circle even for a Plus account, and
+                // Plus is surfaced inside the popover instead.
+                Avatar::new("account-avatar").initials(initials.unwrap_or_default()),
             )
             .content(move |_, _window, _cx| {
                 let session = session.clone();

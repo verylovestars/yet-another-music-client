@@ -27,6 +27,49 @@ impl Account {
     pub(crate) fn token(&self) -> &AccessToken {
         &self.token
     }
+
+    /// The initials the rail avatar draws, or `None` when this account names
+    /// itself in a way that yields no character.
+    ///
+    /// `AccountSummary` carries no avatar image — `display_name`, `login`,
+    /// `has_plus` and `service_available` are the whole surface — so initials are
+    /// the only account-specific mark available without inventing an endpoint.
+    pub fn initials(&self) -> Option<String> {
+        initials_of(
+            self.summary.display_name.as_deref(),
+            self.summary.login.as_deref(),
+        )
+    }
+}
+
+/// First character of each of the display name's first two words, uppercased;
+/// the login's first character when the display name yields nothing.
+///
+/// A single-word display name gives one initial. The design shows only a
+/// two-word name, and inventing a second character — the word's second letter?
+/// the login's first? — would be a guess.
+fn initials_of(display_name: Option<&str>, login: Option<&str>) -> Option<String> {
+    let from_name: String = display_name
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+
+    if !from_name.is_empty() {
+        return Some(from_name);
+    }
+
+    let from_login: String = login
+        .unwrap_or_default()
+        .chars()
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+
+    (!from_login.is_empty()).then_some(from_login)
 }
 
 /// Redacts the token. `AccessToken`'s own `Debug` already does, and this keeps
@@ -86,8 +129,20 @@ impl Session {
         }
     }
 
-    /// Whether the account holds Plus. `false` for every state but
-    /// `Authenticated`, so the avatar's Plus ring is never drawn speculatively.
+    /// The initials the rail avatar draws, or `None` while there is no account
+    /// to derive them from — which is also the case for a bound account whose
+    /// display name and login both yield no character.
+    pub fn initials(&self) -> Option<String> {
+        self.account().and_then(Account::initials)
+    }
+
+    /// Whether the account holds Plus.
+    ///
+    /// `false` for every state but `Authenticated`, so nothing claims Plus
+    /// speculatively. The rail avatar no longer draws a ring — the design draws
+    /// a plain circle — so the only reader in the shipped binary arrives with
+    /// `account-menu-redesign`, which surfaces Plus in the popover.
+    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by account-menu-redesign"))]
     pub fn has_plus(&self) -> bool {
         self.account()
             .is_some_and(|account| account.summary().has_plus)
@@ -260,6 +315,55 @@ mod tests {
         assert!(!Session::Anonymous.has_plus());
         assert!(!Session::Authenticating(SignIn::Starting).has_plus());
         assert!(!Session::Failed(AuthFailure::Service).has_plus());
+    }
+
+    #[test]
+    fn a_two_word_display_name_gives_two_initials() {
+        assert_eq!(
+            initials_of(Some("Анна Ковалёва"), Some("a.kovaleva@yandex.ru")),
+            Some("АК".to_string())
+        );
+    }
+
+    /// One word gives one initial: the design shows only a two-word name, and a
+    /// second character would have to be invented.
+    #[test]
+    fn a_single_word_display_name_gives_one_initial() {
+        assert_eq!(initials_of(Some("Скриптонит"), None), Some("С".to_string()));
+    }
+
+    /// A name of three or more words still gives two.
+    #[test]
+    fn only_the_first_two_words_contribute() {
+        assert_eq!(
+            initials_of(Some("Три дня дождя"), None),
+            Some("ТД".to_string())
+        );
+    }
+
+    #[test]
+    fn a_missing_display_name_falls_back_to_the_login() {
+        assert_eq!(initials_of(None, Some("ada@ya.ru")), Some("A".to_string()));
+        assert_eq!(
+            initials_of(Some("   "), Some("ada@ya.ru")),
+            Some("A".to_string())
+        );
+    }
+
+    /// Neither field yields a character: the avatar draws the placeholder, so
+    /// the derivation has to say so rather than return an empty string.
+    #[test]
+    fn no_usable_field_yields_nothing() {
+        assert_eq!(initials_of(None, None), None);
+        assert_eq!(initials_of(Some(""), Some("")), None);
+    }
+
+    /// No account at all is the same answer, reached through the session.
+    #[test]
+    fn an_absent_account_has_no_initials() {
+        assert_eq!(Session::Anonymous.initials(), None);
+        assert_eq!(Session::Authenticating(SignIn::Starting).initials(), None);
+        assert_eq!(Session::Authenticated(account()).initials(), Some("A".to_string()));
     }
 
     #[test]

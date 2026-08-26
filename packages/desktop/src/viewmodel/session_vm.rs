@@ -57,6 +57,12 @@ impl SessionVm {
         self.persisted
     }
 
+    /// The initials the rail avatar draws, or `None` when there is no account to
+    /// derive them from.
+    pub fn account_initials(&self) -> Option<String> {
+        self.session.initials()
+    }
+
     /// The label to show in the account menu, when there is one.
     pub fn account_label(&self) -> Option<&str> {
         self.session.account().and_then(|a| a.summary().label())

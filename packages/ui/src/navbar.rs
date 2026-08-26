@@ -3,17 +3,25 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, linear_color_stop,
-    linear_gradient, px, svg,
+    RenderOnce, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, theme};
 
-/// Height of the gradients that fade the link list out at the top and bottom.
-const FADE_HEIGHT: gpui::Pixels = px(14.); // 1rem
+/// Gap between the logo and the destination list (design §2).
+const LOGO_GAP: gpui::Pixels = px(26.);
+/// Gap between destinations (design §2).
+const ITEM_GAP: gpui::Pixels = px(6.);
+/// Inset at the bottom of the rail (design §2).
+const RAIL_BOTTOM_INSET: gpui::Pixels = px(14.);
 
-/// The collapsed icon rail down the left edge of the window.
+/// The icon rail down the left edge of the window.
+///
+/// Two groups distributed by `justify_between`: the logo and the destinations at
+/// the top, the account control at the bottom. There is no scroll container —
+/// the rail holds every route the app has, three items of 38 px with two 6 px
+/// gaps, inside a rail that is never shorter than about 364 px.
 #[derive(IntoElement)]
 pub struct Navbar {
     children: Vec<AnyElement>,
@@ -54,113 +62,70 @@ impl RenderOnce for Navbar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
 
-        // Angle 0 points the gradient line at the top of the element, so the first
-        // stop sits at the bottom edge and 180 flips it.
-        let fade = |angle: f32| {
-            linear_gradient(
-                angle,
-                linear_color_stop(tokens.bg_shell, 0.),
-                linear_color_stop(tokens.bg_shell_transparent(), 1.),
-            )
-        };
-
         v_flex()
-            .id("navbar")
             .flex_none()
-            .relative()
             .w(theme::NAVBAR_WIDTH)
             .h_full()
             .pt(theme::NAVBAR_TOP_INSET)
+            .pb(RAIL_BOTTOM_INSET)
             .items_center()
+            .justify_between()
             .child(
-                svg()
-                    .path(AppIcon::MusicLogo.path())
-                    // The rail logo is 28x28 (design §2).
-                    .size(px(28.))
-                    .text_color(tokens.logo),
-            )
-            .child(
-                // Scrollable link list, fading out against the window background at
-                // both ends the way `#navbar .scrollable-container` did.
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .mt(theme::SPACE_XL)
+                v_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(LOGO_GAP)
                     .child(
-                        v_flex()
-                            .id("navbar-links")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .items_center()
-                            .gap(theme::SPACE_XL)
-                            .py(FADE_HEIGHT)
-                            .children(self.children),
+                        // `svg()` is an alpha mask tinted by the element's own
+                        // computed text colour, so the tint goes here; an svg
+                        // that inherits nothing paints nothing.
+                        svg()
+                            .path(AppIcon::AudioWaveform.path())
+                            .size(px(28.))
+                            .text_color(tokens.logo),
                     )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(FADE_HEIGHT)
-                            .bg(fade(180.)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .w_full()
-                            .h(FADE_HEIGHT)
-                            .bg(fade(0.)),
-                    ),
+                    .child(v_flex().items_center().gap(ITEM_GAP).children(self.children)),
             )
             .when_some(self.account, |this, account| {
-                this.child(
-                    h_flex()
-                        .flex_none()
-                        .py(FADE_HEIGHT)
-                        .justify_center()
-                        .child(account),
-                )
+                this.child(div().flex_none().child(account))
             })
     }
 }
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Hover group so the icon recolours when any part of the link is hovered.
-const NAV_LINK_GROUP: &str = "nav-link";
+/// Hover group, so the pill fills when anywhere in the item's width is hovered.
+const NAV_RAIL_ITEM_GROUP: &str = "nav-rail-item";
 
-/// A single entry in the [`Navbar`] rail.
+/// Pill geometry (design §2).
+const PILL_WIDTH: gpui::Pixels = px(44.);
+const PILL_HEIGHT: gpui::Pixels = px(38.);
+
+/// A single destination in the [`Navbar`] rail.
+///
+/// Three states, and the showing one is a *filled pill* rather than a darker
+/// icon: the design's note is that `#666666 → #1A1A1A` is too weak on a light
+/// shell (§9). Hover fills the pill more faintly and leaves the icon alone, so
+/// it cannot be mistaken for the showing destination.
 #[derive(IntoElement)]
-pub struct NavLink {
+pub struct NavRailItem {
     id: ElementId,
     icon: AppIcon,
-    caption: SharedString,
     active: bool,
     on_click: Option<ClickHandler>,
 }
 
-impl NavLink {
+impl NavRailItem {
     pub fn new(id: impl Into<ElementId>, icon: AppIcon) -> Self {
         Self {
             id: id.into(),
             icon,
-            caption: SharedString::default(),
             active: false,
             on_click: None,
         }
     }
 
-    pub fn caption(mut self, caption: impl Into<SharedString>) -> Self {
-        self.caption = caption.into();
-        self
-    }
-
-    /// Highlights the link, replacing the router's `active_class`.
+    /// Marks this destination as the one showing.
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -175,35 +140,48 @@ impl NavLink {
     }
 }
 
-impl RenderOnce for NavLink {
+impl RenderOnce for NavRailItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        let color = if self.active {
-            tokens.text_primary
+        let active = self.active;
+
+        let (pill_fill, icon_color) = if active {
+            (tokens.surface_raise, tokens.text_primary)
         } else {
-            tokens.text_secondary
+            (tokens.transparent, tokens.text_secondary)
         };
 
         h_flex()
             .id(self.id)
-            .group(NAV_LINK_GROUP)
-            .cursor_pointer()
+            .group(NAV_RAIL_ITEM_GROUP)
+            .flex_none()
+            .w(theme::NAVBAR_WIDTH)
             .items_center()
-            .gap(px(10.))
-            .text_color(color)
-            .hover(|this| this.text_color(tokens.text_primary))
+            .justify_center()
+            .cursor_pointer()
             .child(
-                svg()
-                    .path(self.icon.path())
-                    .size(theme::NAV_ICON_SIZE)
-                    .text_color(color)
-                    .group_hover(NAV_LINK_GROUP, |this| {
-                        this.text_color(tokens.text_primary)
-                    }),
+                h_flex()
+                    .flex_none()
+                    .w(PILL_WIDTH)
+                    .h(PILL_HEIGHT)
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::RADIUS_L)
+                    .bg(pill_fill)
+                    // Hover is the *third* state, not a preview of the showing
+                    // one: a fainter fill, and the icon does not change. A
+                    // hovered showing destination keeps its own fill, because
+                    // stacking the two washes reads as neither.
+                    .when(!active, |this| {
+                        this.group_hover(NAV_RAIL_ITEM_GROUP, |this| this.bg(tokens.hover_overlay))
+                    })
+                    .child(
+                        svg()
+                            .path(self.icon.path())
+                            .size(theme::NAV_ICON_SIZE)
+                            .text_color(icon_color),
+                    ),
             )
-            .when(!self.caption.is_empty(), |this| {
-                this.child(self.caption.clone())
-            })
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })

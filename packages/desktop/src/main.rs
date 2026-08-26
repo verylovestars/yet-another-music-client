@@ -5,7 +5,7 @@ use gpui::{
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
-use ui::{AppIcon, Assets, NavLink, Navbar, TypeScaleExt as _, theme};
+use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 
 use features::{AccountMenu, Player};
 use model::{Appearance, Route};
@@ -122,7 +122,7 @@ impl AppLayout {
         // reachable anonymously.
         Navbar::new()
             .children(Route::IN_NAVBAR.iter().copied().map(|destination| {
-                NavLink::new(navbar_id(destination), navbar_icon(destination))
+                NavRailItem::new(navbar_id(destination), navbar_icon(destination))
                     .active(route == destination)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(destination, cx)))
             }))
@@ -160,9 +160,10 @@ fn navbar_id(route: Route) -> &'static str {
     }
 }
 
+/// The design's rail glyphs (§2).
 fn navbar_icon(route: Route) -> AppIcon {
     match route {
-        Route::Home => AppIcon::MusicNote,
+        Route::Home => AppIcon::House,
         Route::Collection => AppIcon::Heart,
         Route::Settings => AppIcon::Settings,
     }

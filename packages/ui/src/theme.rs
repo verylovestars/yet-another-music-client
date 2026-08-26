@@ -177,15 +177,6 @@ impl Tokens {
             transparent: rgba(0x00000000).into(),
         }
     }
-
-    /// `bg_shell` at zero alpha. A gradient must fade towards this rather than a
-    /// bare transparent black, which GPUI would interpolate through dark greys.
-    pub fn bg_shell_transparent(&self) -> Hsla {
-        Hsla {
-            a: 0.,
-            ..self.bg_shell
-        }
-    }
 }
 
 /// The palette in effect, held as a global so a widget can read it from the
@@ -262,16 +253,6 @@ mod tests {
         for (a, b) in themed {
             assert_ne!(a, b, "a themed token fell back to its light value");
         }
-    }
-
-    #[test]
-    fn a_fade_target_keeps_the_shell_hue() {
-        let light = Tokens::light();
-        let faded = light.bg_shell_transparent();
-
-        assert_eq!(faded.a, 0.);
-        assert_eq!(faded.h, light.bg_shell.h);
-        assert_eq!(faded.l, light.bg_shell.l);
     }
 
     #[test]

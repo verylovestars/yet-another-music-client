@@ -6,9 +6,9 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
     px,
 };
-use gpui_component::Selectable;
+use gpui_component::{Selectable, h_flex};
 
-use crate::theme;
+use crate::{TypeScaleExt as _, theme};
 
 /// Scale of the Plus ring relative to the portrait, from `.avatar.plus::after`.
 const PLUS_RING_SCALE: f32 = 1.208;
@@ -18,15 +18,18 @@ const PLUS_RING: &str = "images/plus.svg";
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// The account portrait.
+/// The account portrait: initials on a `logo` circle when there is an account,
+/// and the bundled placeholder image when there is not.
 ///
 /// Stateless by design: it takes what to draw and reports a click. It never
 /// accepts a ViewModel — the session lives in `packages/desktop`, and this crate
-/// holds widgets and design tokens only.
+/// holds widgets and design tokens only, so deriving initials from an account is
+/// not its job either.
 #[derive(IntoElement)]
 pub struct Avatar {
     id: ElementId,
     src: Option<SharedString>,
+    initials: Option<SharedString>,
     size: Pixels,
     is_plus: bool,
     selected: bool,
@@ -38,6 +41,7 @@ impl Avatar {
         Self {
             id: id.into(),
             src: None,
+            initials: None,
             size: theme::AVATAR_SIZE,
             is_plus: false,
             selected: false,
@@ -50,6 +54,14 @@ impl Avatar {
     pub fn src(mut self, src: impl Into<SharedString>) -> Self {
         let src = src.into();
         self.src = (!src.is_empty()).then_some(src);
+        self
+    }
+
+    /// Initials to draw on a `logo`-filled circle. When unset or empty the
+    /// avatar falls back to the portrait path, which is the anonymous rendering.
+    pub fn initials(mut self, initials: impl Into<SharedString>) -> Self {
+        let initials = initials.into();
+        self.initials = (!initials.is_empty()).then_some(initials);
         self
     }
 
@@ -90,9 +102,30 @@ impl Selectable for Avatar {
 impl RenderOnce for Avatar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        let src = self.src.unwrap_or_else(|| DEFAULT_AVATAR.into());
         let ring_size = self.size * PLUS_RING_SCALE;
         let ring_inset = px((f32::from(self.size) - f32::from(ring_size)) / 2.);
+
+        let face = match self.initials {
+            Some(initials) => h_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(tokens.logo)
+                .type_scale(theme::TEXT_INITIALS_S)
+                // `logo` is theme-independent, so the ink on it must be too: the
+                // active `text_primary` is near-white in dark and would vanish.
+                .text_color(theme::Tokens::light().text_primary)
+                .child(initials)
+                .into_any_element(),
+
+            None => img(self.src.unwrap_or_else(|| DEFAULT_AVATAR.into()))
+                .size_full()
+                .rounded_full()
+                .bg(tokens.cover_placeholder)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+        };
 
         div()
             .id(self.id)
@@ -105,13 +138,7 @@ impl RenderOnce for Avatar {
             // the avatar visibly active while its menu is open.
             .opacity(if self.selected { 1. } else { 0.9 })
             .hover(|this| this.opacity(1.))
-            .child(
-                img(src)
-                    .size_full()
-                    .rounded_full()
-                    .bg(tokens.cover_placeholder)
-                    .object_fit(ObjectFit::Cover),
-            )
+            .child(face)
             .when(self.is_plus, |this| {
                 this.child(
                     div()
@@ -136,6 +163,19 @@ mod tests {
     fn an_empty_source_falls_back_to_the_placeholder() {
         assert!(Avatar::new("avatar").src("").src.is_none());
         assert!(Avatar::new("avatar").src("images/me.webp").src.is_some());
+    }
+
+    #[test]
+    fn empty_initials_fall_back_to_the_portrait_path() {
+        assert!(Avatar::new("avatar").initials("").initials.is_none());
+        assert!(Avatar::new("avatar").initials("АК").initials.is_some());
+    }
+
+    /// The default size is the design's rail avatar, 32x32.
+    #[test]
+    fn the_default_size_is_the_rail_avatars() {
+        assert_eq!(Avatar::new("avatar").size, theme::AVATAR_SIZE);
+        assert_eq!(theme::AVATAR_SIZE, px(32.));
     }
 
     #[test]

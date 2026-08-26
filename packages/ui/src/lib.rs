@@ -16,7 +16,7 @@ mod avatar;
 pub use avatar::Avatar;
 
 mod navbar;
-pub use navbar::{NavLink, Navbar};
+pub use navbar::{NavRailItem, Navbar};
 
 mod icon_button;
 pub use icon_button::IconButton;

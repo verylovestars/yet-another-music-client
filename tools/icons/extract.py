@@ -22,7 +22,6 @@ OUT = ROOT / "packages/ui/assets/icons"
 
 # sprite symbol id -> output file stem
 SPRITE_ICONS = {
-    "musicLogo": "music-logo",
     "play_filled_l": "play-filled",
     "pause_filled_l": "pause-filled",
     "previous_xxs": "skip-back",
@@ -40,7 +39,6 @@ SPRITE_ICONS = {
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined
 GRAVITY_ICONS = {
     "Heart": "heart",
-    "MusicNote": "music-note",
     "Pause": "pause",
     "Play": "play",
 }

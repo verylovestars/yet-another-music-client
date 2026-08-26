@@ -369,6 +369,43 @@ async fn navigating_to_the_current_route_does_not_repaint(cx: &mut TestAppContex
     );
 }
 
+/// Both routes into Settings — the rail pill and the account menu's entry —
+/// drive the same value, so the rail lights the same item either way. The menu
+/// entry is what this test stands in for: it calls exactly this command.
+#[gpui::test]
+async fn the_account_menu_route_lights_the_settings_rail_item(cx: &mut TestAppContext) {
+    use crate::model::Route;
+
+    let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+    let (renders, cx) = probe_window(cx, {
+        let app = app.clone();
+        move |cx| {
+            let _ = app.read(cx).route();
+        }
+    });
+
+    let before = renders.get();
+
+    // What `AccountMenu`'s Settings row does.
+    cx.update(|_, cx| app.update(cx, |app, cx| app.navigate(Route::Settings, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        app.read_with(cx, |app, _| app.route()),
+        Route::Settings,
+        "the account menu's route did not reach the value the rail reads"
+    );
+    assert!(
+        renders.get() > before,
+        "the shell did not repaint, so the rail item would not light"
+    );
+    assert!(
+        Route::IN_NAVBAR.contains(&Route::Settings),
+        "Settings is not a rail destination, so no pill could light"
+    );
+}
+
 // --- The theme -------------------------------------------------------------
 
 /// Each mode resolves to the appearance the design says it does, and

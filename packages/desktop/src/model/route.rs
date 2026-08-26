@@ -7,13 +7,14 @@ pub enum Route {
     #[default]
     Home,
     Collection,
-    /// Reached from the account menu, not from the navbar rail.
+    /// Reachable both from the rail and from the account menu; both entry
+    /// points set this same value, so both light the same rail item.
     Settings,
 }
 
 impl Route {
-    /// The routes the navbar offers, in order.
-    pub const IN_NAVBAR: &'static [Self] = &[Self::Home, Self::Collection];
+    /// The routes the rail offers, in order — Главное, Коллекция, Настройки.
+    pub const IN_NAVBAR: &'static [Self] = &[Self::Home, Self::Collection, Self::Settings];
 }
 
 #[cfg(test)]
@@ -27,9 +28,13 @@ mod tests {
         assert_ne!(Route::Home, Route::Collection);
     }
 
+    /// Settings is a rail destination, third and last. The order is pinned
+    /// because the rail draws it and the design fixes it.
     #[test]
-    fn settings_is_not_a_navbar_destination() {
-        assert!(!Route::IN_NAVBAR.contains(&Route::Settings));
-        assert_eq!(Route::IN_NAVBAR.len(), 2);
+    fn the_rail_offers_three_destinations_in_the_designed_order() {
+        assert_eq!(
+            Route::IN_NAVBAR,
+            &[Route::Home, Route::Collection, Route::Settings]
+        );
     }
 }
