@@ -1,6 +1,6 @@
-use gpui::{App, FontWeight, IntoElement, ParentElement, RenderOnce, Styled, Window};
+use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window};
 use gpui_component::h_flex;
-use ui::theme;
+use ui::{TypeScaleExt as _, theme};
 
 #[derive(IntoElement)]
 pub struct Favorites;
@@ -13,8 +13,7 @@ impl RenderOnce for Favorites {
             .gap(theme::SPACE_M)
             .child(
                 gpui::div()
-                    .text_size(theme::FONT_SIZE_HEADLINE_S)
-                    .font_weight(FontWeight::BOLD)
+                    .type_scale(theme::TEXT_SECTION_TITLE)
                     .child("Favorites"),
             )
     }

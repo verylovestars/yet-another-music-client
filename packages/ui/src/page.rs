@@ -1,11 +1,11 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use gpui_component::v_flex;
 
-use crate::theme;
+use crate::{TypeScaleExt as _, theme};
 
 /// A route's root element. Positions the scrolling [`PageContent`] and the
 /// overlaid [`PageHeader`] against each other.
@@ -80,7 +80,8 @@ impl ParentElement for PageHeader {
 }
 
 impl RenderOnce for PageHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
         let sticky = self.sticky;
 
         div()
@@ -96,18 +97,17 @@ impl RenderOnce for PageHeader {
             .when(self.kind == PageHeaderKind::Text, |this| {
                 this.px(theme::SPACE_L)
                     .py(theme::SPACE_L)
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme::text_primary())
-                    .text_size(if sticky {
-                        theme::FONT_SIZE_HEADLINE_XS
+                    .text_color(tokens.text_primary)
+                    .type_scale(if sticky {
+                        theme::TEXT_SECTION_TITLE
                     } else {
-                        theme::FONT_SIZE_HEADLINE_XL
+                        theme::TEXT_PAGE_TITLE
                     })
             })
             .when(sticky, |this| {
                 // GPUI has no backdrop filter, so the blur behind the sticky bar
                 // is approximated with a flat fill of the page background.
-                this.bg(theme::content_background())
+                this.bg(tokens.bg_surface)
             })
             .children(self.children)
     }

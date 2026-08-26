@@ -1,10 +1,10 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, StatefulInteractiveElement, Styled, Window, div, px, rgba, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, FlexExt as _, theme};
+use ui::{AppIcon, FlexExt as _, TypeScaleExt as _, theme};
 
 use crate::model::{PlayState, PlaybackNotice};
 use crate::viewmodel::{PlayerVm, SessionVm};
@@ -48,7 +48,7 @@ impl Player {
 ///
 /// Reaching the end of a preview is an expected limit, so this is an
 /// explanation, not an error, and the transport stays interactive behind it.
-fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
+fn constraint_notice(notice: &PlaybackNotice, tokens: &theme::Tokens) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id("playback-constraint")
         // `min_w_0` is what lets this shrink below the text's intrinsic width, so
@@ -56,13 +56,15 @@ fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
         .min_w_0()
         .max_w(px(320.))
         .items_center()
-        .gap(theme::SPACE_XXS)
+        .gap(theme::SPACE_XS)
         .px(theme::SPACE_XS)
-        .py(theme::SPACE_XXS)
-        .rounded(theme::RADIUS_XS)
-        .bg(theme::notice_overlay())
-        .text_size(px(11.5))
-        .text_color(theme::player_artist())
+        .py(theme::SPACE_XS)
+        .rounded(theme::RADIUS_S)
+        // The guest notice pill, which the design records as a deliberate
+        // literal rather than a token (§8).
+        .bg(rgba(0xFFFFFF1F))
+        .type_scale(theme::TEXT_MICRO)
+        .text_color(tokens.text_on_dark_dim)
         .child(div().flex_1().min_w_0().child(notice.message.clone()))
         // Never a dead end: when signing in would lift the limit, the notice is
         // itself the way there.
@@ -74,7 +76,7 @@ fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
                         .path(AppIcon::ArrowRight.path())
                         .size(px(12.))
                         .flex_none()
-                        .text_color(theme::player_artist()),
+                        .text_color(tokens.text_on_dark_dim),
                 )
         })
 }
@@ -114,6 +116,7 @@ impl Render for Player {
         // value is not tracked. When the session becomes Authenticated the
         // notice is re-derived and disappears if it no longer applies.
         let notice = SessionVm::global(cx).read(cx).playback_notice();
+        let tokens = theme::tokens(cx);
 
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::PlayFilled,
@@ -127,7 +130,7 @@ impl Render for Player {
             .justify_between()
             .px(theme::SPACE_XS)
             .rounded(theme::RADIUS_M)
-            .bg(theme::player_background())
+            .bg(tokens.bg_player)
             .child(
                 // Cover art and track description.
                 h_flex()
@@ -141,7 +144,7 @@ impl Render for Player {
                             .flex_none()
                             .size(theme::COVER_SIZE)
                             .rounded(theme::RADIUS_S)
-                            .bg(theme::cover_placeholder()),
+                            .bg(tokens.cover_placeholder),
                     )
                     .child(
                         v_flex()
@@ -151,15 +154,14 @@ impl Render for Player {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .text_size(theme::FONT_SIZE_HEADLINE_XS)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::player_title())
+                                    .type_scale(theme::TEXT_BODY_STRONG)
+                                    .text_color(tokens.text_on_dark)
                                     .child("Title"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.25))
-                                    .text_color(theme::player_artist())
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_on_dark_dim)
                                     .child("Artist"),
                             ),
                     ),
@@ -172,21 +174,23 @@ impl Render for Player {
                     .justify_center()
                     .gap(theme::SPACE_XS)
                     .pl(theme::SPACE_XS)
+                    // Every glyph is sized at its use site (§8): the design
+                    // gives no generic icon size.
                     .child(control(
                         "previous",
-                        AppIcon::Previous,
-                        theme::ICON_SIZE_XXS,
-                        theme::player_artist(),
+                        AppIcon::SkipBack,
+                        px(18.),
+                        tokens.text_on_dark_dim,
                     ))
                     .child(
-                        control("play-pause", play_icon, theme::ICON_SIZE, theme::primary())
+                        control("play-pause", play_icon, px(16.), tokens.accent)
                             .on_click(cx.listener(Self::toggle_play)),
                     )
                     .child(control(
                         "next",
-                        AppIcon::Next,
-                        theme::ICON_SIZE_XXS,
-                        theme::player_artist(),
+                        AppIcon::SkipForward,
+                        px(18.),
+                        tokens.text_on_dark_dim,
                     )),
             )
             // `#player .meta` — the constraint notice, and eventually the
@@ -196,9 +200,10 @@ impl Render for Player {
                 |this, notice| {
                     let resolves = notice.sign_in_resolves;
 
-                    this.child(constraint_notice(&notice).when(resolves, |notice| {
-                        notice.on_click(cx.listener(Self::sign_in))
-                    }))
+                    this.child(
+                        constraint_notice(&notice, &tokens)
+                            .when(resolves, |notice| notice.on_click(cx.listener(Self::sign_in))),
+                    )
                 },
             ))
     }

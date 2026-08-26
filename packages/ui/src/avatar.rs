@@ -4,7 +4,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    px, rgb,
+    px,
 };
 use gpui_component::Selectable;
 
@@ -88,7 +88,8 @@ impl Selectable for Avatar {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
         let src = self.src.unwrap_or_else(|| DEFAULT_AVATAR.into());
         let ring_size = self.size * PLUS_RING_SCALE;
         let ring_inset = px((f32::from(self.size) - f32::from(ring_size)) / 2.);
@@ -108,7 +109,7 @@ impl RenderOnce for Avatar {
                 img(src)
                     .size_full()
                     .rounded_full()
-                    .bg(rgb(0xf0f0f0))
+                    .bg(tokens.cover_placeholder)
                     .object_fit(ObjectFit::Cover),
             )
             .when(self.is_plus, |this| {

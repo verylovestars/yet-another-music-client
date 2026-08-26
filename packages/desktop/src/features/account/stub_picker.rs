@@ -2,11 +2,13 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, theme};
+use ui::{AppIcon, TypeScaleExt as _, theme};
+
+use crate::model::ThemeMode;
 
 /// The locales the app will offer once the picker is wired up.
 pub fn language_options() -> Vec<(SharedString, SharedString)> {
@@ -18,14 +20,13 @@ pub fn language_options() -> Vec<(SharedString, SharedString)> {
 
 /// The themes the app will offer once the picker is wired up.
 ///
-/// Light and Dark only. `ThemeMode` has exactly these two variants — there is no
-/// system-follow mode — so offering a third option would promise something the
-/// framework cannot deliver.
+/// Derived from [`ThemeMode`] rather than listed here, so the stub can neither
+/// offer a mode the theme system cannot resolve nor withhold one it can.
 pub fn appearance_options() -> Vec<(SharedString, SharedString)> {
-    vec![
-        ("light".into(), "Light".into()),
-        ("dark".into(), "Dark".into()),
-    ]
+    ThemeMode::ALL
+        .iter()
+        .map(|mode| (mode.id().into(), mode.label().into()))
+        .collect()
 }
 
 type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -72,7 +73,8 @@ impl StubPicker {
 }
 
 impl RenderOnce for StubPicker {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
         let selected = self.selected.clone();
         let on_select = self.on_select.clone();
         // Scoped to this picker: two pickers offering the same option value
@@ -84,7 +86,7 @@ impl RenderOnce for StubPicker {
 
         v_flex()
             .w_full()
-            .gap(theme::SPACE_XXS)
+            .gap(theme::SPACE_XS)
             .pl(theme::SPACE_XL)
             .pr(theme::SPACE_XS)
             .pb(theme::SPACE_XS)
@@ -100,22 +102,25 @@ impl RenderOnce for StubPicker {
                     .justify_between()
                     .gap(theme::SPACE_XS)
                     .px(theme::SPACE_XS)
-                    .py(theme::SPACE_XXS)
-                    .rounded(theme::RADIUS_XS)
+                    .py(theme::SPACE_XS)
+                    .rounded(theme::RADIUS_S)
                     .cursor_pointer()
-                    .hover(|this| this.bg(theme::hover_overlay()))
+                    .hover(|this| this.bg(tokens.hover_overlay))
                     .child(div().child(label))
                     .child(
                         // A tick, or an equally sized gap, so the rows do not
                         // shift as the selection moves.
-                        div().flex_none().size(px(14.)).when(is_selected, |this| {
-                            this.child(
-                                svg()
-                                    .path(AppIcon::Check.path())
-                                    .size(px(14.))
-                                    .text_color(theme::text_primary()),
-                            )
-                        }),
+                        div()
+                            .flex_none()
+                            .size(theme::SPACE_M)
+                            .when(is_selected, |this| {
+                                this.child(
+                                    svg()
+                                        .path(AppIcon::Check.path())
+                                        .size(theme::SPACE_M)
+                                        .text_color(tokens.text_primary),
+                                )
+                            }),
                     )
                     .on_click(move |_: &ClickEvent, window, cx| {
                         if let Some(handler) = handler.as_ref() {
@@ -127,10 +132,11 @@ impl RenderOnce for StubPicker {
                 div()
                     .w_full()
                     .px(theme::SPACE_XS)
-                    .pt(theme::SPACE_XXS)
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(theme::text_provisional())
+                    .pt(theme::SPACE_XS)
+                    .type_scale(theme::TEXT_MICRO)
+                    // Supporting-copy grey, not a warning colour: an unwired
+                    // picker is not a failure and must not read as one.
+                    .text_color(tokens.text_tertiary)
                     .child("Not applied yet."),
             )
     }

@@ -1,144 +1,282 @@
-//! Design tokens ported from the stylesheet the Dioxus build used.
+//! The design tokens from `design/ym-app-design.md` §1.
 //!
-//! The old stylesheet set `html { font-size: 14px }`, so every `rem` token was
-//! worth 14px rather than the browser default of 16. GPUI has no cascade, so the
-//! tokens are resolved to absolute pixels here and the original `rem` value is
-//! kept in a comment next to each one.
+//! Every colour the design names as a token is a field on [`Tokens`], with a
+//! light and a dark value. Theme-independent tokens — `text-on-dark`,
+//! `text-on-dark-dim`, `accent`, `logo` and `transparent` — carry the same value
+//! in both, so a consumer never has to know which tokens are themed.
+//!
+//! Four values the design deliberately does *not* tokenise stay literals at the
+//! one call site that draws them: `#FFFFFF26` (progress and volume track),
+//! `#FFFFFF1F` (guest notice pill), `#1A1A1ACC` (the wave glyph on the hero art)
+//! and the hero-art gradient `#FFD02B → #FFEFA8` at 135°.
 
-use gpui::{Hsla, Pixels, Rgba, hsla, px, rgb, rgba};
+use gpui::{App, FontWeight, Global, Hsla, Pixels, px, rgb, rgba};
 
-pub const FONT_FAMILY: &str = "Helvetica";
+pub const FONT_FAMILY: &str = "Inter";
 
-pub const SPACE_XXS: Pixels = px(3.5); // 0.25rem
-pub const SPACE_XS: Pixels = px(7.); // 0.5rem
-pub const SPACE_S: Pixels = px(8.4); // 0.6rem
-pub const SPACE_M: Pixels = px(10.5); // 0.75rem
-pub const SPACE_L: Pixels = px(21.); // 1.5rem
-pub const SPACE_XL: Pixels = px(24.5); // 1.75rem
-pub const SPACE_XXL: Pixels = px(28.); // 2rem
+// --- Numeric tokens (§1, "Numeric") ---------------------------------------
 
-pub const RADIUS_XS: Pixels = px(3.5); // 0.25rem
-pub const RADIUS_S: Pixels = px(5.25); // 0.375rem
-pub const RADIUS_M: Pixels = px(7.); // 0.5rem
-pub const RADIUS_L: Pixels = px(10.5); // 0.75rem
-pub const RADIUS_XL: Pixels = px(14.); // 1rem
+pub const RADIUS_S: Pixels = px(6.);
+pub const RADIUS_M: Pixels = px(8.);
+pub const RADIUS_L: Pixels = px(12.);
+pub const RADIUS_XL: Pixels = px(14.);
 
-pub const NAVBAR_WIDTH: Pixels = px(72.); // --navbar-collapsed-width
-/// Pushes the navbar clear of the macOS traffic lights, like `#navbar { margin-top: 3rem }` did.
-pub const NAVBAR_TOP_INSET: Pixels = px(42.); // 3rem
-pub const PLAYER_BAR_HEIGHT: Pixels = px(70.); // 5rem
+pub const SPACE_XS: Pixels = px(7.);
+pub const SPACE_S: Pixels = px(10.);
+pub const SPACE_M: Pixels = px(14.);
+pub const SPACE_L: Pixels = px(21.);
+pub const SPACE_XL: Pixels = px(28.);
 
-pub const ICON_SIZE: Pixels = px(35.); // 2.5rem
-pub const ICON_SIZE_XXS: Pixels = px(17.5); // 1.25rem
-pub const NAV_ICON_SIZE: Pixels = px(21.); // 1.5rem
-pub const AVATAR_SIZE: Pixels = px(31.5); // 2.25rem
-pub const COVER_SIZE: Pixels = px(52.5); // 3.75rem
+// --- Layout constants the design confirms (§2, §8) ------------------------
 
-pub const FONT_SIZE_BASE: Pixels = px(14.);
-pub const FONT_SIZE_HEADLINE_XL: Pixels = px(17.5); // 1.25rem
-pub const FONT_SIZE_HEADLINE_S: Pixels = px(16.1); // 1.15rem
-pub const FONT_SIZE_HEADLINE_XS: Pixels = px(14.); // 1rem
+pub const NAVBAR_WIDTH: Pixels = px(72.);
+/// Pushes the rail clear of the macOS traffic lights.
+pub const NAVBAR_TOP_INSET: Pixels = px(42.);
+pub const PLAYER_BAR_HEIGHT: Pixels = px(70.);
+/// The rail icon, 21×21 (§2).
+pub const NAV_ICON_SIZE: Pixels = px(21.);
+/// The rail avatar, 32×32 (§2).
+pub const AVATAR_SIZE: Pixels = px(32.);
+/// The player-bar cover, 52×52 (§8).
+pub const COVER_SIZE: Pixels = px(52.);
 
-/// Height the sticky page header occupies, mirroring `--sticky-header-height`.
-pub const STICKY_HEADER_HEIGHT: Pixels = px(112.); // 5rem + 1.5rem * 2
+/// Height the sticky page header occupies. Removed by `page-header-and-search`,
+/// which replaces the sticky header with a fixed row.
+pub const STICKY_HEADER_HEIGHT: Pixels = px(112.);
 
-pub fn background() -> Rgba {
-    rgb(0xe6e6e6)
+// --- Type scale (§1, "Typography") ----------------------------------------
+
+/// One row of the design's type scale: a size, a weight and a line-height that
+/// belong together. Apply it with [`crate::TypeScaleExt::type_scale`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypeScale {
+    pub size: Pixels,
+    pub weight: FontWeight,
+    /// Multiple of the font size, as the design records it.
+    pub line_height: f32,
 }
 
-/// [`background`] at zero alpha. Gradients must fade towards this rather than a
-/// bare transparent black, which GPUI would interpolate through dark greys.
-pub fn background_transparent() -> Hsla {
-    Hsla {
-        a: 0.,
-        ..background().into()
+impl TypeScale {
+    const fn new(size: f32, weight: FontWeight, line_height: f32) -> Self {
+        Self {
+            size: px(size),
+            weight,
+            line_height,
+        }
+    }
+
+    /// The resolved line box.
+    pub fn leading(self) -> Pixels {
+        px(f32::from(self.size) * self.line_height)
     }
 }
 
-/// `--route-outlet-background-color`
-pub fn content_background() -> Rgba {
-    rgb(0xffffff)
+/// Hero title — `"Моя волна"` (§4.1).
+pub const TEXT_HERO: TypeScale = TypeScale::new(26., FontWeight::BOLD, 1.15);
+/// Page title in the header (§3).
+pub const TEXT_PAGE_TITLE: TypeScale = TypeScale::new(18., FontWeight::BOLD, 1.2);
+/// Shelf and section titles (§4.2, §4.3).
+pub const TEXT_SECTION_TITLE: TypeScale = TypeScale::new(15., FontWeight::BOLD, 1.2);
+/// Emphatic body: an active tab, a pill label, a name (§5, §6, §7).
+pub const TEXT_BODY_STRONG: TypeScale = TypeScale::new(13., FontWeight::SEMIBOLD, 1.35);
+/// Row primary text (§4.3).
+pub const TEXT_BODY_MEDIUM: TypeScale = TypeScale::new(13., FontWeight::MEDIUM, 1.35);
+/// Plain body: an idle tab, a menu item, a select value (§5, §6, §7).
+pub const TEXT_BODY: TypeScale = TypeScale::new(13., FontWeight::NORMAL, 1.35);
+/// A selected segmented-control label (§6).
+pub const TEXT_SMALL_STRONG: TypeScale = TypeScale::new(12., FontWeight::SEMIBOLD, 1.35);
+/// Row secondary text, subtitles, chips, counts (§4.2, §4.3, §5).
+pub const TEXT_SMALL: TypeScale = TypeScale::new(12., FontWeight::NORMAL, 1.35);
+/// Player elapsed/total and the popover login line (§7, §8).
+pub const TEXT_MICRO: TypeScale = TypeScale::new(11., FontWeight::NORMAL, 1.3);
+/// Rail avatar initials (§2). Line-height 1: the box is the avatar.
+pub const TEXT_INITIALS_S: TypeScale = TypeScale::new(12., FontWeight::SEMIBOLD, 1.);
+/// Popover and Settings avatar initials (§6, §7).
+pub const TEXT_INITIALS_M: TypeScale = TypeScale::new(13., FontWeight::SEMIBOLD, 1.);
+
+// --- Colour tokens (§1, "Colour") -----------------------------------------
+
+/// The resolved colour palette for one appearance.
+///
+/// A value, not a lookup: resolving happens once, when the theme changes, so a
+/// call site reads a plain colour and cannot forget to branch on the appearance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tokens {
+    pub bg_shell: Hsla,
+    pub bg_surface: Hsla,
+    pub bg_sunken: Hsla,
+    pub bg_player: Hsla,
+    pub text_primary: Hsla,
+    pub text_secondary: Hsla,
+    pub text_tertiary: Hsla,
+    pub text_on_dark: Hsla,
+    pub text_on_dark_dim: Hsla,
+    pub accent: Hsla,
+    pub logo: Hsla,
+    pub border_hairline: Hsla,
+    pub divider: Hsla,
+    pub hover_overlay: Hsla,
+    pub cover_placeholder: Hsla,
+    pub surface_raise: Hsla,
+    pub chip_surface: Hsla,
+    pub toggle_off: Hsla,
+    pub hero_a: Hsla,
+    pub hero_b: Hsla,
+    pub transparent: Hsla,
 }
 
-/// `--outline-color-primary-disabled`
-pub fn outline_disabled() -> Rgba {
-    rgba(0x0000001a)
+impl Tokens {
+    pub fn light() -> Self {
+        Self {
+            bg_shell: rgb(0xE6E6E6).into(),
+            bg_surface: rgb(0xFFFFFF).into(),
+            bg_sunken: rgb(0xF4F4F4).into(),
+            bg_player: rgb(0x1F1D1A).into(),
+            text_primary: rgb(0x1A1A1A).into(),
+            text_secondary: rgb(0x666666).into(),
+            text_tertiary: rgb(0x8A8A8A).into(),
+            text_on_dark: rgb(0xF2F0EC).into(),
+            text_on_dark_dim: rgb(0x9C978E).into(),
+            accent: rgb(0xFED42B).into(),
+            logo: rgb(0xD3C417).into(),
+            border_hairline: rgba(0x0000001A).into(),
+            divider: rgba(0x00000014).into(),
+            hover_overlay: rgba(0x0000000D).into(),
+            cover_placeholder: rgb(0xDCDCDC).into(),
+            surface_raise: rgba(0x00000014).into(),
+            chip_surface: rgba(0xFFFFFF99).into(),
+            toggle_off: rgba(0x00000026).into(),
+            hero_a: rgb(0xFFE6A0).into(),
+            hero_b: rgb(0xF3F1EC).into(),
+            transparent: rgba(0x00000000).into(),
+        }
+    }
+
+    pub fn dark() -> Self {
+        Self {
+            bg_shell: rgb(0x141312).into(),
+            bg_surface: rgb(0x1C1B19).into(),
+            bg_sunken: rgb(0x232220).into(),
+            bg_player: rgb(0x0F0E0D).into(),
+            text_primary: rgb(0xF2F0EC).into(),
+            text_secondary: rgb(0x9C978E).into(),
+            text_tertiary: rgb(0x75716A).into(),
+            text_on_dark: rgb(0xF2F0EC).into(),
+            text_on_dark_dim: rgb(0x9C978E).into(),
+            accent: rgb(0xFED42B).into(),
+            logo: rgb(0xD3C417).into(),
+            border_hairline: rgba(0xFFFFFF1F).into(),
+            divider: rgba(0xFFFFFF14).into(),
+            hover_overlay: rgba(0xFFFFFF0D).into(),
+            cover_placeholder: rgb(0x2A2926).into(),
+            surface_raise: rgba(0xFFFFFF1A).into(),
+            chip_surface: rgba(0x00000059).into(),
+            toggle_off: rgba(0xFFFFFF29).into(),
+            hero_a: rgb(0x4A3F14).into(),
+            hero_b: rgb(0x1C1B19).into(),
+            transparent: rgba(0x00000000).into(),
+        }
+    }
+
+    /// `bg_shell` at zero alpha. A gradient must fade towards this rather than a
+    /// bare transparent black, which GPUI would interpolate through dark greys.
+    pub fn bg_shell_transparent(&self) -> Hsla {
+        Hsla {
+            a: 0.,
+            ..self.bg_shell
+        }
+    }
 }
 
-pub fn primary() -> Rgba {
-    rgb(0xfed42b)
+/// The palette in effect, held as a global so a widget can read it from the
+/// context it already has instead of taking it as a builder argument.
+///
+/// Globals are not auto-tracked, so this value alone cannot repaint anything.
+/// It is written only by the theme command in `packages/desktop`, which notifies
+/// in the same method; the root view reads that entity in `render`, so the
+/// notify repaints the window's view tree and every widget re-reads this global
+/// on the way through.
+struct ActiveTokens(Tokens);
+
+impl Global for ActiveTokens {}
+
+/// The resolved palette. Callable from `Render::render`, whose `&mut Context<T>`
+/// derefs to `App`, and from `RenderOnce::render`, which receives `&mut App`.
+///
+/// Falls back to the light palette before the theme has published one, which is
+/// the state a widget rendered from a bare test context is in.
+pub fn tokens(cx: &App) -> Tokens {
+    cx.try_global::<ActiveTokens>()
+        .map_or_else(Tokens::light, |active| active.0)
 }
 
-/// `--logo-color`
-pub fn logo() -> Rgba {
-    rgb(0xd3c417)
+/// Publish a resolved palette.
+///
+/// Has exactly one call site, inside the theme command that notifies: writing it
+/// from anywhere else changes colours with nothing scheduling a repaint.
+pub fn publish_tokens(tokens: Tokens, cx: &mut App) {
+    cx.set_global(ActiveTokens(tokens));
 }
 
-pub fn text_primary() -> Rgba {
-    rgb(0x1a1a1a)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn nav_link_idle() -> Rgba {
-    rgb(0x666666)
-}
+    /// Every themed token differs between the appearances, and every
+    /// theme-independent one does not. A token that is the same in both by
+    /// accident is a missing dark value.
+    #[test]
+    fn the_two_palettes_agree_only_where_the_design_says_they_do() {
+        let light = Tokens::light();
+        let dark = Tokens::dark();
 
-pub fn nav_link_active() -> Rgba {
-    rgb(0x1a1a1a)
-}
+        let shared = [
+            (light.text_on_dark, dark.text_on_dark),
+            (light.text_on_dark_dim, dark.text_on_dark_dim),
+            (light.accent, dark.accent),
+            (light.logo, dark.logo),
+            (light.transparent, dark.transparent),
+        ];
+        for (a, b) in shared {
+            assert_eq!(a, b, "a theme-independent token was themed");
+        }
 
-/// `--player-average-color-background`
-pub fn player_background() -> Hsla {
-    hsla(26. / 360., 0.6, 0.6, 1.)
-}
+        let themed = [
+            (light.bg_shell, dark.bg_shell),
+            (light.bg_surface, dark.bg_surface),
+            (light.bg_sunken, dark.bg_sunken),
+            (light.bg_player, dark.bg_player),
+            (light.text_primary, dark.text_primary),
+            (light.text_secondary, dark.text_secondary),
+            (light.text_tertiary, dark.text_tertiary),
+            (light.border_hairline, dark.border_hairline),
+            (light.divider, dark.divider),
+            (light.hover_overlay, dark.hover_overlay),
+            (light.cover_placeholder, dark.cover_placeholder),
+            (light.surface_raise, dark.surface_raise),
+            (light.chip_surface, dark.chip_surface),
+            (light.toggle_off, dark.toggle_off),
+            (light.hero_a, dark.hero_a),
+            (light.hero_b, dark.hero_b),
+        ];
+        for (a, b) in themed {
+            assert_ne!(a, b, "a themed token fell back to its light value");
+        }
+    }
 
-/// `--text-secondary-enabled-color`
-pub fn player_title() -> Hsla {
-    hsla(0., 0., 1., 0.5)
-}
+    #[test]
+    fn a_fade_target_keeps_the_shell_hue() {
+        let light = Tokens::light();
+        let faded = light.bg_shell_transparent();
 
-/// `--text-hovered-color`
-pub fn player_artist() -> Hsla {
-    hsla(0., 0., 0.9, 1.)
-}
+        assert_eq!(faded.a, 0.);
+        assert_eq!(faded.h, light.bg_shell.h);
+        assert_eq!(faded.l, light.bg_shell.l);
+    }
 
-/// `gainsboro`, the cover art placeholder colour.
-pub fn cover_placeholder() -> Rgba {
-    rgb(0xdcdcdc)
-}
-
-pub fn hover_overlay() -> Rgba {
-    rgba(0x0000000d)
-}
-
-pub fn active_overlay() -> Rgba {
-    rgba(0x0000001a)
-}
-
-/// `--text-secondary-color`, for supporting copy inside menus.
-pub fn text_secondary() -> Rgba {
-    rgb(0x666666)
-}
-
-/// Provisional notes on stub surfaces. Deliberately the same muted grey as other
-/// supporting copy rather than a warning colour — an unwired picker is not a
-/// failure and must not read as one.
-pub fn text_provisional() -> Rgba {
-    rgb(0x8a8a8a)
-}
-
-/// Surface colour for popovers and menus.
-pub fn menu_background() -> Rgba {
-    rgb(0xffffff)
-}
-
-/// Hairline between menu groups.
-pub fn divider() -> Rgba {
-    rgba(0x00000014)
-}
-
-/// Backing for an informational strip on the player bar. Deliberately a neutral
-/// wash of the bar itself rather than a warning colour — a preview limit is not
-/// a fault.
-pub fn notice_overlay() -> Rgba {
-    rgba(0x00000026)
+    #[test]
+    fn the_type_scale_resolves_a_line_box() {
+        assert_eq!(TEXT_HERO.leading(), px(26. * 1.15));
+        assert_eq!(TEXT_INITIALS_S.leading(), px(12.));
+    }
 }

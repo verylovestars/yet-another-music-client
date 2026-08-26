@@ -1,14 +1,15 @@
 use gpui::{
     AppContext, Application, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, px, size,
+    ParentElement, Render, Styled, Subscription, Window, WindowAppearance, WindowBounds,
+    WindowOptions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
-use ui::{AppIcon, Assets, NavLink, Navbar, theme};
+use ui::{AppIcon, Assets, NavLink, Navbar, TypeScaleExt as _, theme};
 
 use features::{AccountMenu, Player};
-use model::Route;
-use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm};
+use model::{Appearance, Route};
+use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm, ThemeVm};
 use views::{Collection, Home, Settings};
 
 mod features;
@@ -24,6 +25,14 @@ fn main() {
     app.run(|cx| {
         gpui_component::init(cx);
         cx.activate(true);
+
+        // The design is set in Inter and the app ships it, because GPUI
+        // substitutes a missing family silently: an unreported failure here and
+        // a wrong design look identical on screen.
+        let fonts = Assets::fonts().expect("the bundled fonts are embedded");
+        cx.text_system()
+            .add_fonts(fonts)
+            .expect("the bundled fonts loaded");
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
@@ -53,6 +62,10 @@ struct AppLayout {
     collection: Entity<Collection>,
     settings: Entity<Settings>,
     player: Entity<Player>,
+    theme: Entity<ThemeVm>,
+    /// Retained: dropping the handle silently stops delivery, and the app would
+    /// then stay light on a system that had gone dark.
+    _appearance: Subscription,
 }
 
 impl AppLayout {
@@ -61,6 +74,22 @@ impl AppLayout {
         let collection_vm = cx.new(|_| CollectionVm::new());
         let player_vm = cx.new(|_| PlayerVm::new());
         let session = cx.new(|_| SessionVm::new());
+
+        // Resolved from the window before the first frame, so a dark system
+        // never gets one light frame first.
+        let system = appearance_of(window.appearance());
+        let theme = cx.new(|cx| ThemeVm::new(system, cx));
+        ThemeVm::set_global(theme.clone(), cx);
+
+        // The observation runs whatever the mode is, so the ViewModel always
+        // holds a current system appearance and a later switch to Системная
+        // resolves correctly. The view derives nothing; it forwards to a command.
+        let appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            let appearance = window.appearance();
+            this.theme.update(cx, |theme, cx| {
+                theme.system_appearance_changed(appearance, cx)
+            });
+        });
 
         // Long-lived and read by four unrelated surfaces, so it is discoverable
         // through a global that *wraps* the entity. Globals are not
@@ -79,6 +108,8 @@ impl AppLayout {
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,
+            theme,
+            _appearance: appearance,
         }
     }
 
@@ -98,7 +129,7 @@ impl AppLayout {
             .account(self.account.clone())
     }
 
-    fn route_outlet(&self, route: Route) -> impl IntoElement {
+    fn route_outlet(&self, route: Route, tokens: &theme::Tokens) -> impl IntoElement {
         let view = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
@@ -112,9 +143,9 @@ impl AppLayout {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .bg(theme::content_background())
+            .bg(tokens.bg_surface)
             .border_1()
-            .border_color(theme::outline_disabled())
+            .border_color(tokens.border_hairline)
             .rounded(theme::RADIUS_XL)
             .child(view)
     }
@@ -144,25 +175,31 @@ impl Render for AppLayout {
         // `Route` is `Copy`.
         let route = self.app.read(cx).route();
 
+        // Reading `ThemeVm` is what makes a mode change repaint the window: the
+        // resolved palette that `packages/ui` widgets read is a global, and a
+        // global is not auto-tracked. The entity drives the repaint; the global
+        // carries the value.
+        let tokens = self.theme.read(cx).tokens();
+
         v_flex()
             .size_full()
-            .gap(theme::SPACE_M)
-            .pt(theme::SPACE_M)
-            .pb(theme::SPACE_M)
+            .gap(theme::SPACE_S)
+            .pt(theme::SPACE_S)
+            .pb(theme::SPACE_S)
             .pl(theme::SPACE_XS)
-            .pr(theme::SPACE_M)
-            .bg(theme::background())
+            .pr(theme::SPACE_S)
+            .bg(tokens.bg_shell)
             .font_family(theme::FONT_FAMILY)
-            .text_size(theme::FONT_SIZE_BASE)
-            .text_color(theme::text_primary())
+            .type_scale(theme::TEXT_BODY)
+            .text_color(tokens.text_primary)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .gap(theme::SPACE_M)
+                    .gap(theme::SPACE_S)
                     .child(self.navbar(route, cx))
-                    .child(self.route_outlet(route)),
+                    .child(self.route_outlet(route, &tokens)),
             )
             .child(
                 div()
@@ -171,5 +208,14 @@ impl Render for AppLayout {
                     .h(theme::PLAYER_BAR_HEIGHT)
                     .child(self.player.clone()),
             )
+    }
+}
+
+/// The plain appearance behind a window appearance. The vibrancy variants
+/// describe a translucent material this app does not use.
+fn appearance_of(appearance: WindowAppearance) -> Appearance {
+    match appearance {
+        WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
     }
 }

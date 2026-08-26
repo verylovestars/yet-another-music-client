@@ -1,17 +1,16 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Context, Corner, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px, svg,
+    AppContext as _, Context, Corner, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::popover::Popover;
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, Avatar, theme};
+use ui::{AppIcon, Avatar, TypeScaleExt as _, theme};
 
 use super::{StubPicker, appearance_options, language_options};
 use crate::model::{Route, Session, SignIn};
-use crate::viewmodel::{AppVm, SessionVm};
+use crate::viewmodel::{AppVm, SessionVm, ThemeVm};
 
 /// Width of the popover. Wide enough for the verification URL line without
 /// wrapping it into something unreadable.
@@ -77,6 +76,11 @@ impl Render for AccountMenu {
         let session_vm = SessionVm::global(cx);
         let session = session_vm.read(cx).session().clone();
         let open_picker = self.open_picker;
+        let tokens = theme::tokens(cx);
+        // Which mode is in effect, so the stub does not tick an option that is
+        // not the one the app resolved. Reading the mode is not wiring the
+        // setter: `on_select` below still applies nothing.
+        let theme_mode = ThemeVm::global(cx).read(cx).mode();
 
         let this = cx.entity();
         let app_vm = self.app.clone();
@@ -95,6 +99,7 @@ impl Render for AccountMenu {
             )
             .content(move |_, _window, _cx| {
                 let session = session.clone();
+                let tokens = tokens;
                 let this = this.clone();
                 let session_vm = session_vm.clone();
                 let app_vm = app_vm.clone();
@@ -102,20 +107,26 @@ impl Render for AccountMenu {
                 v_flex()
                     .w(MENU_WIDTH)
                     .py(theme::SPACE_XS)
-                    .bg(theme::menu_background())
-                    .text_size(theme::FONT_SIZE_BASE)
-                    .text_color(theme::text_primary())
-                    .child(identity(&session, &session_vm, &token_input, &this))
+                    .bg(tokens.bg_surface)
+                    .type_scale(theme::TEXT_BODY)
+                    .text_color(tokens.text_primary)
+                    .child(identity(
+                        &session,
+                        &session_vm,
+                        &token_input,
+                        &this,
+                        &tokens,
+                    ))
                     .child(
                         div()
                             .w_full()
                             .h(px(1.))
-                            .my(theme::SPACE_XXS)
-                            .bg(theme::divider()),
+                            .my(theme::SPACE_XS)
+                            .bg(tokens.divider),
                     )
                     .child({
                         let app_vm = app_vm.clone();
-                        row("menu-settings", AppIcon::Settings, "Settings", false).on_click(
+                        row("menu-settings", AppIcon::Settings, "Settings", false, &tokens).on_click(
                             move |_, _, cx| {
                                 app_vm.update(cx, |app, cx| app.navigate(Route::Settings, cx));
                             },
@@ -128,6 +139,7 @@ impl Render for AccountMenu {
                             AppIcon::Globe,
                             "Language",
                             open_picker == Some(Picker::Language),
+                            &tokens,
                         )
                         .on_click(move |_, _, cx| {
                             this.update(cx, |menu, cx| menu.toggle_picker(Picker::Language, cx));
@@ -147,9 +159,10 @@ impl Render for AccountMenu {
                         let this = this.clone();
                         row(
                             "menu-appearance",
-                            AppIcon::Appearance,
+                            AppIcon::SunMoon,
                             "Appearance",
                             open_picker == Some(Picker::Appearance),
+                            &tokens,
                         )
                         .on_click(move |_, _, cx| {
                             this.update(cx, |menu, cx| menu.toggle_picker(Picker::Appearance, cx));
@@ -159,7 +172,7 @@ impl Render for AccountMenu {
                         this.child(
                             // Likewise: no `Theme::change` call.
                             StubPicker::new("appearance-picker", appearance_options())
-                                .selected("light")
+                                .selected(theme_mode.id())
                                 .on_select(|_, _, _| {}),
                         )
                     })
@@ -173,12 +186,13 @@ fn identity(
     session_vm: &Entity<SessionVm>,
     token_input: &Entity<InputState>,
     menu: &Entity<AccountMenu>,
+    tokens: &theme::Tokens,
 ) -> impl IntoElement {
     let block = v_flex()
         .w_full()
-        .gap(theme::SPACE_XXS)
+        .gap(theme::SPACE_XS)
         .px(theme::SPACE_S)
-        .pb(theme::SPACE_XXS);
+        .pb(theme::SPACE_XS);
 
     match session {
         Session::Anonymous | Session::Failed(_) => {
@@ -188,29 +202,34 @@ fn identity(
             block
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .type_scale(theme::TEXT_BODY_STRONG)
                         .child("Please sign in in account"),
                 )
                 .when_some(failure, |this, reason| {
                     this.child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_secondary())
+                            .type_scale(theme::TEXT_SMALL)
+                            .text_color(tokens.text_secondary)
                             .child(reason.message()),
                     )
                 })
                 .child(
                     h_flex()
                         .id("menu-login")
-                        .mt(theme::SPACE_XXS)
+                        .mt(theme::SPACE_XS)
                         .w_full()
                         .items_center()
                         .justify_center()
                         .py(theme::SPACE_XS)
                         .rounded(theme::RADIUS_S)
-                        .bg(theme::primary())
+                        .bg(tokens.accent)
                         .cursor_pointer()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .type_scale(theme::TEXT_BODY_STRONG)
+                        // `accent` is theme-independent, so the ink on it must be
+                        // too: the active `text_primary` resolves to #F2F0EC in
+                        // dark and gives about 1.5:1 on the yellow. The design
+                        // makes the same call for the play glyph (§9).
+                        .text_color(theme::Tokens::light().text_primary)
                         .hover(|this| this.opacity(0.9))
                         .child(if failure.is_some() {
                             "Try again"
@@ -225,9 +244,9 @@ fn identity(
                 // complete. Costs one field and rescues every user it breaks for.
                 .child(
                     v_flex()
-                        .mt(theme::SPACE_XXS)
+                        .mt(theme::SPACE_XS)
                         .w_full()
-                        .gap(theme::SPACE_XXS)
+                        .gap(theme::SPACE_XS)
                         .child(Input::new(token_input))
                         .child(
                             h_flex()
@@ -235,12 +254,12 @@ fn identity(
                                 .w_full()
                                 .items_center()
                                 .justify_center()
-                                .py(theme::SPACE_XXS)
-                                .rounded(theme::RADIUS_XS)
+                                .py(theme::SPACE_XS)
+                                .rounded(theme::RADIUS_S)
                                 .cursor_pointer()
-                                .text_size(px(12.))
-                                .text_color(theme::text_secondary())
-                                .hover(|this| this.bg(theme::hover_overlay()))
+                                .type_scale(theme::TEXT_SMALL)
+                                .text_color(tokens.text_secondary)
+                                .hover(|this| this.bg(tokens.hover_overlay))
                                 .child("Use this token")
                                 .on_click({
                                     let menu = menu.clone();
@@ -254,11 +273,15 @@ fn identity(
         }
 
         Session::Authenticating(progress) => block
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Signing in…"))
+            .child(
+                div()
+                    .type_scale(theme::TEXT_BODY_STRONG)
+                    .child("Signing in…"),
+            )
             .child(match progress {
                 SignIn::Starting => div()
-                    .text_size(px(12.))
-                    .text_color(theme::text_secondary())
+                    .type_scale(theme::TEXT_SMALL)
+                    .text_color(tokens.text_secondary)
                     .child("Contacting Yandex…")
                     .into_any_element(),
 
@@ -266,20 +289,20 @@ fn identity(
                     user_code,
                     verification_url,
                 } => v_flex()
-                    .gap(theme::SPACE_XXS)
+                    .gap(theme::SPACE_XS)
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_secondary())
+                            .type_scale(theme::TEXT_SMALL)
+                            .text_color(tokens.text_secondary)
                             .child(format!("Open {verification_url} and enter this code:")),
                     )
                     .child(
                         div()
                             .px(theme::SPACE_XS)
-                            .py(theme::SPACE_XXS)
-                            .rounded(theme::RADIUS_XS)
-                            .bg(theme::hover_overlay())
-                            .font_weight(FontWeight::BOLD)
+                            .py(theme::SPACE_XS)
+                            .rounded(theme::RADIUS_S)
+                            .bg(tokens.hover_overlay)
+                            .type_scale(theme::TEXT_BODY_STRONG)
                             .child(user_code.clone()),
                     )
                     .into_any_element(),
@@ -291,11 +314,11 @@ fn identity(
             let label = account.summary().label().unwrap_or("Signed in").to_string();
 
             block
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(div().type_scale(theme::TEXT_BODY_STRONG).child(label))
                 .child(
                     h_flex()
                         .id("menu-sign-out")
-                        .mt(theme::SPACE_XXS)
+                        .mt(theme::SPACE_XS)
                         .w_full()
                         .items_center()
                         .gap(theme::SPACE_XS)
@@ -303,12 +326,12 @@ fn identity(
                         .py(theme::SPACE_XS)
                         .rounded(theme::RADIUS_S)
                         .cursor_pointer()
-                        .hover(|this| this.bg(theme::hover_overlay()))
+                        .hover(|this| this.bg(tokens.hover_overlay))
                         .child(
                             svg()
-                                .path(AppIcon::Logout.path())
+                                .path(AppIcon::LogOut.path())
                                 .size(px(16.))
-                                .text_color(theme::text_secondary()),
+                                .text_color(tokens.text_secondary),
                         )
                         .child("Sign out")
                         .on_click(move |_, _, cx| {
@@ -326,6 +349,7 @@ fn row(
     icon: AppIcon,
     label: impl Into<SharedString>,
     expanded: bool,
+    tokens: &theme::Tokens,
 ) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
@@ -335,8 +359,8 @@ fn row(
         .px(theme::SPACE_S)
         .py(theme::SPACE_XS)
         .cursor_pointer()
-        .hover(|this| this.bg(theme::hover_overlay()))
-        .when(expanded, |this| this.bg(theme::hover_overlay()))
+        .hover(|this| this.bg(tokens.hover_overlay))
+        .when(expanded, |this| this.bg(tokens.hover_overlay))
         .child(
             // Every svg sets its own text colour: GPUI tints an svg with the
             // colour computed on the element itself and inherits nothing, so an
@@ -344,7 +368,7 @@ fn row(
             svg()
                 .path(icon.path())
                 .size(px(16.))
-                .text_color(theme::text_secondary()),
+                .text_color(tokens.text_secondary),
         )
         .child(div().flex_1().child(label.into()))
 }

@@ -7,7 +7,7 @@ pub mod theme;
 pub use theme::*;
 
 mod styled;
-pub use styled::FlexExt;
+pub use styled::{FlexExt, TypeScaleExt};
 
 mod icon;
 pub use icon::AppIcon;

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, px, rgba, svg,
+    StatefulInteractiveElement, Styled, Window, px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex};
 
@@ -47,23 +47,27 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
+
         h_flex()
             .id(self.id)
             .group(ICON_BUTTON_GROUP)
             .items_center()
             .justify_center()
             .p(px(8.))
-            .rounded(theme::RADIUS_XS)
+            .rounded(theme::RADIUS_S)
             .cursor_pointer()
-            .hover(|this| this.bg(theme::hover_overlay()))
-            .active(|this| this.bg(theme::active_overlay()))
+            .hover(|this| this.bg(tokens.hover_overlay))
+            .active(|this| this.bg(tokens.surface_raise))
             .child(
                 svg()
                     .path(self.icon.path())
                     .size(self.icon_size)
-                    .text_color(rgba(0x00000080))
-                    .group_hover(ICON_BUTTON_GROUP, |this| this.text_color(rgba(0x000000b3))),
+                    .text_color(tokens.text_secondary)
+                    .group_hover(ICON_BUTTON_GROUP, |this| {
+                        this.text_color(tokens.text_primary)
+                    }),
             )
             .when_some(self.on_click, |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))

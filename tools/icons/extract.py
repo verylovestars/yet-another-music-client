@@ -12,6 +12,7 @@ Run from the repository root:
     python3 tools/icons/extract.py
 """
 
+import math
 import pathlib
 import re
 
@@ -24,23 +25,136 @@ SPRITE_ICONS = {
     "musicLogo": "music-logo",
     "play_filled_l": "play-filled",
     "pause_filled_l": "pause-filled",
-    "previous_xxs": "previous",
-    "next_xxs": "next",
+    "previous_xxs": "skip-back",
+    "next_xxs": "skip-forward",
     "settings_xxs": "settings",
     "check_xxs": "check",
     "arrowRight_xxs": "arrow-right",
+    "search_xs": "search",
+    "repeat_xs": "repeat",
+    "volume_xs": "volume-2",
+    "playQueue_xs": "list-music",
+    "arrowDown_xs": "chevron-down",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined
 GRAVITY_ICONS = {
-    "BackwardStep": "backward-step",
-    "ForwardStep": "forward-step",
     "Heart": "heart",
     "MusicNote": "music-note",
     "Pause": "pause",
     "Play": "play",
 }
 GRAVITY_SOURCE = ROOT / "tools/icons/gravity_ui.rs"
+
+
+def bar(x: float, top: float, bottom: float, width: float) -> str:
+    """A vertical bar with semicircular caps, as a closed subpath.
+
+    Written as arcs rather than a `<rect rx=..>` because every inline icon is
+    one `d` string, and because a stroked line would vanish: GPUI keeps only the
+    alpha channel, so a glyph has to be a filled area.
+    """
+    r = width / 2
+    return (
+        f"M{x + r:g} {top:g}"
+        f"A{r:g} {r:g} 0 0 1 {x + width:g} {top + r:g}"
+        f"L{x + width:g} {bottom - r:g}"
+        f"A{r:g} {r:g} 0 0 1 {x + r:g} {bottom:g}"
+        f"A{r:g} {r:g} 0 0 1 {x:g} {bottom - r:g}"
+        f"L{x:g} {top + r:g}"
+        f"A{r:g} {r:g} 0 0 1 {x + r:g} {top:g}Z"
+    )
+
+
+def disc(cx: float, cy: float, r: float) -> str:
+    """A circle as a closed subpath."""
+    return (
+        f"M{cx - r:g} {cy:g}"
+        f"A{r:g} {r:g} 0 0 1 {cx + r:g} {cy:g}"
+        f"A{r:g} {r:g} 0 0 1 {cx - r:g} {cy:g}Z"
+    )
+
+
+def crescent(cx, cy, r, hx, hy, hr) -> str:
+    """The part of circle (cx, cy, r) that circle (hx, hy, hr) does not cover.
+
+    Traced as one closed subpath rather than as two overlapping discs: under
+    `fill-rule="evenodd"` the cutting disc's own overhang would fill in as a
+    second lobe, and there is no per-subpath winding direction to lean on here.
+    """
+    d = math.hypot(hx - cx, hy - cy)
+    # Distance from `cx,cy` along the centre line to the chord the two circles
+    # share, and half that chord's length.
+    along = (d * d + r * r - hr * hr) / (2 * d)
+    half = math.sqrt(r * r - along * along)
+
+    ux, uy = (hx - cx) / d, (hy - cy) / d
+    bx, by = cx + along * ux, cy + along * uy
+
+    x1, y1 = bx - uy * half, by + ux * half
+    x2, y2 = bx + uy * half, by - ux * half
+
+    return (
+        f"M{x1:.3f} {y1:.3f}"
+        # The long way round the outer circle, i.e. away from the cut.
+        f"A{r:g} {r:g} 0 1 1 {x2:.3f} {y2:.3f}"
+        f"A{hr:g} {hr:g} 0 0 0 {x1:.3f} {y1:.3f}Z"
+    )
+
+
+def wave(x0, x1, cy, amplitude, thickness, samples=44) -> str:
+    """One cycle of a sine, thickened along its own normal.
+
+    Offsetting along the normal rather than vertically is what keeps the ribbon
+    an even width through the steep middle of the curve.
+    """
+    span = x1 - x0
+    points = []
+    for i in range(samples + 1):
+        t = i / samples
+        phase = 2 * math.pi * t
+        x = x0 + span * t
+        y = cy - amplitude * math.sin(phase)
+        slope = -amplitude * math.cos(phase) * 2 * math.pi / span
+        length = math.hypot(1, slope)
+        points.append((x, y, -slope / length, 1 / length))
+
+    half = thickness / 2
+    upper = [(x + nx * half, y + ny * half) for x, y, nx, ny in points]
+    lower = [(x - nx * half, y - ny * half) for x, y, nx, ny in points]
+
+    edge = " L".join(f"{x:.2f} {y:.2f}" for x, y in upper)
+    back = " L".join(f"{x:.2f} {y:.2f}" for x, y in reversed(lower))
+    return f"M{edge} L{back}Z"
+
+
+# Equaliser bars for the hero art (§4.1), drawn at 52px: five bars, uneven.
+AUDIO_LINES = (
+    bar(1.7, 5.75, 10.25, 1.8)
+    + bar(4.4, 3.75, 12.25, 1.8)
+    + bar(7.1, 1.5, 14.5, 1.8)
+    + bar(9.8, 4.5, 11.5, 1.8)
+    + bar(12.5, 6, 10, 1.8)
+)
+
+# The rail logo (§2), drawn at 28px. A single wave rather than bars, so it is
+# not a second reading of `audio-lines` above.
+AUDIO_WAVEFORM = wave(1.0, 15.0, 8, 4.3, 2.0)
+
+# A crescent with four rays: moon and sun in one glyph, which is what the
+# design's name asks for (§7, "Оформление"). Every ray sits left of x=3.8,
+# where the crescent's outer circle has already ended, or clear of it above and
+# below, so nothing overlaps and `evenodd` has nothing to cancel.
+SUN_MOON = (
+    crescent(8.8, 8, 5.0, 11.9, 4.9, 5.2)
+    + bar(7.4, 0.5, 2.7, 1.2)
+    + bar(7.4, 13.3, 15.5, 1.2)
+    + bar(3.0, 2.6, 4.8, 1.2)
+    + bar(3.0, 11.2, 13.4, 1.2)
+)
+
+# A person: head and shoulders, both filled, neither overlapping the other.
+USER = disc(8, 5.1, 2.9) + "M2.7 14.6C2.7 10.9 5.1 9.2 8 9.2C10.9 9.2 13.3 10.9 13.3 14.6Z"
 
 # Icons with no sprite/gravity-ui source: hand-authored to match the gravity-ui
 # style (16x16 viewBox, single evenodd path, solid fill -- GPUI needs a filled
@@ -54,16 +168,21 @@ INLINE_ICONS = {
         "M8 2.8a2.3 5.2 0 0 1 0 10.4a2.3 5.2 0 0 1 0-10.4Z"
         "m0 .4a1.9 4.8 0 0 1 0 9.6a1.9 4.8 0 0 1 0-9.6Z",
     ),
-    "appearance": (
-        "0 0 16 16",
-        "M8 1.5A6.5 6.5 0 0 0 8 14.5L8 13.5A5.5 5.5 0 0 0 8 2.5Z"
-        "M8 1.5A6.5 6.5 0 0 1 8 14.5Z",
-    ),
-    "logout": (
+    "sun-moon": ("0 0 16 16", SUN_MOON),
+    "log-out": (
         "0 0 16 16",
         "M9 2H2V14H9V12.4H3.6V3.6H9Z"
         "M4 7.4H9.5V5.7L13.7 8L9.5 10.3V8.6H4Z",
     ),
+    "audio-lines": ("0 0 16 16", AUDIO_LINES),
+    "audio-waveform": ("0 0 16 16", AUDIO_WAVEFORM),
+    # `home_m` in the sprite is a music note and `artist_xxs` is a microphone,
+    # so neither reads as the glyph the design names. Both are drawn here.
+    "house": (
+        "0 0 16 16",
+        "M8 1.4L15.2 8H13.3V14.6H9.7V10.1H6.3V14.6H2.7V8H0.8Z",
+    ),
+    "user": ("0 0 16 16", USER),
 }
 
 

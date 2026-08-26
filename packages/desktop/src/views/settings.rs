@@ -5,14 +5,14 @@ use gpui::{
 use gpui_component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsSurface,
 };
-use ui::{PageContainer, PageContent, PageHeader, PageHeaderKind, theme};
+use ui::{PageContainer, PageContent, PageHeader, PageHeaderKind, TypeScaleExt as _, theme};
 
 use crate::features::{appearance_options, language_options};
 
 /// Height the settings widget lays itself out in. It sizes its sidebar and its
 /// content pane against this, so an automatic height leaves both collapsed.
 const SETTINGS_HEIGHT: gpui::Pixels = px(460.);
-use crate::viewmodel::SessionVm;
+use crate::viewmodel::{SessionVm, ThemeVm};
 
 /// App-level settings.
 ///
@@ -41,6 +41,11 @@ impl Render for Settings {
         let persisted = session.is_persisted();
         let account_label = session.account_label().map(str::to_string);
 
+        // The mode actually in effect, so the stub does not display a mode the
+        // app has not resolved. Reading it is not wiring the setter — the
+        // callback below still applies nothing.
+        let theme_mode = ThemeVm::global(cx).read(cx).mode();
+
         let sticky = PageContent::is_scrolled(&self.scroll_handle);
 
         PageContainer::new()
@@ -61,15 +66,11 @@ impl Render for Settings {
                                         .item(
                                             SettingItem::new(
                                                 "Theme",
-                                                // Light and Dark only: `ThemeMode`
-                                                // has no system-follow variant, so a
-                                                // third option would promise
-                                                // something we cannot deliver.
                                                 SettingField::dropdown(
                                                     appearance_options(),
-                                                    |_| SharedString::from("light"),
+                                                    move |_| SharedString::from(theme_mode.id()),
                                                     // Deliberately does not call
-                                                    // `Theme::change`.
+                                                    // `ThemeVm::set_mode`.
                                                     |_, _| {},
                                                 ),
                                             )
@@ -96,7 +97,8 @@ impl Render for Settings {
                                 )
                                 .group(
                                     SettingGroup::new().title("Account").item(
-                                        SettingItem::render(move |_, _, _| {
+                                        SettingItem::render(move |_, _, cx| {
+                                            let tokens = theme::tokens(cx);
                                             let status = match (signed_in, persisted) {
                                                 (false, _) => "Not signed in.".to_string(),
                                                 (true, true) => format!(
@@ -113,8 +115,8 @@ impl Render for Settings {
                                             };
 
                                             div()
-                                                .text_size(px(12.5))
-                                                .text_color(theme::text_secondary())
+                                                .type_scale(theme::TEXT_SMALL)
+                                                .text_color(tokens.text_secondary)
                                                 .child(status)
                                         }),
                                     ),

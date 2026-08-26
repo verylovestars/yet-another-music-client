@@ -17,8 +17,10 @@ mod app_vm;
 mod collection_vm;
 mod player_vm;
 mod session_vm;
+mod theme_vm;
 
 pub use app_vm::AppVm;
 pub use collection_vm::CollectionVm;
 pub use player_vm::PlayerVm;
 pub use session_vm::SessionVm;
+pub use theme_vm::ThemeVm;

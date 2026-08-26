@@ -51,14 +51,16 @@ impl ParentElement for Navbar {
 }
 
 impl RenderOnce for Navbar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
+
         // Angle 0 points the gradient line at the top of the element, so the first
         // stop sits at the bottom edge and 180 flips it.
         let fade = |angle: f32| {
             linear_gradient(
                 angle,
-                linear_color_stop(theme::background(), 0.),
-                linear_color_stop(theme::background_transparent(), 1.),
+                linear_color_stop(tokens.bg_shell, 0.),
+                linear_color_stop(tokens.bg_shell_transparent(), 1.),
             )
         };
 
@@ -73,8 +75,9 @@ impl RenderOnce for Navbar {
             .child(
                 svg()
                     .path(AppIcon::MusicLogo.path())
-                    .size(theme::ICON_SIZE)
-                    .text_color(theme::logo()),
+                    // The rail logo is 28x28 (design §2).
+                    .size(px(28.))
+                    .text_color(tokens.logo),
             )
             .child(
                 // Scrollable link list, fading out against the window background at
@@ -173,11 +176,12 @@ impl NavLink {
 }
 
 impl RenderOnce for NavLink {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
         let color = if self.active {
-            theme::nav_link_active()
+            tokens.text_primary
         } else {
-            theme::nav_link_idle()
+            tokens.text_secondary
         };
 
         h_flex()
@@ -187,14 +191,14 @@ impl RenderOnce for NavLink {
             .items_center()
             .gap(px(10.))
             .text_color(color)
-            .hover(|this| this.text_color(theme::nav_link_active()))
+            .hover(|this| this.text_color(tokens.text_primary))
             .child(
                 svg()
                     .path(self.icon.path())
                     .size(theme::NAV_ICON_SIZE)
                     .text_color(color)
                     .group_hover(NAV_LINK_GROUP, |this| {
-                        this.text_color(theme::nav_link_active())
+                        this.text_color(tokens.text_primary)
                     }),
             )
             .when(!self.caption.is_empty(), |this| {

@@ -1,49 +1,97 @@
 use gpui::SharedString;
 use gpui_component::IconNamed;
 
-/// The icons bundled in `assets/icons`.
+/// The icons bundled in `assets/icons`, one file per glyph and one name per
+/// file. Names are the design's (`design/ym-app-design.md` §10).
 ///
-/// The `*Filled`/`Previous`/`Next`/`Settings`/`Check`/`ArrowRight` glyphs come
-/// from the player sprite sheet, `Globe`/`Appearance`/`Logout` are drawn in the
-/// same style, and the rest come from the gravity-ui set.
-/// `tools/icons/extract.py` regenerates all of them.
+/// `tools/icons/extract.py` regenerates all of them: most are flattened out of
+/// `tools/icons/sprite.svg`, four come from the gravity-ui export, and the rest
+/// are hand-authored there because no source draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppIcon {
+    ArrowRight,
+    AudioLines,
+    AudioWaveform,
+    Check,
+    ChevronDown,
+    Globe,
+    Heart,
+    House,
+    ListMusic,
+    LogOut,
     MusicLogo,
     MusicNote,
-    Heart,
-    Play,
     Pause,
-    PlayFilled,
     PauseFilled,
-    Previous,
-    Next,
+    Play,
+    PlayFilled,
+    Repeat,
+    Search,
     Settings,
-    Globe,
-    Appearance,
-    Logout,
-    Check,
-    ArrowRight,
+    SkipBack,
+    SkipForward,
+    SunMoon,
+    User,
+    Volume2,
+}
+
+impl AppIcon {
+    /// Every variant, so the resolution test cannot fall behind the enum.
+    pub const ALL: &'static [Self] = &[
+        Self::ArrowRight,
+        Self::AudioLines,
+        Self::AudioWaveform,
+        Self::Check,
+        Self::ChevronDown,
+        Self::Globe,
+        Self::Heart,
+        Self::House,
+        Self::ListMusic,
+        Self::LogOut,
+        Self::MusicLogo,
+        Self::MusicNote,
+        Self::Pause,
+        Self::PauseFilled,
+        Self::Play,
+        Self::PlayFilled,
+        Self::Repeat,
+        Self::Search,
+        Self::Settings,
+        Self::SkipBack,
+        Self::SkipForward,
+        Self::SunMoon,
+        Self::User,
+        Self::Volume2,
+    ];
 }
 
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         match self {
+            Self::ArrowRight => "icons/arrow-right.svg",
+            Self::AudioLines => "icons/audio-lines.svg",
+            Self::AudioWaveform => "icons/audio-waveform.svg",
+            Self::Check => "icons/check.svg",
+            Self::ChevronDown => "icons/chevron-down.svg",
+            Self::Globe => "icons/globe.svg",
+            Self::Heart => "icons/heart.svg",
+            Self::House => "icons/house.svg",
+            Self::ListMusic => "icons/list-music.svg",
+            Self::LogOut => "icons/log-out.svg",
             Self::MusicLogo => "icons/music-logo.svg",
             Self::MusicNote => "icons/music-note.svg",
-            Self::Heart => "icons/heart.svg",
-            Self::Play => "icons/play.svg",
             Self::Pause => "icons/pause.svg",
-            Self::PlayFilled => "icons/play-filled.svg",
             Self::PauseFilled => "icons/pause-filled.svg",
-            Self::Previous => "icons/previous.svg",
-            Self::Next => "icons/next.svg",
+            Self::Play => "icons/play.svg",
+            Self::PlayFilled => "icons/play-filled.svg",
+            Self::Repeat => "icons/repeat.svg",
+            Self::Search => "icons/search.svg",
             Self::Settings => "icons/settings.svg",
-            Self::Globe => "icons/globe.svg",
-            Self::Appearance => "icons/appearance.svg",
-            Self::Logout => "icons/logout.svg",
-            Self::Check => "icons/check.svg",
-            Self::ArrowRight => "icons/arrow-right.svg",
+            Self::SkipBack => "icons/skip-back.svg",
+            Self::SkipForward => "icons/skip-forward.svg",
+            Self::SunMoon => "icons/sun-moon.svg",
+            Self::User => "icons/user.svg",
+            Self::Volume2 => "icons/volume-2.svg",
         }
         .into()
     }
@@ -59,29 +107,34 @@ mod tests {
     /// cannot report a missing asset any louder than by painting nothing.
     #[test]
     fn every_icon_resolves_to_an_embedded_file() {
-        let all = [
-            AppIcon::MusicLogo,
-            AppIcon::MusicNote,
-            AppIcon::Heart,
-            AppIcon::Play,
-            AppIcon::Pause,
-            AppIcon::PlayFilled,
-            AppIcon::PauseFilled,
-            AppIcon::Previous,
-            AppIcon::Next,
-            AppIcon::Settings,
-            AppIcon::Globe,
-            AppIcon::Appearance,
-            AppIcon::Logout,
-            AppIcon::Check,
-            AppIcon::ArrowRight,
-        ];
-
-        for icon in all {
+        for icon in AppIcon::ALL.iter().copied() {
             let path = icon.path();
             let loaded = Assets.load(&path).expect("the asset source answered");
 
             assert!(loaded.is_some(), "{icon:?} has no file at {path}");
+        }
+    }
+
+    /// No two variants may share a file: a glyph reachable under two names lets
+    /// one of the two rot while the resolution test still passes.
+    #[test]
+    fn no_two_icons_share_a_file() {
+        let mut paths: Vec<_> = AppIcon::ALL.iter().map(|icon| icon.path()).collect();
+        paths.sort();
+        let before = paths.len();
+        paths.dedup();
+
+        assert_eq!(before, paths.len(), "two variants resolve to one file");
+    }
+
+    /// And no file is an orphan: an embedded icon no name reaches is dead
+    /// weight that nothing would ever catch.
+    #[test]
+    fn every_embedded_file_has_a_name() {
+        let named: Vec<_> = AppIcon::ALL.iter().map(|icon| icon.path()).collect();
+
+        for file in Assets.list("icons/").expect("the asset source answered") {
+            assert!(named.contains(&file), "{file} is embedded but unreachable");
         }
     }
 }
