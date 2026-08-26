@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{AppIcon, Avatar, theme};
+use crate::{AppIcon, theme};
 
 /// Height of the gradients that fade the link list out at the top and bottom.
 const FADE_HEIGHT: gpui::Pixels = px(14.); // 1rem
@@ -17,13 +17,24 @@ const FADE_HEIGHT: gpui::Pixels = px(14.); // 1rem
 #[derive(IntoElement)]
 pub struct Navbar {
     children: Vec<AnyElement>,
+    account: Option<AnyElement>,
 }
 
 impl Navbar {
     pub fn new() -> Self {
         Self {
             children: Vec::new(),
+            account: None,
         }
+    }
+
+    /// The account control pinned to the bottom of the rail.
+    ///
+    /// Taken as an element rather than built here, because what it opens — and
+    /// what it knows about the session — belongs to `packages/desktop`.
+    pub fn account(mut self, account: impl IntoElement) -> Self {
+        self.account = Some(account.into_any_element());
+        self
     }
 }
 
@@ -103,13 +114,15 @@ impl RenderOnce for Navbar {
                             .bg(fade(0.)),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .py(FADE_HEIGHT)
-                    .justify_center()
-                    .child(Avatar::new().plus(true)),
-            )
+            .when_some(self.account, |this, account| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .py(FADE_HEIGHT)
+                        .justify_center()
+                        .child(account),
+                )
+            })
     }
 }
 

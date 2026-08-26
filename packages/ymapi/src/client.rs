@@ -1,0 +1,303 @@
+use yandex_music::YandexMusicClient;
+use yandex_music::api::landing::get_landing::GetLandingOptions;
+use yandex_music::api::search::get_search::SearchOptions;
+use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
+use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
+use yandex_music::api::track::get_track::GetTrackOptions;
+use yandex_music::model::landing::LandingType;
+
+use crate::account::AccountSummary;
+use crate::capability::{PlaybackLimit, playback_limit};
+use crate::error::ApiError;
+use crate::runtime::run;
+use crate::token::AccessToken;
+use crate::track::TrackSummary;
+
+/// Whether a request may carry an account.
+#[derive(Clone, Copy)]
+enum Auth {
+    Anonymous,
+    /// The uid the token belongs to, learned from account status. The library
+    /// endpoints are addressed by user id, so nothing account-bound can be
+    /// requested until this is known.
+    Account {
+        uid: Option<u64>,
+    },
+}
+
+/// The workspace's entry point to Yandex Music.
+///
+/// Wraps `yandex-music` so nothing else in the workspace imports the vendor's
+/// types: when an endpoint changes shape, exactly one crate changes.
+///
+/// Every method here dispatches its request onto this crate's own tokio runtime
+/// and awaits the answer through a channel, so the futures are safe to await on
+/// GPUI's executor. Callers never see that.
+///
+/// The whole API is unofficial and undocumented. Nothing here should be written
+/// as though there were a stability contract.
+pub struct YMApi {
+    inner: YandexMusicClient,
+    auth: Auth,
+}
+
+impl YMApi {
+    /// A client with no token.
+    ///
+    /// Built from a bare `reqwest::Client` rather than through the token builder
+    /// so no empty `Authorization` header is sent at all.
+    pub fn anonymous() -> Result<Self, ApiError> {
+        let http = reqwest::Client::builder()
+            .default_headers(client_headers())
+            .build()?;
+
+        Ok(Self {
+            inner: YandexMusicClient::from_client(http),
+            auth: Auth::Anonymous,
+        })
+    }
+
+    /// A client carrying a token. The token is not validated here — call
+    /// [`YMApi::account`] for that.
+    pub fn authenticated(token: &AccessToken) -> Result<Self, ApiError> {
+        let inner = YandexMusicClient::builder(token.expose())
+            .build()
+            .map_err(ApiError::from)?;
+
+        Ok(Self {
+            inner,
+            auth: Auth::Account { uid: None },
+        })
+    }
+
+    pub fn is_authenticated(&self) -> bool {
+        matches!(self.auth, Auth::Account { .. })
+    }
+
+    /// Refuse a request that needs an account bound to the session.
+    ///
+    /// Called at the top of every account-bound method, so such a request is
+    /// never issued while anonymous rather than issued and rejected. `landing3`
+    /// answers HTTP 400 without a bound account, and a 400 surfaced to the user
+    /// reads as a bug in this app rather than as "you are not signed in".
+    pub fn require_account(&self) -> Result<(), ApiError> {
+        if self.is_authenticated() {
+            Ok(())
+        } else {
+            Err(ApiError::RequiresAccount)
+        }
+    }
+
+    /// Fetch account status.
+    ///
+    /// Succeeds without a token — an anonymous caller gets the permissions a
+    /// token-less client is granted — so this doubles as token validation: an
+    /// authenticated client whose token was rejected fails here.
+    pub async fn account(&mut self) -> Result<AccountSummary, ApiError> {
+        let client = self.detached();
+        let status = run(async move { client.get_account_status().await }).await??;
+
+        if let Auth::Account { uid } = &mut self.auth {
+            *uid = status.account.uid;
+        }
+
+        Ok(AccountSummary::from(&status))
+    }
+
+    /// What this session may do with a track, read from response fields.
+    ///
+    /// Two requests, because the two answers come from different places: the
+    /// track metadata states the account-tier restriction, and the stream
+    /// response states what was actually handed over. The stream wins.
+    pub async fn playback_limit(&self, track_id: &str) -> Result<PlaybackLimit, ApiError> {
+        let client = self.detached();
+        let id = track_id.to_string();
+
+        run(async move {
+            // Status is best-effort: a session whose tier we cannot read is
+            // treated as untiered, which errs towards showing a constraint
+            // rather than towards promising full playback.
+            let status = client.get_account_status().await.ok();
+            let tracks = client.get_track(&GetTrackOptions::new(&id)).await?;
+
+            let track = tracks
+                .first()
+                .ok_or_else(|| ApiError::Service(format!("no track with id {id}")))?;
+
+            let limit = playback_limit(track, status.as_ref());
+
+            // A failure here must not be read as permission: keep the metadata
+            // verdict rather than upgrading it to Full.
+            let Ok(streams) = client
+                .get_download_info(&GetDownloadInfoOptions::new(&id))
+                .await
+            else {
+                return Ok(limit);
+            };
+
+            // Every stream being a preview is what marks the track restricted;
+            // one full stream means the full track is on offer.
+            let is_preview = !streams.is_empty() && streams.iter().all(|stream| stream.preview);
+
+            Ok(limit.refined_by_stream(is_preview, track.preview_duration))
+        })
+        .await?
+    }
+
+    pub async fn track(&self, track_id: &str) -> Result<TrackSummary, ApiError> {
+        let client = self.detached();
+        let id = track_id.to_string();
+
+        run(async move {
+            let tracks = client.get_track(&GetTrackOptions::new(&id)).await?;
+
+            tracks
+                .first()
+                .map(TrackSummary::from)
+                .ok_or_else(|| ApiError::Service(format!("no track with id {id}")))
+        })
+        .await?
+    }
+
+    /// Search. Succeeds without a token, so it is the anonymous content path.
+    pub async fn search(&self, text: &str) -> Result<Vec<TrackSummary>, ApiError> {
+        let client = self.detached();
+        let text = text.to_string();
+
+        run(async move {
+            let results = client.search(&SearchOptions::new(text)).await?;
+
+            Ok(results
+                .tracks
+                .map(|tracks| tracks.results.iter().map(TrackSummary::from).collect())
+                .unwrap_or_default())
+        })
+        .await?
+    }
+
+    /// The ids of the user's liked tracks. Account-bound.
+    pub async fn liked_track_ids(&self) -> Result<Vec<String>, ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let client = self.detached();
+
+        run(async move {
+            let library = client
+                .get_liked_tracks(&GetLikedTracksOptions::new(uid))
+                .await?;
+
+            Ok(library.tracks.into_iter().map(|track| track.id).collect())
+        })
+        .await?
+    }
+
+    /// How many blocks the landing feed returned. Account-bound: `landing3`
+    /// answers HTTP 400 for a token-less client, which is why `Home` has no
+    /// anonymous feed.
+    pub async fn landing_block_count(&self) -> Result<usize, ApiError> {
+        self.require_account()?;
+
+        let client = self.detached();
+
+        run(async move {
+            let landing = client
+                .get_landing(&GetLandingOptions::new([
+                    LandingType::PersonalPlaylists,
+                    LandingType::NewReleases,
+                    LandingType::Chart,
+                ]))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(landing.blocks.len())
+        })
+        .await?
+    }
+
+    /// A client that can be moved onto the network runtime.
+    ///
+    /// `reqwest::Client` is a handle to a shared connection pool, so cloning it
+    /// reuses connections rather than opening a second pool.
+    fn detached(&self) -> YandexMusicClient {
+        YandexMusicClient::from_client(self.inner.inner.clone())
+    }
+}
+
+impl std::fmt::Debug for YMApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The inner client holds the Authorization header, so it is never
+        // formatted — only whether an account is bound.
+        f.debug_struct("YMApi")
+            .field("authenticated", &self.is_authenticated())
+            .finish()
+    }
+}
+
+/// The client identification header the service expects, without any
+/// `Authorization`.
+fn client_headers() -> reqwest::header::HeaderMap {
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-Yandex-Music-Client",
+        HeaderValue::from_static(yandex_music::DEFAULT_CLIENT_ID),
+    );
+
+    headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_anonymous_client_refuses_account_bound_requests() {
+        let api = YMApi::anonymous().expect("a client with no token is always constructible");
+
+        assert!(!api.is_authenticated());
+        assert!(matches!(
+            api.require_account(),
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+
+    #[test]
+    fn an_authenticated_client_permits_account_bound_requests() {
+        let api = YMApi::authenticated(&AccessToken::new("a-token")).expect("token accepted");
+
+        assert!(api.is_authenticated());
+        assert!(api.require_account().is_ok());
+    }
+
+    #[test]
+    fn the_client_debug_does_not_leak_the_token() {
+        let api = YMApi::authenticated(&AccessToken::new("y0_AgAAAABsecret")).expect("built");
+
+        let rendered = format!("{api:?}");
+
+        assert!(!rendered.contains("y0_AgAAAABsecret"));
+        assert!(rendered.contains("authenticated: true"));
+    }
+
+    /// An account-bound request must be refused before it is issued, not after.
+    #[tokio::test]
+    async fn account_bound_requests_are_refused_without_reaching_the_network() {
+        let api = YMApi::anonymous().expect("built");
+
+        assert!(matches!(
+            api.liked_track_ids().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.landing_block_count().await,
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+}

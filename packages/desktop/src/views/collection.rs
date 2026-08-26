@@ -3,7 +3,7 @@ use ui::{PageContainer, PageContent, PageHeader, PageHeaderKind};
 
 use crate::features::Favorites;
 use crate::model::CollectionSection;
-use crate::viewmodel::CollectionVm;
+use crate::viewmodel::{CollectionVm, SessionVm};
 
 pub struct Collection {
     vm: Entity<CollectionVm>,
@@ -29,8 +29,11 @@ impl Collection {
 
 impl Render for Collection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Reading the ViewModel in `render` is what subscribes this view to it.
-        let sections = self.vm.read(cx).sections();
+        // Both reads are subscriptions. Signing in notifies the session, this
+        // page re-renders, and Favorites appears — no manual refresh, no
+        // re-navigation. Neither borrow outlives its line.
+        let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
+        let sections = self.vm.read(cx).sections(signed_in);
 
         // Scrolling the tracked handle notifies this view, so the header state is
         // recomputed from the live scroll offset on every frame that matters.
@@ -39,7 +42,7 @@ impl Render for Collection {
         PageContainer::new()
             .child(
                 PageContent::new(&self.scroll_handle)
-                    .children(sections.iter().copied().map(Self::section)),
+                    .children(sections.into_iter().map(Self::section)),
             )
             .child(
                 PageHeader::new(PageHeaderKind::Text)

@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     ClickEvent, Context, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Window, div, px, svg,
@@ -5,8 +6,8 @@ use gpui::{
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, FlexExt as _, theme};
 
-use crate::model::PlayState;
-use crate::viewmodel::PlayerVm;
+use crate::model::{PlayState, PlaybackNotice};
+use crate::viewmodel::{PlayerVm, SessionVm};
 
 /// The transport bar pinned to the bottom of the window.
 ///
@@ -25,7 +26,54 @@ impl Player {
         // The command owns both the mutation and the notify. Updating a
         // *different* entity from inside this one's context is not re-entrant.
         self.vm.update(cx, |vm, cx| vm.toggle_play(cx));
+
+        // Capability is re-read whenever the transport starts, so the notice
+        // reflects the current session rather than a verdict from an older one.
+        // This change ships no content, so `current_track` is always `None` and
+        // no request is issued.
+        let Some(track_id) = self.vm.read(cx).current_track().map(str::to_string) else {
+            return;
+        };
+
+        SessionVm::global(cx).update(cx, |session, cx| session.evaluate_playback(&track_id, cx));
     }
+
+    fn sign_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
+    }
+}
+
+/// The constraint on the current track, shown before the preview runs out
+/// rather than when it does.
+///
+/// Reaching the end of a preview is an expected limit, so this is an
+/// explanation, not an error, and the transport stays interactive behind it.
+fn constraint_notice(notice: &PlaybackNotice) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id("playback-constraint")
+        .max_w(px(320.))
+        .items_center()
+        .gap(theme::SPACE_XXS)
+        .px(theme::SPACE_XS)
+        .py(theme::SPACE_XXS)
+        .rounded(theme::RADIUS_XS)
+        .bg(theme::notice_overlay())
+        .text_size(px(11.5))
+        .text_color(theme::player_artist())
+        .child(div().child(notice.message.clone()))
+        // Never a dead end: when signing in would lift the limit, the notice is
+        // itself the way there.
+        .when(notice.sign_in_resolves, |this| {
+            this.cursor_pointer()
+                .hover(|this| this.opacity(0.85))
+                .child(
+                    svg()
+                        .path(AppIcon::ArrowRight.path())
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(theme::player_artist()),
+                )
+        })
 }
 
 /// A transport control: a transparent hit target around a tinted glyph.
@@ -57,6 +105,12 @@ impl Render for Player {
         // without an explicit observation. `PlayState` is `Copy`, so the borrow
         // on the context ends on this line rather than spanning the builder.
         let play_state = self.vm.read(cx).play_state();
+
+        // Reading the session here too. The global holds the *entity*, and it is
+        // reading that entity that subscribes this bar to it — a global's own
+        // value is not tracked. When the session becomes Authenticated the
+        // notice is re-derived and disappears if it no longer applies.
+        let notice = SessionVm::global(cx).read(cx).playback_notice();
 
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::PlayFilled,
@@ -132,7 +186,17 @@ impl Render for Player {
                         theme::player_artist(),
                     )),
             )
-            // `#player .meta` — reserved for the volume/queue cluster.
-            .child(h_flex().flex_1())
+            // `#player .meta` — the constraint notice, and eventually the
+            // volume/queue cluster.
+            .child(h_flex().flex_1().items_center().justify_end().when_some(
+                notice,
+                |this, notice| {
+                    let resolves = notice.sign_in_resolves;
+
+                    this.child(constraint_notice(&notice).when(resolves, |notice| {
+                        notice.on_click(cx.listener(Self::sign_in))
+                    }))
+                },
+            ))
     }
 }

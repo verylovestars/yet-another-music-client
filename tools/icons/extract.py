@@ -26,6 +26,9 @@ SPRITE_ICONS = {
     "pause_filled_l": "pause-filled",
     "previous_xxs": "previous",
     "next_xxs": "next",
+    "settings_xxs": "settings",
+    "check_xxs": "check",
+    "arrowRight_xxs": "arrow-right",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined
@@ -38,6 +41,30 @@ GRAVITY_ICONS = {
     "Play": "play",
 }
 GRAVITY_SOURCE = ROOT / "tools/icons/gravity_ui.rs"
+
+# Icons with no sprite/gravity-ui source: hand-authored to match the gravity-ui
+# style (16x16 viewBox, single evenodd path, solid fill -- GPUI needs a filled
+# alpha mask, not a stroked outline). stem -> (view_box, path `d`).
+INLINE_ICONS = {
+    "globe": (
+        "0 0 16 16",
+        "M1.5 8a6.5 6.5 0 0 1 13 0a6.5 6.5 0 0 1-13 0Z"
+        "m1 0a5.5 5.5 0 0 1 11 0a5.5 5.5 0 0 1-11 0Z"
+        "M2.7 7.6h10.6v.8H2.7Z"
+        "M8 2.8a2.3 5.2 0 0 1 0 10.4a2.3 5.2 0 0 1 0-10.4Z"
+        "m0 .4a1.9 4.8 0 0 1 0 9.6a1.9 4.8 0 0 1 0-9.6Z",
+    ),
+    "appearance": (
+        "0 0 16 16",
+        "M8 1.5A6.5 6.5 0 0 0 8 14.5L8 13.5A5.5 5.5 0 0 0 8 2.5Z"
+        "M8 1.5A6.5 6.5 0 0 1 8 14.5Z",
+    ),
+    "logout": (
+        "0 0 16 16",
+        "M9 2H2V14H9V12.4H3.6V3.6H9Z"
+        "M4 7.4H9.5V5.7L13.7 8L9.5 10.3V8.6H4Z",
+    ),
+}
 
 
 def write(stem: str, view_box: str, body: str) -> None:
@@ -95,7 +122,17 @@ def from_gravity() -> None:
         write(GRAVITY_ICONS[name], view_box, body)
 
 
+def from_inline() -> None:
+    for stem, (view_box, d) in INLINE_ICONS.items():
+        body = (
+            '<path fill="currentColor" fill-rule="evenodd" d="%s" clip-rule="evenodd"/>'
+            % d
+        )
+        write(stem, view_box, body)
+
+
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     from_sprite()
     from_gravity()
+    from_inline()

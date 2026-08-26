@@ -7,5 +7,6 @@ edition = "2024"
 gpui = { workspace = true }
 gpui-component = { workspace = true }
 ui = { workspace = true }
+ymapi = { workspace = true }
 
 anyhow = { workspace = true }

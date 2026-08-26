@@ -113,3 +113,32 @@ pub fn hover_overlay() -> Rgba {
 pub fn active_overlay() -> Rgba {
     rgba(0x0000001a)
 }
+
+/// `--text-secondary-color`, for supporting copy inside menus.
+pub fn text_secondary() -> Rgba {
+    rgb(0x666666)
+}
+
+/// Provisional notes on stub surfaces. Deliberately the same muted grey as other
+/// supporting copy rather than a warning colour — an unwired picker is not a
+/// failure and must not read as one.
+pub fn text_provisional() -> Rgba {
+    rgb(0x8a8a8a)
+}
+
+/// Surface colour for popovers and menus.
+pub fn menu_background() -> Rgba {
+    rgb(0xffffff)
+}
+
+/// Hairline between menu groups.
+pub fn divider() -> Rgba {
+    rgba(0x00000014)
+}
+
+/// Backing for an informational strip on the player bar. Deliberately a neutral
+/// wash of the bar itself rather than a warning colour — a preview limit is not
+/// a fault.
+pub fn notice_overlay() -> Rgba {
+    rgba(0x00000026)
+}

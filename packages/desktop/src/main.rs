@@ -6,10 +6,10 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
 use ui::{AppIcon, Assets, NavLink, Navbar, theme};
 
-use features::Player;
+use features::{AccountMenu, Player};
 use model::Route;
-use viewmodel::{AppVm, CollectionVm, PlayerVm};
-use views::{Collection, Home};
+use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm};
+use views::{Collection, Home, Settings};
 
 mod features;
 mod model;
@@ -33,7 +33,7 @@ fn main() {
 
         cx.open_window(options, |window, cx| {
             window.set_window_title("Music");
-            let layout = cx.new(AppLayout::new);
+            let layout = cx.new(|cx| AppLayout::new(window, cx));
             cx.new(|cx| Root::new(layout, window, cx))
         })
         .expect("failed to open window");
@@ -42,25 +42,41 @@ fn main() {
 
 /// The shell shared by every route: navbar rail, route outlet, player bar.
 ///
-/// Owns the root ViewModel graph. Views are constructed with the ViewModel they
+/// Owns the root ViewModel graph. Views are constructed with the ViewModels they
 /// render, so no view reaches sideways for state it does not own.
 struct AppLayout {
     app: Entity<AppVm>,
+    account: Entity<AccountMenu>,
     home: Entity<Home>,
     collection: Entity<Collection>,
+    settings: Entity<Settings>,
     player: Entity<Player>,
 }
 
 impl AppLayout {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let app_vm = cx.new(|_| AppVm::new());
         let collection_vm = cx.new(|_| CollectionVm::new());
         let player_vm = cx.new(|_| PlayerVm::new());
+        let session = cx.new(|_| SessionVm::new());
+
+        // Long-lived and read by four unrelated surfaces, so it is discoverable
+        // through a global that *wraps* the entity. Globals are not
+        // auto-tracked; entities are, so the wrapping is what keeps a read in
+        // `render` working as a subscription.
+        SessionVm::set_global(session.clone(), cx);
+
+        // The app opens anonymous and paints immediately. Restoring a stored
+        // token happens behind the first frame and never blocks it.
+        session.update(cx, |session, cx| session.restore(cx));
 
         Self {
-            app: cx.new(|_| AppVm::new()),
+            account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
             home: cx.new(|_| Home),
             collection: cx.new(|_| Collection::new(collection_vm)),
+            settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
+            app: app_vm,
         }
     }
 
@@ -69,23 +85,22 @@ impl AppLayout {
     }
 
     fn navbar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement {
+        // Navigation is never gated on the session: every destination is
+        // reachable anonymously.
         Navbar::new()
-            .child(
-                NavLink::new("home", AppIcon::MusicNote)
-                    .active(route == Route::Home)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Home, cx))),
-            )
-            .child(
-                NavLink::new("collection", AppIcon::Heart)
-                    .active(route == Route::Collection)
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Collection, cx))),
-            )
+            .children(Route::IN_NAVBAR.iter().copied().map(|destination| {
+                NavLink::new(navbar_id(destination), navbar_icon(destination))
+                    .active(route == destination)
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(destination, cx)))
+            }))
+            .account(self.account.clone())
     }
 
     fn route_outlet(&self, route: Route) -> impl IntoElement {
         let view = match route {
             Route::Home => self.home.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
+            Route::Settings => self.settings.clone().into_any_element(),
         };
 
         div()
@@ -100,6 +115,23 @@ impl AppLayout {
             .border_color(theme::outline_disabled())
             .rounded(theme::RADIUS_XL)
             .child(view)
+    }
+}
+
+/// The stable element id for a navbar destination.
+fn navbar_id(route: Route) -> &'static str {
+    match route {
+        Route::Home => "home",
+        Route::Collection => "collection",
+        Route::Settings => "settings",
+    }
+}
+
+fn navbar_icon(route: Route) -> AppIcon {
+    match route {
+        Route::Home => AppIcon::MusicNote,
+        Route::Collection => AppIcon::Heart,
+        Route::Settings => AppIcon::Settings,
     }
 }
 
