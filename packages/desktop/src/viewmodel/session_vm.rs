@@ -57,6 +57,17 @@ impl SessionVm {
         self.persisted
     }
 
+    /// The bound account's token, for a command that has to issue an
+    /// account-bound request.
+    ///
+    /// Crate-internal by the model's own rule — `Account::token` is
+    /// `pub(crate)` — and never rendered.
+    pub(crate) fn account_token(&self) -> Option<AccessToken> {
+        self.session
+            .account()
+            .map(|account| account.token().clone())
+    }
+
     /// The initials the rail avatar draws, or `None` when there is no account to
     /// derive them from.
     pub fn account_initials(&self) -> Option<String> {

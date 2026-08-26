@@ -1,5 +1,6 @@
 use yandex_music::YandexMusicClient;
 use yandex_music::api::landing::get_landing::GetLandingOptions;
+use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
@@ -10,8 +11,12 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::error::ApiError;
 use crate::runtime::run;
+use crate::shelf::ShelfEntry;
 use crate::token::AccessToken;
 use crate::track::TrackSummary;
+
+/// The well-known station id for "Моя волна".
+const MY_WAVE_STATION: &str = "user:onyourwave";
 
 /// Whether a request may carry an account.
 #[derive(Clone, Copy)]
@@ -197,25 +202,63 @@ impl YMApi {
         .await?
     }
 
-    /// How many blocks the landing feed returned. Account-bound: `landing3`
-    /// answers HTTP 400 for a token-less client, which is why `Home` has no
-    /// anonymous feed.
-    pub async fn landing_block_count(&self) -> Result<usize, ApiError> {
+    /// The personal-playlist entities behind the landing feed, reduced to what a
+    /// shelf card renders.
+    ///
+    /// Account-bound: `landing3` answers HTTP 400 for a token-less client, which
+    /// is why Home has no anonymous shelf.
+    ///
+    /// `PersonalPlaylists` rather than `NewReleases` or `Chart` for two reasons:
+    /// it is the block that means what "Собрано для вас" means, and
+    /// `EntityData::PersonalPlaylist` is the *first* arm of an untagged enum, so
+    /// it is the one arm no earlier arm can shadow. An entity this cannot reduce
+    /// is skipped rather than failing the whole call — one unexpected shape must
+    /// not empty the shelf.
+    pub async fn shelf_entries(&self) -> Result<Vec<ShelfEntry>, ApiError> {
         self.require_account()?;
 
         let client = self.detached();
 
         run(async move {
             let landing = client
-                .get_landing(&GetLandingOptions::new([
-                    LandingType::PersonalPlaylists,
-                    LandingType::NewReleases,
-                    LandingType::Chart,
-                ]))
+                .get_landing(&GetLandingOptions::new([LandingType::PersonalPlaylists]))
                 .await
                 .map_err(ApiError::from)?;
 
-            Ok(landing.blocks.len())
+            Ok(landing
+                .blocks
+                .iter()
+                .flat_map(|block| &block.entities)
+                .filter_map(ShelfEntry::from_entity)
+                .collect())
+        })
+        .await?
+    }
+
+    /// Tracks from "Моя волна".
+    ///
+    /// `get_station_tracks` rather than any of the three station-listing calls:
+    /// those all return `Rotor`, whose `ad_params`, `settings`, `settings2`,
+    /// `rup_title` and `rup_description` are not `Option` in `yandex-music`
+    /// 0.7.0, so a response omitting any one of them fails to deserialise and the
+    /// wave never starts. `StationTracks` carries none of those landmines, and it
+    /// is the only rotor payload on this path that returns tracks at all.
+    pub async fn wave_tracks(&self) -> Result<Vec<TrackSummary>, ApiError> {
+        self.require_account()?;
+
+        let client = self.detached();
+
+        run(async move {
+            let station = client
+                .get_station_tracks(&GetStationTracksOptions::new(MY_WAVE_STATION).settings2(true))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(station
+                .sequence
+                .iter()
+                .map(|item| TrackSummary::from(&item.track))
+                .collect())
         })
         .await?
     }
@@ -296,7 +339,11 @@ mod tests {
             Err(ApiError::RequiresAccount)
         ));
         assert!(matches!(
-            api.landing_block_count().await,
+            api.shelf_entries().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.wave_tracks().await,
             Err(ApiError::RequiresAccount)
         ));
     }

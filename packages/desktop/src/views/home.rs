@@ -1,13 +1,55 @@
-use gpui::{Context, Entity, IntoElement, Render, ScrollHandle, Window};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    linear_color_stop, linear_gradient, px, rgb, rgba, svg,
+};
+use gpui_component::{IconNamed as _, h_flex, v_flex};
+use ui::{AppIcon, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme};
 
 use super::route_page;
 use crate::features::SearchBar;
-use crate::viewmodel::PlayerVm;
+use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
+use crate::viewmodel::{HomeVm, PlayerVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Главное";
 
+/// Hero copy (§4.1).
+const HERO_TITLE: &str = "Моя волна";
+const HERO_SUBTITLE: &str = "Бесконечный поток, который подстраивается под вас";
+const HERO_PLAY: &str = "Слушать";
+const CHIP_MOOD: &str = "Под настроение";
+const CHIP_GENRE: &str = "По жанру";
+
+/// Shelf copy (§4.2).
+const SHELF_TITLE: &str = "Собрано для вас";
+const SHELF_ALL: &str = "Все";
+
+/// Recent copy (§4.3).
+const RECENT_TITLE: &str = "Недавно прослушанное";
+
+/// Copy this change adds beyond the design, recorded in its `design.md`.
+/// The marking an inert control carries. Distinct from `PROVISIONAL_NOTE`,
+/// which marks placeholder *content*: a chip is a control that does not work
+/// yet, not data standing in for the user's own.
+const CHIP_SOON: &str = "Скоро";
+const WAVE_LOADING: &str = "Включаем волну…";
+const WAVE_FAILED: &str = "Не удалось включить волну";
+const SHELF_LOADING: &str = "Собираем подборку…";
+const SHELF_FAILED: &str = "Не удалось загрузить подборку";
+const RETRY: &str = "Повторить";
+
+/// Hero geometry (§4.1).
+const HERO_HEIGHT: gpui::Pixels = px(126.);
+/// The card width the Home row uses (§4.2); the component's own is 158.
+const SHELF_CARD_WIDTH: gpui::Pixels = px(140.);
+/// Pill radius (§4.1, §5). Larger than any radius token, so it is the design's
+/// value used directly.
+const PILL_RADIUS: gpui::Pixels = px(20.);
+
 pub struct Home {
+    vm: Entity<HomeVm>,
     search: SearchBar,
     /// Render-local, and the reason the body's offset survives navigating away:
     /// GPUI drops the element state of an element it did not render last frame.
@@ -16,7 +58,14 @@ pub struct Home {
 
 impl Home {
     pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let vm = cx.new(|_| HomeVm::new(player.clone()));
+
+        // Started from a command, not from `render`: a redraw requested during
+        // the draw phase is silently discarded.
+        vm.update(cx, |vm, cx| vm.load_shelf(cx));
+
         Self {
+            vm,
             search: SearchBar::new(player, window, cx),
             scroll_handle: ScrollHandle::new(),
         }
@@ -30,15 +79,359 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The feed itself belongs to `home-feed`; this change owns the header,
-        // the field and the search surface that replaces the body.
         route_page(
             "home-body",
             TITLE,
             &self.search,
             &self.scroll_handle,
             cx,
-            |_| Vec::new(),
+            |cx| {
+                // Reading the ViewModel here is the subscription: a command's
+                // notify repaints the feed. Both states are cheap to clone.
+                let vm = self.vm.read(cx);
+                let shelf = vm.shelf().clone();
+                let wave = vm.wave().clone();
+
+                vec![
+                    hero(&wave, &self.vm, cx).into_any_element(),
+                    shelf_section(&shelf, &self.vm, cx).into_any_element(),
+                    recent_section(cx).into_any_element(),
+                ]
+            },
         )
     }
+}
+
+/// The wave hero (§4.1).
+fn hero(wave: &WaveState, vm: &Entity<HomeVm>, cx: &mut Context<Home>) -> impl IntoElement + use<> {
+    let tokens = theme::tokens(cx);
+    let vm = vm.clone();
+    let status = if wave.is_loading() {
+        Some(WAVE_LOADING)
+    } else if wave.has_failed() {
+        Some(WAVE_FAILED)
+    } else {
+        None
+    };
+
+    h_flex()
+        .w_full()
+        .flex_none()
+        .h(HERO_HEIGHT)
+        .justify_between()
+        .rounded(theme::RADIUS_L)
+        // 270 degrees points the gradient line to the left edge, so `hero-a`
+        // starts at the right — the design's own angle.
+        .bg(linear_gradient(
+            270.,
+            linear_color_stop(tokens.hero_a, 0.),
+            linear_color_stop(tokens.hero_b, 1.),
+        ))
+        // The hero clips its own content: GPUI has no stacking context to lean
+        // on and no sticky positioning to escape.
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .justify_center()
+                .gap(px(12.))
+                .px(px(24.))
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_HERO)
+                        .text_color(tokens.text_primary)
+                        .child(HERO_TITLE),
+                )
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_BODY)
+                        .text_color(tokens.text_secondary)
+                        .child(HERO_SUBTITLE),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(theme::SPACE_S)
+                        .child(
+                            h_flex()
+                                .id("hero-play")
+                                .flex_none()
+                                .items_center()
+                                .gap(theme::SPACE_XS)
+                                .px(px(16.))
+                                .py(px(9.))
+                                .rounded(PILL_RADIUS)
+                                .bg(tokens.accent)
+                                .cursor_pointer()
+                                .hover(|this| this.opacity(0.9))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::Play.path())
+                                        .size(px(14.))
+                                        .flex_none()
+                                        // `accent` is theme-independent, so its
+                                        // foreground has to be too.
+                                        .text_color(theme::Tokens::light().text_primary),
+                                )
+                                .child(
+                                    div()
+                                        .type_scale(theme::TEXT_BODY_STRONG)
+                                        .text_color(theme::Tokens::light().text_primary)
+                                        .child(HERO_PLAY),
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    vm.update(cx, |vm, cx| vm.play_wave(cx));
+                                })),
+                        )
+                        .child(chip("hero-chip-mood", CHIP_MOOD, &tokens))
+                        .child(chip("hero-chip-genre", CHIP_GENRE, &tokens))
+                        .when_some(status, |this, status| {
+                            this.child(
+                                div()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_secondary)
+                                    .child(status),
+                            )
+                        }),
+                ),
+        )
+        .child(
+            // The art's gradient is a background on the div, not an SVG: `svg()`
+            // discards colour in the file and keeps only the alpha channel.
+            h_flex()
+                .flex_none()
+                .size(HERO_HEIGHT)
+                .items_center()
+                .justify_center()
+                .bg(linear_gradient(
+                    135.,
+                    linear_color_stop(rgb(0xFFD02B), 0.),
+                    linear_color_stop(rgb(0xFFEFA8), 1.),
+                ))
+                .child(
+                    svg()
+                        .path(AppIcon::AudioLines.path())
+                        .size(px(52.))
+                        // The design records this as a deliberate literal (§1).
+                        .text_color(rgba(0x1A1A1ACC)),
+                ),
+        )
+}
+
+/// One of the hero's two chips. Provisional and inert: the design gives the
+/// chips' geometry and nothing about the surface they would open, so shipping an
+/// invented picker would be worse than shipping a marked stub.
+fn chip(id: &'static str, label: &'static str, tokens: &theme::Tokens) -> impl IntoElement + use<> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(13.))
+        .py(px(8.))
+        .rounded(PILL_RADIUS)
+        .bg(tokens.chip_surface)
+        .border_1()
+        .border_color(tokens.border_hairline)
+        .type_scale(theme::TEXT_SMALL)
+        .text_color(tokens.text_secondary)
+        .child(label)
+        .child(
+            div()
+                .type_scale(theme::TEXT_MICRO)
+                .text_color(tokens.text_tertiary)
+                .child(CHIP_SOON),
+        )
+}
+
+/// The shelf (§4.2).
+fn shelf_section(
+    shelf: &ShelfState,
+    vm: &Entity<HomeVm>,
+    cx: &mut Context<Home>,
+) -> impl IntoElement + use<> {
+    let tokens = theme::tokens(cx);
+    let retry_vm = vm.clone();
+
+    let cards: Vec<AnyElement> = match shelf.entries() {
+        // Real entities replace the designed six wholesale — never topped up,
+        // so a block of four renders four cards.
+        Some(entries) => entries
+            .iter()
+            .map(|entry| {
+                ShelfCard::new(
+                    SharedString::from(format!("shelf-{}", entry.id)),
+                    entry.title.clone(),
+                )
+                .subtitle(entry.subtitle.clone())
+                .width(SHELF_CARD_WIDTH)
+                .into_any_element()
+            })
+            .collect(),
+
+        None => DESIGNED_CARDS
+            .iter()
+            .map(|card| {
+                ShelfCard::new(SharedString::from(card.title), card.title)
+                    .subtitle(Some(card.subtitle))
+                    .width(SHELF_CARD_WIDTH)
+                    .tint(rgb(card.tint))
+                    .provisional(true)
+                    .into_any_element()
+            })
+            .collect(),
+    };
+
+    let status = if shelf.is_loading() {
+        Some(SHELF_LOADING)
+    } else if shelf.has_failed() {
+        Some(SHELF_FAILED)
+    } else {
+        None
+    };
+    let provisional = shelf.entries().is_none();
+
+    v_flex()
+        .w_full()
+        .gap(px(12.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .items_baseline()
+                        .gap(theme::SPACE_S)
+                        .child(
+                            div()
+                                .type_scale(theme::TEXT_SECTION_TITLE)
+                                .text_color(tokens.text_primary)
+                                .child(SHELF_TITLE),
+                        )
+                        // The precedence is wholesale — either all six cards are
+                        // the user's or all six are ours — so the marking belongs
+                        // to the section rather than to each card.
+                        .when(provisional, |this| {
+                            this.child(
+                                div()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_tertiary)
+                                    .child(PROVISIONAL_NOTE),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(theme::SPACE_S)
+                        .when_some(status, |this, status| {
+                            this.child(
+                                div()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_secondary)
+                                    .child(status),
+                            )
+                        })
+                        .when(shelf.has_failed(), |this| {
+                            this.child(
+                                div()
+                                    .id("shelf-retry")
+                                    .px(theme::SPACE_M)
+                                    .py(px(8.))
+                                    .rounded(theme::RADIUS_M)
+                                    .border_1()
+                                    .border_color(tokens.border_hairline)
+                                    .cursor_pointer()
+                                    .type_scale(theme::TEXT_BODY)
+                                    .text_color(tokens.text_primary)
+                                    .hover(|this| this.bg(tokens.hover_overlay))
+                                    .child(RETRY)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        retry_vm.update(cx, |vm, cx| vm.retry_shelf(cx));
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .type_scale(theme::TEXT_SMALL)
+                                .text_color(tokens.text_secondary)
+                                .child(SHELF_ALL),
+                        ),
+                ),
+        )
+        // No CSS grid: six siblings in an `h_flex`, with the remainder absorbed
+        // by `space_between`.
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(20.))
+                .justify_between()
+                .children(cards),
+        )
+}
+
+/// "Недавно прослушанное" (§4.3).
+///
+/// Placeholder content in both session states. `yandex-music` 0.7.0 has no
+/// play-history endpoint, and more importantly nothing in this app has been
+/// played — audio output is a non-goal — so any source would put tracks under a
+/// heading claiming the user listened to them.
+fn recent_section(cx: &mut Context<Home>) -> impl IntoElement + use<> {
+    let tokens = theme::tokens(cx);
+
+    // The index is the row's identity here, so activation names a row rather
+    // than a track that does not exist.
+    let column = |indices: std::ops::Range<usize>, cx: &mut Context<Home>| {
+        let children: Vec<_> = indices
+            .map(|index| {
+                let row = &DESIGNED_ROWS[index];
+
+                TrackRow::new(SharedString::from(row.title), row.title)
+                    .artist(row.artist)
+                    .duration(Some(row.duration()))
+                    .provisional(true)
+                    .on_activate(cx.listener(move |this, _, _, cx| {
+                        this.vm.update(cx, |vm, cx| vm.play_recent(index, cx));
+                    }))
+            })
+            .collect();
+
+        v_flex().flex_1().min_w_0().children(children)
+    };
+
+    let half = DESIGNED_ROWS.len() / 2;
+
+    v_flex()
+        .w_full()
+        .gap(px(12.))
+        .child(
+            h_flex()
+                .items_baseline()
+                .gap(theme::SPACE_S)
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_SECTION_TITLE)
+                        .text_color(tokens.text_primary)
+                        .child(RECENT_TITLE),
+                )
+                // Always marked: these four rows are designed content in both
+                // session states, because nothing in this app has been played.
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_SMALL)
+                        .text_color(tokens.text_tertiary)
+                        .child(PROVISIONAL_NOTE),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(theme::SPACE_L)
+                .child(column(0..half, cx))
+                .child(column(half..DESIGNED_ROWS.len(), cx)),
+        )
 }

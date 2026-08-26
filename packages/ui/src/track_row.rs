@@ -32,6 +32,8 @@ pub struct TrackRow {
     /// Flat tint standing in for the cover art. Remote image loading is not
     /// owned by any change yet, so every cover is a tint.
     tint: Option<Hsla>,
+    /// Whether this row stands in for content that does not exist yet.
+    provisional: bool,
     on_activate: Option<ClickHandler>,
     on_toggle_like: Option<ClickHandler>,
 }
@@ -45,6 +47,7 @@ impl TrackRow {
             duration: None,
             liked: false,
             tint: None,
+            provisional: false,
             on_activate: None,
             on_toggle_like: None,
         }
@@ -68,6 +71,12 @@ impl TrackRow {
 
     pub fn tint(mut self, tint: impl Into<Hsla>) -> Self {
         self.tint = Some(tint.into());
+        self
+    }
+
+    /// Marks the row as standing in for content that does not exist yet.
+    pub fn provisional(mut self, provisional: bool) -> Self {
+        self.provisional = provisional;
         self
     }
 
@@ -138,7 +147,10 @@ impl RenderOnce for TrackRow {
                             .flex_none()
                             .size(COVER)
                             .rounded(theme::RADIUS_S)
-                            .bg(self.tint.unwrap_or(tokens.cover_placeholder)),
+                            .bg(self.tint.unwrap_or(tokens.cover_placeholder))
+                            // Provisional content is dimmed rather than captioned;
+                            // the section that holds the rows carries the wording.
+                            .when(self.provisional, |this| this.opacity(0.55)),
                     )
                     .child(
                         v_flex()
@@ -209,11 +221,12 @@ mod tests {
     }
 
     #[test]
-    fn a_row_starts_unliked_and_untinted() {
+    fn a_row_starts_unliked_untinted_and_real() {
         let row = TrackRow::new("t", "Хмурый");
 
         assert!(!row.liked);
         assert!(row.tint.is_none());
         assert!(row.duration.is_none());
+        assert!(!row.provisional);
     }
 }

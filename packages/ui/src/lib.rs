@@ -27,5 +27,20 @@ pub use page::*;
 mod search_field;
 pub use search_field::{SEARCH_PLACEHOLDER, SearchField};
 
+mod shelf_card;
+pub use shelf_card::ShelfCard;
+
 mod track_row;
 pub use track_row::{TrackRow, format_duration};
+
+/// The marking a surface carries when it stands in for content that does not
+/// exist yet.
+///
+/// The design draws no badge for this, so the form is chosen here: supporting
+/// copy in the tertiary text colour, the same treatment the app's other
+/// provisional surfaces already use. It has to be visible — three of the
+/// designed shelf subtitles are first-person claims about the user's listening,
+/// and rendering those unmarked to someone with no listening history is a lie
+/// the UI tells about itself — and it must not read as a failure, because
+/// nothing is broken.
+pub const PROVISIONAL_NOTE: &str = "Пример данных";

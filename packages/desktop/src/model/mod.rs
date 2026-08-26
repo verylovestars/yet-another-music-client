@@ -5,6 +5,7 @@
 //! `App`, `Window` or `Context` — see the tests beside each type.
 
 mod collection;
+mod home;
 mod play_state;
 mod playback;
 mod plural;
@@ -15,6 +16,7 @@ mod session;
 mod theme;
 
 pub use collection::CollectionSection;
+pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
 pub use play_state::PlayState;
 pub use playback::PlaybackNotice;
 pub use repeat::RepeatMode;

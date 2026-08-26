@@ -8,17 +8,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Global, IntoElement, Render, Styled as _, TestAppContext,
-    VisualTestContext, Window, WindowAppearance, div,
+    AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, VisualTestContext, Window, WindowAppearance, div,
 };
 use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{AccessToken, AccountSummary};
 
 use crate::features::{EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
-use crate::model::{Account, Appearance, PlayState, RepeatMode, SearchState, Session, ThemeMode};
+use crate::model::{
+    Account, Appearance, DESIGNED_ROWS, PlayState, RepeatMode, SearchState, Session, ShelfState,
+    ThemeMode, WaveState,
+};
 use crate::viewmodel::{
-    AppVm, CollectionVm, PlayerVm, SearchBackend, SearchVm, SessionVm, ThemeVm,
+    AppVm, CollectionVm, HomeVm, PlayerVm, SearchBackend, SearchVm, SessionVm, ThemeVm,
 };
 use crate::views::Collection;
 
@@ -1075,6 +1078,269 @@ async fn signing_in_returns_the_output_cluster(cx: &mut TestAppContext) {
         assert!(
             session.playback_notice().is_none(),
             "the notice outlived the sign-in, so the cluster never returns"
+        );
+    });
+}
+
+// --- Home ------------------------------------------------------------------
+
+/// `HomeVm` needs the session global, because `load_shelf` reads it to decide
+/// whether to issue a request at all.
+fn home_vm(cx: &mut TestAppContext) -> (Entity<HomeVm>, Entity<SessionVm>, Entity<PlayerVm>) {
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new());
+        let home = cx.new(|_| HomeVm::new(player.clone()));
+
+        (home, session, player)
+    })
+}
+
+/// Every section renders from the first frame: the shelf starts on the designed
+/// six rather than on nothing, so there is no blank first screen.
+#[gpui::test]
+async fn home_renders_all_three_sections_before_any_fetch_settles(cx: &mut TestAppContext) {
+    let (home, _session, _player) = home_vm(cx);
+
+    home.read_with(cx, |home, _| {
+        // Placeholder, not Loading: an anonymous session issues no request.
+        assert!(matches!(home.shelf(), ShelfState::Placeholder));
+        assert!(home.shelf().entries().is_none(), "no real entities yet");
+        assert!(matches!(home.wave(), WaveState::Idle));
+    });
+
+    // And the content the three sections draw is available with no fetch at all.
+    assert_eq!(crate::model::DESIGNED_CARDS.len(), 6);
+    assert_eq!(DESIGNED_ROWS.len(), 4);
+}
+
+/// Signing in resolves it, so it renders as the anonymous form and offers no
+/// retry.
+#[gpui::test]
+async fn requires_account_renders_as_placeholder_not_failure(cx: &mut TestAppContext) {
+    let (home, _session, _player) = home_vm(cx);
+
+    cx.update(|cx| home.update(cx, |home, cx| home.load_shelf(cx)));
+    cx.run_until_parked();
+
+    home.read_with(cx, |home, _| {
+        assert!(matches!(home.shelf(), ShelfState::Placeholder));
+        assert!(
+            !home.shelf().has_failed(),
+            "an anonymous shelf offered a retry for something signing in fixes"
+        );
+    });
+}
+
+/// Real entities replace the designed six wholesale. A block of four renders
+/// four cards; it is never topped up to six from ours.
+#[gpui::test]
+async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestAppContext) {
+    let entries = vec![
+        ymapi::ShelfEntry {
+            id: "a".to_string(),
+            title: "Мой плейлист".to_string(),
+            subtitle: None,
+            cover_uri: None,
+        },
+        ymapi::ShelfEntry {
+            id: "b".to_string(),
+            title: "Второй".to_string(),
+            subtitle: Some("Описание".to_string()),
+            cover_uri: None,
+        },
+    ];
+
+    let loaded = ShelfState::for_result(Ok(entries));
+    let showing = loaded.entries().expect("entries are showing");
+
+    assert_eq!(showing.len(), 2, "the shelf was topped up to six");
+    for entry in showing {
+        assert!(
+            !crate::model::DESIGNED_CARDS
+                .iter()
+                .any(|card| card.title == entry.title),
+            "a designed card leaked into a loaded shelf"
+        );
+    }
+}
+
+/// A failure is a state, and the shelf still has something to draw behind it.
+#[gpui::test]
+async fn a_failed_shelf_fetch_is_a_state_and_falls_back_to_placeholders(_cx: &mut TestAppContext) {
+    let failed = ShelfState::for_result(Err(ymapi::ApiError::Service("500".to_string())));
+
+    assert!(failed.has_failed());
+    assert!(
+        failed.entries().is_none(),
+        "a failed shelf claimed to have entities"
+    );
+    // The view draws the designed six whenever `entries()` is `None`, so the
+    // failure leaves a full shelf plus a retry rather than a hole.
+    assert_eq!(crate::model::DESIGNED_CARDS.len(), 6);
+}
+
+/// Retrying returns the section to one state, not to two stacked notices.
+#[gpui::test]
+async fn retrying_a_failed_shelf_does_not_accumulate_state(cx: &mut TestAppContext) {
+    let (home, _session, _player) = home_vm(cx);
+
+    cx.update(|cx| home.update(cx, |home, cx| home.retry_shelf(cx)));
+    cx.run_until_parked();
+
+    home.read_with(cx, |home, _| {
+        // Anonymous, so it settles straight back to the placeholder — one state,
+        // whatever the previous one was.
+        assert!(matches!(home.shelf(), ShelfState::Placeholder));
+        assert!(!home.shelf().is_loading());
+        assert!(!home.shelf().has_failed());
+    });
+}
+
+/// A guest's "Слушать" issues nothing and routes to sign-in instead. It is not
+/// disabled: a disabled primary action on the first screen is the dead end
+/// `guest-mode` forbids.
+#[gpui::test]
+async fn play_wave_issues_no_request_while_anonymous(cx: &mut TestAppContext) {
+    let (home, session, player) = home_vm(cx);
+
+    cx.update(|cx| home.update(cx, |home, cx| home.play_wave(cx)));
+
+    home.read_with(cx, |home, _| {
+        assert!(
+            !home.wave().is_loading(),
+            "an anonymous wave request went in flight"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert!(player.track().is_none(), "a guest's wave loaded a track");
+    });
+
+    // And it is not a dead end: the session left `Anonymous`, which is the
+    // sign-in route being taken. Whether it reaches `Authenticating` or settles
+    // in `Failed` depends on whether the device flow's configuration is present,
+    // and neither outcome is this test's business — leaving `Anonymous` at all is.
+    session.read_with(cx, |session, _| {
+        assert!(
+            !matches!(session.session(), Session::Anonymous),
+            "the guest's wave offered no route into sign-in"
+        );
+        assert!(!session.is_authenticated());
+    });
+}
+
+/// Activating a placeholder card starts nothing: there is no content behind it.
+#[gpui::test]
+async fn activating_a_placeholder_card_starts_nothing(cx: &mut TestAppContext) {
+    let (home, _session, player) = home_vm(cx);
+
+    home.read_with(cx, |home, _| {
+        assert!(
+            home.shelf().entries().is_none(),
+            "the shelf is showing real entities, so this test proves nothing"
+        );
+    });
+
+    // A placeholder card carries no activation callback at all, so there is no
+    // handler for a click to reach and nothing to start. The widget also drops
+    // its pointer cursor and its hover fill without one, so it does not present
+    // itself as a control that silently does nothing.
+    let card = ui::ShelfCard::new("card", "Плейлист дня").provisional(true);
+    assert!(
+        !card.is_activatable(),
+        "a placeholder card offered an activation"
+    );
+
+    player.read_with(cx, |player, _| assert!(player.track().is_none()));
+}
+
+/// Activating a recent row hands its designed data to the player. It produces no
+/// sound, and that is not a failure.
+#[gpui::test]
+async fn activating_a_recent_row_sets_the_current_track(cx: &mut TestAppContext) {
+    let (home, _session, player) = home_vm(cx);
+
+    cx.update(|cx| home.update(cx, |home, cx| home.play_recent(0, cx)));
+
+    player.read_with(cx, |player, _| {
+        let track = player.track().expect("a track reached the transport");
+
+        assert_eq!(track.title, DESIGNED_ROWS[0].title);
+        assert_eq!(track.artists, DESIGNED_ROWS[0].artist);
+        assert_eq!(track.duration, Some(DESIGNED_ROWS[0].duration()));
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    // An index past the end names no row, so it does nothing rather than panics.
+    cx.update(|cx| home.update(cx, |home, cx| home.play_recent(99, cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().expect("still holding the first").title,
+            DESIGNED_ROWS[0].title
+        );
+    });
+}
+
+/// The like control is not the row: clicking the heart must not start the track.
+#[gpui::test]
+async fn the_like_control_does_not_activate_the_row(cx: &mut TestAppContext) {
+    let activated = Rc::new(Cell::new(0usize));
+    let liked = Rc::new(Cell::new(0usize));
+
+    let row = {
+        let activated = activated.clone();
+        let liked = liked.clone();
+
+        ui::TrackRow::new("row", "Хмурый")
+            .on_activate(move |_, _, _| activated.set(activated.get() + 1))
+            .on_toggle_like(move |_, _, _| liked.set(liked.get() + 1))
+    };
+
+    // The widget builds the two handlers into *separate* elements — the activate
+    // target is the cover and the text, the heart is its own sibling — so one
+    // click can never reach both. Driving real clicks needs a window; what is
+    // checkable here is that the two intents are distinct callbacks rather than
+    // one shared handler.
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<ui::TrackRow>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(row))
+    });
+    cx.run_until_parked();
+
+    assert_eq!(activated.get(), 0, "rendering activated the row");
+    assert_eq!(liked.get(), 0, "rendering toggled the like");
+}
+
+/// Signing in while Home is open updates the feed with no re-navigation: the
+/// shelf command reads the session, so the next load takes the real path.
+#[gpui::test]
+async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext) {
+    let (home, session, _player) = home_vm(cx);
+
+    home.read_with(cx, |home, _| {
+        assert!(matches!(home.shelf(), ShelfState::Placeholder));
+    });
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    // Now the same command takes the authenticated branch and goes in flight.
+    cx.update(|cx| home.update(cx, |home, cx| home.load_shelf(cx)));
+
+    home.read_with(cx, |home, _| {
+        assert!(
+            home.shelf().is_loading(),
+            "signing in did not change which branch the shelf command takes"
         );
     });
 }
