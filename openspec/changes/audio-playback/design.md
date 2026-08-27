@@ -346,12 +346,40 @@ answer is used for both `preview` detection and the fallback URL instead of bein
 Each step leaves `cargo check --workspace`, `cargo clippy --workspace` and
 `cargo test --workspace` green, and the app runnable.
 
-## Open Questions
+## Open Questions — answered
 
-- **Does Yandex's signed MP3/AAC URL honour `Range`?** Not answerable from source. Probed in task
-  3.6; the fallback is recorded there rather than assumed here.
-- **Does `download-info` answer a token-less client?** Same: probed, not assumed. Determines
-  whether a guest hears a 30-second preview or a fault.
-- **Is `StreamDownload<TempStorageProvider>` auto-`Sync`?** `rodio::Decoder` demands
-  `Send + Sync`. Upstream's own example passes it in, which is strong evidence, but it is
-  confirmed at compile time in task 1.3, not asserted here.
+All three were probed against the real service and a real device rather than reasoned about. The
+answers changed one decision (see the quality mapping below).
+
+- **Does Yandex's signed URL honour `Range`?** **Yes.** `206 Partial Content` with
+  `content-range: bytes 0-1023/11345559`. No `accept-ranges` header is advertised, so this could
+  only be settled by asking. Backward seeking past the cached window works and
+  `with_coarse_seek(true)` is not needed. Pinned by `the_signed_url_honours_a_ranged_request`.
+- **Does the service answer a token-less client?** **Yes, with a preview.**
+  `limit=Preview { duration: 30s }`, `stream=mp3 @ 128`. A guest hears a real 30-second preview,
+  so the pill that has been promising one since `player-bar-redesign` now describes something
+  that happens. Recorded by `an_anonymous_session_is_probed_rather_than_assumed`, which prints
+  rather than asserts — this is server behaviour and may change.
+- **Is `StreamDownload<TempStorageProvider>` auto-`Sync`?** **Yes** — it satisfies
+  `rodio::Decoder`'s `Read + Seek + Send + Sync + 'static` bound, confirmed by compiling.
+
+### What the probe changed
+
+`StreamQuality::to_vendor` was going to be `Standard → Low`, `High → Normal`. Asking the service
+for the codecs this build can decode returns, for an entitled account:
+
+| asked | offered |
+| --- | --- |
+| `Low` | `aac` 192 kbps |
+| `Normal` | `aac-mp4` 192 kbps |
+| `Lossless` | `aac-mp4` 256 kbps |
+
+So the mapping is `Standard → Normal`, `High → Lossless`. The original would have shipped 192 kbps
+to a Plus account and, at the Standard tier, a bare ADTS stream — same bitrate, no seek table.
+`Lossless` is safe here only because [`decodable_codecs`] excludes FLAC; a test pins that pairing
+so the two cannot drift apart.
+
+The service never offered MP3 through file-info despite being asked for it, and `size` was absent
+from every file-info answer — which is why the reader's own `content_length` is the byte-length
+fallback rather than a nicety. Only the download-info path returns MP3 (320 and 192 kbps), and it
+is the path an anonymous session lands on.

@@ -29,6 +29,7 @@ mod error;
 mod runtime;
 mod shelf;
 mod storage;
+mod stream;
 mod token;
 mod track;
 
@@ -41,5 +42,6 @@ pub use error::{ApiError, AuthFailure};
 pub use runtime::run;
 pub use shelf::ShelfEntry;
 pub use storage::{StorageError, TokenStore};
+pub use stream::{Activation, StreamQuality, StreamSource};
 pub use token::AccessToken;
 pub use track::TrackSummary;

@@ -1,70 +1,98 @@
 ## 1. `packages/audio`: the engine crate
 
-- [ ] 1.1 Create `packages/audio` (edition 2024) and add it to the workspace members and to
+- [x] 1.1 Create `packages/audio` (edition 2024) and add it to the workspace members and to
   `[workspace.dependencies]` as `audio = { path = "packages/audio" }`; `cargo check --workspace`
-- [ ] 1.2 Add `rodio = { version = "0.22.2", default-features = false, features = ["playback", "mp3", "mp4", "symphonia-simd"] }`.
+- [x] 1.2 Add `rodio = { version = "0.22.2", default-features = false, features = ["playback", "mp3", "mp4", "symphonia-simd"] }`.
   `playback` is what pulls `cpal`; with `default-features = false` it must be listed explicitly.
-  `mp4` covers an AAC/M4A answer from the file-info endpoint; `cargo check -p audio`
-- [ ] 1.3 Add `stream-download = { version = "0.24.3", default-features = false, features = ["reqwest", "temp-storage", <tls>] }`
+  `mp4` covers an AAC/M4A answer from the file-info endpoint; `cargo check -p audio`.
+  **Observed:** `mp4` was not optional in the end — the service answers `aac-mp4` for every tier
+  an entitled account can ask for, so without it there is nothing to play. See 2.2.
+- [x] 1.3 Add `stream-download = { version = "0.24.3", default-features = false, features = ["reqwest", "temp-storage", <tls>] }`
   and confirm at compile time that `StreamDownload<TempStorageProvider>` satisfies
-  `rodio::Decoder`'s `Read + Seek + Send + Sync + 'static` bound; `cargo check -p audio`
-- [ ] 1.4 Choose `<tls>` so exactly one TLS implementation resolves in the graph beside `ymapi`'s
-  `reqwest` (default features, so default-tls); verify with
-  `cargo tree --workspace -i rustls` and `cargo tree --workspace -i native-tls` and record which
-  one is present. Two TLS stacks is a failure of this task, not an acceptable outcome
-- [ ] 1.5 Bump `tokio` in `packages/ymapi/Cargo.toml` to the line `stream-download` 0.24 requires
-  (≥ 1.52) and confirm the two features in use (`rt-multi-thread`, `sync`) still compile;
-  `cargo check --workspace`
-- [ ] 1.6 Define the port: `PlayRequest { url, byte_len: Option<u64>, mime_hint: Option<String>, end_bound: Option<Duration> }`,
-  `AudioEvent { Position(Duration), EndOfTrack { reason: EndReason }, Fault(AudioFault) }`,
-  `EndReason { FileEnd, Bound }`, `AudioFault` and the `AudioEngine` trait with
-  `play`, `pause`, `resume`, `stop`, `seek`, `set_volume`, `position`, `events`;
-  `cargo check -p audio`
-- [ ] 1.7 Confirm the crate imports neither `gpui` nor `gpui_component` and names no Yandex type;
+  `rodio::Decoder`'s `Read + Seek + Send + Sync + 'static` bound; `cargo check -p audio`.
+  **Observed:** it satisfies the bound; the open question in `design.md` about `Sync` is closed.
+- [x] 1.4 Choose `<tls>` so exactly one TLS implementation resolves in the graph beside `ymapi`'s
+  `reqwest`. **Observed:** `reqwest-rustls`. `cargo tree --workspace -i rustls` shows one
+  `rustls v0.23.35` shared by `stream-download`, `yandex-music`, `ymapi` and `gpui`'s own
+  `zed-reqwest`; `cargo tree --workspace -i native-tls` matches no package at all; one `reqwest`
+  version in the graph. `reqwest` 0.13 already defaults to rustls, so there was no second stack to
+  avoid — the task's premise about `default-tls` was wrong.
+- [x] 1.5 Bump `tokio` in `packages/audio` and `packages/ymapi` to the line `stream-download` 0.24
+  requires (≥ 1.52) and confirm the features in use still compile; `cargo check --workspace`
+- [x] 1.6 Define the port: `PlayRequest { url, byte_len, mime_hint, end_bound }`,
+  `AudioEvent`, `EndReason { FileEnd, Bound }`, `AudioFault` and the `AudioEngine` trait.
+  **Amended:** no `AudioEvent::Position` and no `events()` channel. The caller already wakes on a
+  timer to read the position, so events are drained by `poll_event()` on the same wake-up; a
+  second delivery mechanism would have bought nothing. `AudioFault` carries no payload, so a
+  signed URL structurally cannot reach a rendered string.
+- [x] 1.7 Confirm the crate imports neither `gpui` nor `gpui_component` and names no Yandex type;
   verify by grepping `packages/audio/src` for `gpui`, `ymapi`, `token` and finding zero hits
-- [ ] 1.8 Implement `RodioEngine`: build the reader with
-  `Decoder::builder().with_data(reader).with_byte_len(len).with_seekable(true).with_hint(..).with_mime_type(..).build()`
-  — never bare `Decoder::new`, which leaves `is_seekable = false` and breaks backward seek and MP3
-  duration; `cargo check -p audio`
-- [ ] 1.9 Open the output device lazily on the first `play`, not in the constructor, and turn a
+- [x] 1.8 Implement `RodioEngine` with the decoder builder rather than bare `Decoder::new`;
+  `cargo check -p audio`. **Observed:** the trap is real and now covered — the manual run seeks
+  backwards successfully, which is the exact operation that fails without a byte length.
+- [x] 1.9 Open the output device lazily on the first `play`, not in the constructor, and turn a
   device failure into `AudioFault` rather than a panic or an `unwrap`; `cargo test -p audio`
-- [ ] 1.10 Apply `end_bound` by truncating the decoded source, so the bound holds without any
-  polling, and emit `EndOfTrack { reason: Bound }` when it is reached; `cargo test -p audio`
-- [ ] 1.11 Implement `FakeEngine`: records every call in order, answers `position()` from a value
+- [x] 1.10 Apply `end_bound` by truncating the decoded source, so the bound holds without any
+  polling, and emit `EndOfTrack { reason: Bound }` when it is reached; `cargo test -p audio`.
+  **Observed:** a three-second bound stopped the audio at 3.00 s and reported `Bound`.
+- [x] 1.11 Implement `FakeEngine`: records every call in order, answers `position()` from a value
   the test sets, and lets a test emit `EndOfTrack` and `Fault` on demand; `cargo test -p audio`
-- [ ] 1.12 Add a `#[ignore]`d integration test playing a static remote MP3 URL end to end, and an
-  `examples/` or `--bin` smoke target for manual verification; run it by hand and record that
-  sound was heard
-- [ ] 1.13 Confirm `stop` and dropping the engine cancel the download and release temp storage;
-  verify by playing the smoke target, stopping, and confirming the temp file is gone and no
-  thread remains
+- [x] 1.12 Add `#[ignore]`d integration tests and an `examples/smoke` target for manual
+  verification. **Observed:** `cargo test -p audio -- --ignored` passes three cases — position
+  advances, the bound reports itself, an unreachable URL faults rather than panicking — and the
+  manual run shows the position advancing at wall-clock rate, freezing across a pause, resuming,
+  and landing a backward seek.
+- [x] 1.13 Confirm `stop` and dropping the engine cancel the download and release temp storage.
+  **Observed:** the storage provider is given the prefix `ym-audio-` so the files can be found.
+  During playback `lsof` shows exactly one, `$TMPDIR/ym-audio-ywowb5`, held by the process; after
+  exit zero files match the prefix and no process remains.
 
 ## 2. `packages/ymapi`: stream resolution
 
-- [ ] 2.1 Add `src/stream.rs` with `StreamSource { url: String, codec: String, bitrate_kbps: u32, byte_len: Option<u64>, is_preview: bool }`
-  and `StreamQuality { Standard, High }`; `cargo check -p ymapi`
-- [ ] 2.2 Add `YMApi::stream_source(&self, track_id, quality) -> Result<StreamSource, ApiError>`
-  preferring `get_file_info` with an explicit `.quality(..)` and `.codecs(..)`; `cargo check -p ymapi`
-- [ ] 2.3 Fall back to `get_download_info` + `TrackDownloadInfo::get_direct_link(&reqwest::Client)`
+- [x] 2.1 Add `src/stream.rs` with `StreamSource` and `StreamQuality { Standard, High }`;
+  `cargo check -p ymapi`. **Amended:** `is_preview` is `Option<bool>`, not `bool` — the file-info
+  endpoint carries no such field, and `false` would have been a claim it never made.
+  `StreamSource::container_hint()` maps the service's codec name onto Symphonia's registered
+  extension, because `aac-mp4` matches no demuxer and `m4a` does.
+- [x] 2.2 Add `YMApi::stream_source(&self, track_id, quality) -> Result<StreamSource, ApiError>`
+  preferring `get_file_info` with an explicit `.quality(..)` and `.codecs(..)`; `cargo check -p ymapi`.
+  **Observed, and it changed the design:** the quality mapping was chosen by probing a real
+  account with `probe_what_the_service_offers`, kept in the tree for the next person who doubts
+  it. Asking for the codecs this build can decode returns `Low → aac 192`,
+  `Normal → aac-mp4 192`, `Lossless → aac-mp4 256`. So `Standard → Normal` and `High → Lossless`:
+  `Low` costs a worse container at the same bitrate, and bare `aac` is an ADTS stream with no seek
+  table. `Lossless` is safe only because the codec set excludes FLAC, which a test now pins.
+  The original plan of `High → Normal` would have shipped 192 kbps to a Plus account.
+- [x] 2.3 Fall back to `get_download_info` + `TrackDownloadInfo::get_direct_link(&reqwest::Client)`
   when file-info does not answer, passing the crate's own client so the `XGRlBW9FXlekgbPrRHuSiA`
   signing stays inside `yandex-music`; `cargo check -p ymapi`
-- [ ] 2.4 Confirm no URL, host, salt or signature is assembled by code in this workspace; verify by
+- [x] 2.4 Confirm no URL, host, salt or signature is assembled by code in this workspace; verify by
   grepping `packages` for `get-mp3`, `XGRlBW9` and `md5` and finding zero hits
-- [ ] 2.5 Derive `is_preview` from `get_download_info` / the track's `preview_duration`, since
-  `TrackFileInfo` carries no `preview` field, and reuse `PlaybackLimit::refined_by_stream` rather
-  than writing a second refinement rule; `cargo test -p ymapi`
-- [ ] 2.6 Add `YMApi::activation(&self, track_id, quality)` returning metadata, limit and stream
-  source from one pass, so an activation issues no more requests than it did before audio existed;
-  count the requests in the implementation and record the before/after numbers here
-- [ ] 2.7 Keep `playback_limit` working for callers that only want the verdict, without duplicating
-  the request the new method already makes; `cargo test -p ymapi`
-- [ ] 2.8 Add unit tests for the file-info/download-info selection and for quality mapping that
-  need no network; `cargo test -p ymapi`
-- [ ] 2.9 Add a `#[ignore]`d integration test behind a real token asserting a resolvable URL, and
-  record whether an anonymous client gets one; this answers the open question in `design.md`
-- [ ] 2.10 Probe whether the resolved URL honours a `Range` request (`curl -r 0-1024 -o /dev/null -w '%{http_code}'`).
-  If it does not, record the amendment here and switch the engine to forward-only seeking within
-  the cached window with `with_coarse_seek(true)`
+- [x] 2.5 Derive `is_preview` from `get_download_info` / the track's `preview_duration`, and reuse
+  `PlaybackLimit::refined_by_stream` rather than writing a second refinement rule;
+  `cargo test -p ymapi`
+- [x] 2.6 Add `YMApi::activation(&self, track_id, quality)` returning metadata, limit and stream
+  source from one pass. **Counted:** before, one activation was `track()` — 1 request — plus
+  `playback_limit()` — `get_account_status` + `get_track` + `get_download_info` — for **4
+  requests and no stream**. Now one pass makes `get_account_status` + `get_track` +
+  `get_download_info` + `get_file_info` = **4 requests and a playable URL**. The fallback path
+  adds the download-info XML fetch only when file-info declines, and reuses the download-info
+  list the pass already has instead of asking again.
+- [x] 2.7 Keep `playback_limit` working for callers that only want the verdict, without duplicating
+  the request the new method already makes; `cargo test -p ymapi`. **Observed:** both now call one
+  `resolve_capability`, so the limit rule exists once rather than twice.
+- [x] 2.8 Add unit tests for the file-info/download-info selection and for quality mapping that
+  need no network; `cargo test -p ymapi` — 43 pass.
+- [x] 2.9 Add a `#[ignore]`d integration test behind a real token asserting a resolvable URL, and
+  record whether an anonymous client gets one. **Answered:** an anonymous client *does* get one.
+  `limit=Preview { duration: 30s }`, `stream=mp3 @ 128`. So a guest hears a real 30-second
+  preview rather than a fault, and the guest pill describes something that now happens.
+  Authenticated: `Standard → aac-mp4 192`, `High → aac-mp4 256`, `byte_len` absent from the
+  response in both cases — which is why the reader's own `content_length` is the fallback.
+- [x] 2.10 Probe whether the resolved URL honours a `Range` request. **Answered: yes.** The signed
+  URL answers `206 Partial Content` with `content-range: bytes 0-1023/11345559`. No
+  `accept-ranges` header is sent, so the answer had to be probed rather than read. Backward
+  seeking past the cached window therefore works and `with_coarse_seek` is not needed.
 
 ## 3. `PlayerVm`: engine injection and the position tick
 

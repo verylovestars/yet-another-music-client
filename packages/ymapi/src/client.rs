@@ -5,17 +5,21 @@ use yandex_music::api::landing::get_landing::GetLandingOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
+use yandex_music::api::track::get_file_info::GetFileInfoOptions;
 use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
 use yandex_music::api::track::get_track::GetTrackOptions;
 use yandex_music::api::track::get_tracks::GetTracksOptions;
 use yandex_music::api::track::remove_liked_tracks::RemoveLikedTracksOptions;
+use yandex_music::model::info::download_info::TrackDownloadInfo;
 use yandex_music::model::landing::LandingType;
+use yandex_music::model::track::Track;
 
 use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::error::ApiError;
 use crate::runtime::run;
 use crate::shelf::ShelfEntry;
+use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
 use crate::track::TrackSummary;
 
@@ -130,42 +134,80 @@ impl YMApi {
 
     /// What this session may do with a track, read from response fields.
     ///
-    /// Two requests, because the two answers come from different places: the
-    /// track metadata states the account-tier restriction, and the stream
-    /// response states what was actually handed over. The stream wins.
+    /// Kept for the callers that want only the verdict. The work is
+    /// [`resolve_capability`]'s, which [`YMApi::activation`] also uses, so the
+    /// rule exists once.
     pub async fn playback_limit(&self, track_id: &str) -> Result<PlaybackLimit, ApiError> {
         let client = self.detached();
         let id = track_id.to_string();
 
         run(async move {
-            // Status is best-effort: a session whose tier we cannot read is
-            // treated as untiered, which errs towards showing a constraint
-            // rather than towards promising full playback.
-            let status = client.get_account_status().await.ok();
-            let tracks = client.get_track(&GetTrackOptions::new(&id)).await?;
-
-            let track = tracks
-                .first()
-                .ok_or_else(|| ApiError::Service(format!("no track with id {id}")))?;
-
-            let limit = playback_limit(track, status.as_ref());
-
-            // A failure here must not be read as permission: keep the metadata
-            // verdict rather than upgrading it to Full.
-            let Ok(streams) = client
-                .get_download_info(&GetDownloadInfoOptions::new(&id))
+            resolve_capability(&client, &id)
                 .await
-            else {
-                return Ok(limit);
-            };
-
-            // Every stream being a preview is what marks the track restricted;
-            // one full stream means the full track is on offer.
-            let is_preview = !streams.is_empty() && streams.iter().all(|stream| stream.preview);
-
-            Ok(limit.refined_by_stream(is_preview, track.preview_duration))
+                .map(|(_, limit, _)| limit)
         })
         .await?
+    }
+
+    /// Everything one activation needs: the metadata, the limit, and a playable
+    /// stream.
+    ///
+    /// One pass. Asking separately meant `get_track` twice and
+    /// `get_account_status` twice for a single click, because `track` and
+    /// `playback_limit` each fetched what the other had already seen. The
+    /// download-info answer is used both for preview detection and as the
+    /// fallback URL rather than being thrown away.
+    ///
+    /// No stream is requested at all for an unavailable track: there is nothing
+    /// to play, and asking anyway would be a request whose answer is discarded.
+    pub async fn activation(
+        &self,
+        track_id: &str,
+        quality: StreamQuality,
+    ) -> Result<Activation, ApiError> {
+        let client = self.detached();
+        let http = self.inner.inner.clone();
+        let id = track_id.to_string();
+
+        run(async move {
+            let (track, limit, offered) = resolve_capability(&client, &id).await?;
+
+            let stream = if matches!(limit, PlaybackLimit::Unavailable) {
+                None
+            } else {
+                // A resolution failure is not a metadata failure: the caller
+                // still gets the track and the limit, and renders the fault for
+                // the missing stream.
+                resolve_stream(&client, &http, &id, quality, offered.as_deref())
+                    .await
+                    .ok()
+            };
+
+            Ok(Activation {
+                track: TrackSummary::from(&track),
+                limit,
+                stream,
+            })
+        })
+        .await?
+    }
+
+    /// A playable stream for a track, with no capability check.
+    ///
+    /// [`YMApi::activation`] is what a click should call — it establishes the
+    /// limit that bounds playback in the same pass. This exists for the case
+    /// where the limit is already known and only the URL is missing, and for the
+    /// live tests that probe what the service actually serves.
+    pub async fn stream_source(
+        &self,
+        track_id: &str,
+        quality: StreamQuality,
+    ) -> Result<StreamSource, ApiError> {
+        let client = self.detached();
+        let http = self.inner.inner.clone();
+        let id = track_id.to_string();
+
+        run(async move { resolve_stream(&client, &http, &id, quality, None).await }).await?
     }
 
     pub async fn track(&self, track_id: &str) -> Result<TrackSummary, ApiError> {
@@ -377,9 +419,165 @@ fn client_headers() -> reqwest::header::HeaderMap {
     headers
 }
 
+/// Read what the session may do with a track, and hand back everything the
+/// answer was derived from.
+///
+/// Returns the track, the limit, and the download-info list when the service
+/// gave one — the caller may still want the list for a stream URL, and asking
+/// for it twice per activation is a request nobody needs.
+async fn resolve_capability(
+    client: &YandexMusicClient,
+    track_id: &str,
+) -> Result<(Track, PlaybackLimit, Option<Vec<TrackDownloadInfo>>), ApiError> {
+    // Status is best-effort: a session whose tier we cannot read is treated as
+    // untiered, which errs towards showing a constraint rather than towards
+    // promising full playback.
+    let status = client.get_account_status().await.ok();
+    let tracks = client.get_track(&GetTrackOptions::new(track_id)).await?;
+
+    let track = tracks
+        .into_iter()
+        .next()
+        .ok_or_else(|| ApiError::Service(format!("no track with id {track_id}")))?;
+
+    let metadata_limit = playback_limit(&track, status.as_ref());
+
+    // A failure here must not be read as permission: keep the metadata verdict
+    // rather than upgrading it to Full.
+    let Ok(offered) = client
+        .get_download_info(&GetDownloadInfoOptions::new(track_id))
+        .await
+    else {
+        return Ok((track, metadata_limit, None));
+    };
+
+    // Every stream being a preview is what marks the track restricted; one full
+    // stream means the full track is on offer.
+    let is_preview = !offered.is_empty() && offered.iter().all(|stream| stream.preview);
+    let limit = metadata_limit.refined_by_stream(is_preview, track.preview_duration);
+
+    Ok((track, limit, Some(offered)))
+}
+
+/// Resolve a URL the decoder can read.
+///
+/// File-info first: one request, a URL that is already direct, and explicit
+/// control over quality and codec. Download-info second: two requests and MP3
+/// only, but it answers for tracks and sessions the newer endpoint refuses. The
+/// `offered` list is passed in when a caller already has it, so the fallback
+/// costs one request rather than two.
+async fn resolve_stream(
+    client: &YandexMusicClient,
+    http: &reqwest::Client,
+    track_id: &str,
+    quality: StreamQuality,
+    offered: Option<&[TrackDownloadInfo]>,
+) -> Result<StreamSource, ApiError> {
+    let options = GetFileInfoOptions::new(track_id)
+        .quality(quality.to_vendor())
+        .codecs(decodable_codecs());
+
+    if let Ok(info) = client.get_file_info(&options).await
+        && !info.url.is_empty()
+    {
+        return Ok(StreamSource {
+            url: info.url,
+            codec: info.codec,
+            bitrate_kbps: info.bitrate,
+            byte_len: info.size,
+            // This endpoint carries no preview field. The limit is the answer.
+            is_preview: None,
+        });
+    }
+
+    let fetched;
+    let offered = match offered {
+        Some(offered) => offered,
+        None => {
+            fetched = client
+                .get_download_info(&GetDownloadInfoOptions::new(track_id))
+                .await?;
+            &fetched
+        }
+    };
+
+    // Only what this build can decode. A FLAC stream would resolve, download and
+    // then fail in the decoder, which is a worse failure than not choosing it.
+    let decodable: Vec<_> = offered
+        .iter()
+        .filter(|stream| is_decodable(&stream.codec))
+        .collect();
+
+    let chosen = quality
+        .choose(decodable)
+        .ok_or_else(|| ApiError::Service(format!("no playable stream for track {track_id}")))?;
+
+    let url = chosen.get_direct_link(http).await?;
+
+    Ok(StreamSource {
+        url,
+        codec: chosen.codec.clone(),
+        bitrate_kbps: chosen.bitrate_in_kbps,
+        // The signed MP3 URL states its length in the response headers, which
+        // the reader reads for itself; this endpoint does not state it here.
+        byte_len: None,
+        is_preview: Some(chosen.preview),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the service actually offers, per quality tier.
+    ///
+    /// Kept in the tree because the mapping in [`StreamQuality::to_vendor`] was
+    /// chosen from this output rather than from documentation — there is none —
+    /// and the next person to doubt it should be able to re-run the experiment
+    /// instead of guessing.
+    ///
+    /// `cargo test -p ymapi probe_what_the_service_offers -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_service_offers() {
+        use yandex_music::model::info::file_info::Quality;
+
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+        let api = YMApi::authenticated(&token).expect("a token builds a client");
+        let client = api.detached();
+
+        for quality in [Quality::Low, Quality::Normal, Quality::Lossless] {
+            let options = GetFileInfoOptions::new("20599729")
+                .quality(quality)
+                .codecs(decodable_codecs());
+
+            match client.get_file_info(&options).await {
+                Ok(info) => println!(
+                    "{quality:?}: codec={} bitrate={} size={:?} transport={}",
+                    info.codec, info.bitrate, info.size, info.transport
+                ),
+                Err(error) => println!("{quality:?}: {error}"),
+            }
+        }
+
+        match client
+            .get_download_info(&GetDownloadInfoOptions::new("20599729"))
+            .await
+        {
+            Ok(offered) => {
+                for stream in offered {
+                    println!(
+                        "download-info: codec={} bitrate={} preview={}",
+                        stream.codec, stream.bitrate_in_kbps, stream.preview
+                    );
+                }
+            }
+            Err(error) => println!("download-info: {error}"),
+        }
+    }
 
     #[test]
     fn an_anonymous_client_refuses_account_bound_requests() {

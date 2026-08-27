@@ -39,6 +39,13 @@ fn runtime() -> Result<&'static Runtime, AudioFault> {
     RUNTIME.as_ref().ok_or(AudioFault::Stream)
 }
 
+/// The prefix every temporary download file carries.
+///
+/// Named rather than anonymous so the files can be found and their lifecycle
+/// checked: they are supposed to disappear when the reader is dropped, and a
+/// claim like that is worth being able to verify.
+const TEMP_PREFIX: &str = "ym-audio-";
+
 /// Open `url` for reading.
 ///
 /// Blocking, and called from the loader thread rather than from a command: the
@@ -50,7 +57,7 @@ pub(crate) fn open(url: &str) -> Result<StreamReader, AudioFault> {
     runtime()?
         .block_on(StreamDownload::new_http(
             url,
-            TempStorageProvider::new(),
+            TempStorageProvider::with_prefix(TEMP_PREFIX),
             Settings::default(),
         ))
         .map_err(|_| AudioFault::Stream)
