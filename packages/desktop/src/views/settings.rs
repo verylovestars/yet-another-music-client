@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, Pixels, Render, RenderOnce, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rgb, svg,
+    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px, rgb, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, BorderedButton, TypeScaleExt as _, theme};
+use ui::{AppIcon, Avatar, BorderedButton, TypeScaleExt as _, theme};
 
 use super::route_page;
 use crate::features::SearchBar;
@@ -203,7 +203,7 @@ fn account_group(row: AccountRow, persisted_notice: bool, cx: &App) -> AnyElemen
 
     let mut rows = vec![
         Row::new()
-            .leading(avatar(row.initials.as_deref(), cx))
+            .leading(avatar(row.initials.as_deref()))
             .primary(row.primary)
             .secondary(row.secondary)
             .control(
@@ -244,35 +244,15 @@ fn account_group(row: AccountRow, persisted_notice: bool, cx: &App) -> AnyElemen
 
 /// The 36×36 account portrait (§6): initials on a `logo` circle, or the bundled
 /// placeholder.
-///
-/// Built here rather than with `ui::Avatar`, which fixes its initials at the
-/// rail's 12/600 (§2). This screen's are 13/600.
-fn avatar(initials: Option<&str>, cx: &App) -> AnyElement {
-    let tokens = theme::tokens(cx);
-
-    match initials.filter(|initials| !initials.is_empty()) {
-        Some(initials) => h_flex()
-            .flex_none()
-            .size(AVATAR_SIZE)
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(tokens.logo)
-            .type_scale(theme::TEXT_INITIALS_M)
-            // `logo` is theme-independent, so the ink on it must be too: the
-            // active `text_primary` is near-white in dark and would vanish.
-            .text_color(theme::Tokens::light().text_primary)
-            .child(initials.to_string())
-            .into_any_element(),
-
-        None => img("images/default-avatar.webp")
-            .flex_none()
-            .size(AVATAR_SIZE)
-            .rounded_full()
-            .bg(tokens.cover_placeholder)
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
-    }
+fn avatar(initials: Option<&str>) -> AnyElement {
+    Avatar::new("settings-portrait")
+        .size(AVATAR_SIZE)
+        .initials_scale(theme::TEXT_INITIALS_M)
+        .when_some(
+            initials.filter(|initials| !initials.is_empty()),
+            |this, initials: &str| this.initials(initials.to_string()),
+        )
+        .into_any_element()
 }
 
 // --- Внешний вид -----------------------------------------------------------

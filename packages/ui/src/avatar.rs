@@ -2,12 +2,13 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    px,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, px,
 };
 use gpui_component::{Selectable, h_flex};
 
+use crate::theme::TypeScale;
 use crate::{TypeScaleExt as _, theme};
 
 /// Scale of the Plus ring relative to the portrait, from `.avatar.plus::after`.
@@ -31,8 +32,15 @@ pub struct Avatar {
     src: Option<SharedString>,
     initials: Option<SharedString>,
     size: Pixels,
+    /// Type scale for the initials. Sized with the circle rather than derived
+    /// from it: the design gives 12/600 at 32 on the rail (§2) and 13/600 at 36
+    /// in the popover and on Настройки (§6, §7), which is not one ratio.
+    initials_scale: TypeScale,
     is_plus: bool,
     selected: bool,
+    /// Where keyboard focus lands. Held by the caller, because the caller is
+    /// what wants focus back — an account popover returning it here on dismiss.
+    focus: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -43,8 +51,10 @@ impl Avatar {
             src: None,
             initials: None,
             size: theme::AVATAR_SIZE,
+            initials_scale: theme::TEXT_INITIALS_S,
             is_plus: false,
             selected: false,
+            focus: None,
             on_click: None,
         }
     }
@@ -62,6 +72,26 @@ impl Avatar {
     pub fn initials(mut self, initials: impl Into<SharedString>) -> Self {
         let initials = initials.into();
         self.initials = (!initials.is_empty()).then_some(initials);
+        self
+    }
+
+    /// Make the portrait focusable, tracking the caller's handle.
+    ///
+    /// Only while it is *not* selected. A `Popover` sets `selected` for the
+    /// duration its menu is open, and it focuses its own handle when it opens so
+    /// that its key context sees Escape. A trigger that stayed focusable would
+    /// take focus back on the same mouse-down that opened the menu — and then
+    /// Escape reaches nothing and the menu cannot be closed from the keyboard at
+    /// all. Focusable only when closed, so the caller can hand focus back here
+    /// on dismissal without costing the menu its Escape.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+
+    /// Type scale for the initials, when the default does not match the size.
+    pub fn initials_scale(mut self, scale: TypeScale) -> Self {
+        self.initials_scale = scale;
         self
     }
 
@@ -112,7 +142,7 @@ impl RenderOnce for Avatar {
                 .justify_center()
                 .rounded_full()
                 .bg(tokens.logo)
-                .type_scale(theme::TEXT_INITIALS_S)
+                .type_scale(self.initials_scale)
                 // `logo` is theme-independent, so the ink on it must be too: the
                 // active `text_primary` is near-white in dark and would vanish.
                 .text_color(theme::Tokens::light().text_primary)
@@ -129,15 +159,23 @@ impl RenderOnce for Avatar {
 
         div()
             .id(self.id)
+            .when_some(
+                self.focus.as_ref().filter(|_| !self.selected),
+                |this, focus| this.track_focus(focus),
+            )
             .relative()
             .flex_none()
             .size(self.size)
-            .cursor_pointer()
             .rounded_full()
-            // Consistent with the app's other interactive controls, and it keeps
-            // the avatar visibly active while its menu is open.
-            .opacity(if self.selected { 1. } else { 0.9 })
-            .hover(|this| this.opacity(1.))
+            // A portrait with nothing to activate is not a control: no pointer,
+            // no hover, no dimmed idle state. Настройки draws exactly that.
+            .when(self.on_click.is_some(), |this| {
+                this.cursor_pointer()
+                    // Consistent with the app's other interactive controls, and
+                    // it keeps the avatar visibly active while its menu is open.
+                    .opacity(if self.selected { 1. } else { 0.9 })
+                    .hover(|this| this.opacity(1.))
+            })
             .child(face)
             .when(self.is_plus, |this| {
                 this.child(

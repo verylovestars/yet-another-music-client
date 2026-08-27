@@ -40,6 +40,109 @@ impl Account {
             self.summary.login.as_deref(),
         )
     }
+
+    /// The two lines the account popover's header draws (§7): a name, and a
+    /// login below it when there is one worth drawing.
+    ///
+    /// The login is drawn only when it is present, non-blank *and* different
+    /// from the name line. `AccountSummary::label` already falls back from
+    /// `display_name` to `login`, so a login-only account would otherwise print
+    /// the same string twice at two sizes — which reads as a rendering fault
+    /// rather than as data.
+    pub fn identity(&self) -> Identity {
+        let name = self.summary.label().map(str::to_string);
+        let login = self
+            .summary
+            .login
+            .as_deref()
+            .map(str::trim)
+            .filter(|login| !login.is_empty())
+            .filter(|login| Some(*login) != name.as_deref())
+            .map(str::to_string);
+
+        Identity {
+            // Reached only when the service returned neither field, which is
+            // exactly when `label` returns `None`. It states the fact — there is
+            // an account, and the service did not name it — rather than
+            // inventing a person.
+            name: name.unwrap_or_else(|| UNNAMED_ACCOUNT.to_string()),
+            login,
+        }
+    }
+}
+
+/// What the popover header shows when the service named nothing.
+pub const UNNAMED_ACCOUNT: &str = "Аккаунт";
+
+/// The account's two identity lines, already resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    pub name: String,
+    /// `None` when there is no login worth a second line.
+    pub login: Option<String>,
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    fn account_of(display_name: Option<&str>, login: Option<&str>) -> Account {
+        Account::new(
+            AccountSummary {
+                display_name: display_name.map(str::to_string),
+                login: login.map(str::to_string),
+                has_plus: false,
+                service_available: true,
+            },
+            AccessToken::new("y0_AgAAAABtest"),
+        )
+    }
+
+    #[test]
+    fn both_fields_give_both_lines() {
+        let identity = account_of(Some("Анна Ковалёва"), Some("a.kovaleva@yandex.ru")).identity();
+
+        assert_eq!(identity.name, "Анна Ковалёва");
+        assert_eq!(identity.login.as_deref(), Some("a.kovaleva@yandex.ru"));
+    }
+
+    #[test]
+    fn a_login_only_account_does_not_print_it_twice() {
+        for display_name in [None, Some(""), Some("   ")] {
+            let identity = account_of(display_name, Some("a.kovaleva@yandex.ru")).identity();
+
+            assert_eq!(identity.name, "a.kovaleva@yandex.ru");
+            assert_eq!(identity.login, None, "{display_name:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_only_account_draws_one_line() {
+        for login in [None, Some(""), Some("  ")] {
+            let identity = account_of(Some("Анна Ковалёва"), login).identity();
+
+            assert_eq!(identity.name, "Анна Ковалёва");
+            assert_eq!(identity.login, None, "{login:?}");
+        }
+    }
+
+    #[test]
+    fn an_unnamed_account_states_the_fact() {
+        let identity = account_of(None, None).identity();
+
+        assert_eq!(identity.name, "Аккаунт");
+        assert_eq!(identity.login, None);
+    }
+
+    #[test]
+    fn the_initials_and_the_name_line_agree() {
+        // Both derive from `display_name` then `login`, so the circle can never
+        // show a letter the name below it does not start with.
+        let account = account_of(None, Some("kovaleva@ya.ru"));
+
+        assert_eq!(account.initials().as_deref(), Some("K"));
+        assert!(account.identity().name.starts_with('k'));
+    }
 }
 
 /// First character of each of the display name's first two words, uppercased;

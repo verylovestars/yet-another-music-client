@@ -21,10 +21,15 @@ impl AccountSummary {
     /// The best available human-readable label, or `None` when the service gave
     /// us nothing to show.
     pub fn label(&self) -> Option<&str> {
-        self.display_name
-            .as_deref()
-            .or(self.login.as_deref())
-            .filter(|label| !label.trim().is_empty())
+        // Each candidate is filtered before the fallback, not after it. Filtering
+        // the result of `or` instead lets a present-but-blank `display_name`
+        // short-circuit and discard a perfectly good login, which is a real
+        // shape: the service returns `""` for an account that never set a name.
+        [self.display_name.as_deref(), self.login.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|candidate| !candidate.is_empty())
     }
 }
 
@@ -71,5 +76,30 @@ mod tests {
     fn a_blank_label_is_treated_as_absent() {
         assert_eq!(summary(Some("   "), None).label(), None);
         assert_eq!(summary(None, None).label(), None);
+        assert_eq!(summary(Some(""), Some("")).label(), None);
+    }
+
+    /// A blank display name must not discard the login.
+    ///
+    /// The service returns `""` rather than omitting the field for an account
+    /// that never set a name, and the first version of this function filtered
+    /// the result of `or` instead of each candidate — so `("", "ada@ya.ru")`
+    /// yielded `None` and every surface drawing an account fell back to its
+    /// unnamed placeholder while holding a usable login.
+    #[test]
+    fn a_blank_display_name_falls_through_to_the_login() {
+        assert_eq!(
+            summary(Some(""), Some("ada@ya.ru")).label(),
+            Some("ada@ya.ru")
+        );
+        assert_eq!(
+            summary(Some("   "), Some("ada@ya.ru")).label(),
+            Some("ada@ya.ru")
+        );
+    }
+
+    #[test]
+    fn the_label_is_trimmed() {
+        assert_eq!(summary(Some("  Ada  "), None).label(), Some("Ada"));
     }
 }

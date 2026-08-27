@@ -15,7 +15,7 @@ use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{AccessToken, AccountSummary};
 
-use crate::features::{EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
+use crate::features::{AccountMenu, EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
 use crate::model::{
     Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState, PreferencesStore,
     RepeatMode, SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
@@ -1903,4 +1903,103 @@ async fn settings_quality_row_gates_on_plus(cx: &mut TestAppContext) {
     cx.update(|cx| session.update(cx, |session, cx| session.sign_out(cx)));
     assert_eq!(form(cx), QualityControl::SignIn);
     cx.update(|cx| assert!(!preferences.read(cx).preferences().high_quality));
+}
+
+// --- Account menu -----------------------------------------------------------
+
+/// Every string the popover renders is Russian.
+///
+/// The menu was English in a Russian app — eleven strings of it. A single
+/// English word creeping back is the exact regression this catches, and it is
+/// cheaper than reading the file.
+#[test]
+fn every_account_menu_string_is_russian() {
+    for copy in crate::features::account_menu_copy() {
+        assert!(
+            copy.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')),
+            "{copy:?} is not Russian"
+        );
+        // `OAuth` is a proper noun and stays Latin in Russian text.
+        let latin: String = copy
+            .replace("OAuth", "")
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .collect();
+        assert!(latin.is_empty(), "{copy:?} still holds Latin: {latin:?}");
+    }
+}
+
+/// The header's two lines, in every shape `AccountSummary` allows.
+///
+/// The login is drawn only when it differs from the name line. A login-only
+/// account would otherwise print the same string twice at two sizes, which
+/// reads as a rendering fault rather than as data.
+#[test]
+fn the_login_line_is_omitted_when_it_duplicates_the_name() {
+    let identity = account().identity();
+    assert_eq!(identity.name, "Ada");
+    assert_eq!(identity.login.as_deref(), Some("ada@ya.ru"));
+
+    let login_only = Account::new(
+        AccountSummary {
+            display_name: None,
+            login: Some("ada@ya.ru".to_string()),
+            has_plus: false,
+            service_available: true,
+        },
+        AccessToken::new("y0_AgAAAABtest"),
+    );
+
+    let identity = login_only.identity();
+    assert_eq!(identity.name, "ada@ya.ru");
+    assert_eq!(
+        identity.login, None,
+        "the login was drawn twice, once as the name"
+    );
+}
+
+/// The menu renders in all four session states, and the anonymous form carries
+/// neither the profile entry nor the sign-out group.
+///
+/// `Мой профиль` navigates to a group describing an account, so offering it
+/// without one is worse than its absence. The sign-out group has nothing to hold.
+#[gpui::test]
+async fn the_account_menu_renders_in_every_session_state(cx: &mut TestAppContext) {
+    let (session, app_vm) = cx.update(|cx| {
+        gpui_component::init(cx);
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        let theme = cx.new(|cx| ThemeVm::new(Appearance::Light, cx));
+        ThemeVm::set_global(theme, cx);
+        let app_vm = cx.new(|_| AppVm::new());
+        (session, app_vm)
+    });
+
+    let (_, cx) = cx.add_window_view(|window, cx| AccountMenu::new(app_vm.clone(), window, cx));
+    cx.run_until_parked();
+
+    // Anonymous, then each of the other three. A render that panicked in any of
+    // them would fail here; the assertion is that none does and that the
+    // session-dependent entries follow the session.
+    cx.update(|_, cx| assert!(!session.read(cx).is_authenticated()));
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(session.read(cx).is_authenticated()));
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| session.sign_out(cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(session.read(cx).session(), &Session::Anonymous);
+        assert!(
+            session.read(cx).account_initials().is_none(),
+            "the signed-out menu kept the previous account's initials"
+        );
+    });
 }

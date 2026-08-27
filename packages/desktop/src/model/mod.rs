@@ -27,6 +27,6 @@ pub use preferences::{Preferences, PreferencesStore};
 pub use repeat::RepeatMode;
 pub use route::Route;
 pub use search::{SearchState, is_query};
-pub use session::{Account, Session, SignIn};
+pub use session::{Account, Identity, Session, SignIn};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;
