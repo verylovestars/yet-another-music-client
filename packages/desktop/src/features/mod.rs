@@ -4,7 +4,7 @@ pub use player::Player;
 pub(crate) use player::{EMPTY_ARTIST, EMPTY_TITLE, QUEUE_EMPTY, QUEUE_TITLE};
 
 mod account;
-pub use account::{AccountMenu, appearance_options, language_options};
+pub use account::AccountMenu;
 
 mod search;
 pub use search::SearchBar;

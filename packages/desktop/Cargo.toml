@@ -11,6 +11,14 @@ ymapi = { workspace = true }
 
 anyhow = { workspace = true }
 
+# The preference file: a `serde`-derived struct in `model/preferences.rs`, read
+# and written as JSON under `dirs::config_dir()`. All three already resolved in
+# `Cargo.lock` as transitive dependencies at the versions pinned here, so naming
+# them directly adds an edge to the graph and no package to it.
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+dirs = "5.0.1"
+
 [dev-dependencies]
 # `test-support` brings `TestAppContext`, the headless executor and the
 # `#[gpui::test]` macro. It is a *dev* dependency on purpose: dev dependencies are

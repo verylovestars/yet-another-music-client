@@ -66,9 +66,8 @@ impl ThemeVm {
     /// Notifies even when the resolved appearance is unchanged, because the
     /// user-facing mode itself is state a control renders.
     ///
-    /// Defined here and called by `settings-screen` and `account-menu-redesign`;
-    /// see [`ThemeVm::appearance`] on why the attribute is shaped this way.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by settings-screen"))]
+    /// Defined here and called by the Settings segmented control, and once at
+    /// startup to apply the stored mode.
     pub fn set_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;

@@ -139,13 +139,8 @@ impl Session {
     /// Whether the account holds Plus.
     ///
     /// `false` for every state but `Authenticated`, so nothing claims Plus
-    /// speculatively. The rail avatar no longer draws a ring — the design draws
-    /// a plain circle — so the only reader in the shipped binary arrives with
-    /// `account-menu-redesign`, which surfaces Plus in the popover.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by account-menu-redesign")
-    )]
+    /// speculatively. Read by the Settings account row, which states the Plus
+    /// fact, and by the row that gates `"Высокое качество звука"` on it.
     pub fn has_plus(&self) -> bool {
         self.account()
             .is_some_and(|account| account.summary().has_plus)

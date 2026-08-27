@@ -13,3 +13,5 @@ pub(crate) fn collection_copy() -> &'static [&'static str] {
 
 mod settings;
 pub use settings::Settings;
+#[cfg(test)]
+pub(crate) use settings::{AccountAction, QualityControl, account_row, quality_control};

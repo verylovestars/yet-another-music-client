@@ -8,8 +8,8 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 
 use features::{AccountMenu, Player};
-use model::{Appearance, Route};
-use viewmodel::{AppVm, CollectionVm, PlayerVm, SessionVm, ThemeVm};
+use model::{Appearance, PreferencesStore, Route};
+use viewmodel::{AppVm, CollectionVm, PlayerVm, PreferencesVm, SessionVm, ThemeVm};
 use views::{Collection, Home, Settings};
 
 mod copy;
@@ -96,10 +96,21 @@ impl AppLayout {
         let player_vm = cx.new(|_| PlayerVm::new());
         let session = cx.new(|_| SessionVm::new());
 
+        // Read before the window paints, so the stored mode is in effect on the
+        // first frame rather than one repaint later.
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::new()));
+        PreferencesVm::set_global(preferences.clone(), cx);
+        let stored_mode = preferences.read(cx).preferences().theme_mode;
+
         // Resolved from the window before the first frame, so a dark system
         // never gets one light frame first.
         let system = appearance_of(window.appearance());
         let theme = cx.new(|cx| ThemeVm::new(system, cx));
+        // Through the command, not by construction: `ThemeVm` owns the mode and
+        // the palette it resolves to, and this is the same call the Settings
+        // segmented control makes. A stored `Системная` is already the starting
+        // mode, so the command returns without publishing anything.
+        theme.update(cx, |theme, cx| theme.set_mode(stored_mode, cx));
         ThemeVm::set_global(theme.clone(), cx);
 
         // The observation runs whatever the mode is, so the ViewModel always

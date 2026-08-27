@@ -144,11 +144,21 @@ impl PlayerVm {
     /// One fetch answers both questions this app asks about a track, so the
     /// limit is also pushed to the session, which owns the notice — otherwise
     /// the same endpoint would be called twice for one activation.
+    ///
+    /// The client carries the session's token when there is one. An anonymous
+    /// client is not a harmless default here: a signed-in user's library holds
+    /// tracks the service will not describe to a token-less caller, so building
+    /// one unconditionally made activating them do nothing at all.
     pub fn load_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
         let track_id = track_id.to_string();
+        let token = SessionVm::global(cx).read(cx).account_token();
 
         self.task = Some(cx.spawn(async move |this, cx| {
-            let Ok(api) = YMApi::anonymous() else {
+            let built = match token {
+                Some(token) => YMApi::authenticated(&token),
+                None => YMApi::anonymous(),
+            };
+            let Ok(api) = built else {
                 return;
             };
 

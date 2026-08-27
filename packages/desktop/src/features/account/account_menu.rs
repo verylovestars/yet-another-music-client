@@ -8,20 +8,16 @@ use gpui_component::popover::Popover;
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, Avatar, TypeScaleExt as _, theme};
 
-use super::{StubPicker, appearance_options, language_options};
 use crate::model::{Route, Session, SignIn};
 use crate::viewmodel::{AppVm, SessionVm, ThemeVm};
+
+/// The only interface language the app ships. Stated rather than selected: there
+/// is no message catalogue to switch to, so this is a fact about the app.
+const LANGUAGE_VALUE: &str = "Русский";
 
 /// Width of the popover. Wide enough for the verification URL line without
 /// wrapping it into something unreadable.
 const MENU_WIDTH: gpui::Pixels = px(268.);
-
-/// Which inline picker is expanded. Render-local: closing the menu forgets it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Picker {
-    Language,
-    Appearance,
-}
 
 /// The avatar and the account popover it opens.
 ///
@@ -32,7 +28,6 @@ pub struct AccountMenu {
     /// The paste-a-token fallback. Masked: a token is a secret even while the
     /// person who owns it is typing it.
     token_input: Entity<InputState>,
-    open_picker: Option<Picker>,
 }
 
 impl AccountMenu {
@@ -43,11 +38,7 @@ impl AccountMenu {
                 .masked(true)
         });
 
-        Self {
-            app,
-            token_input,
-            open_picker: None,
-        }
+        Self { app, token_input }
     }
 
     /// Sign in with whatever was pasted. Validated by asking for account status,
@@ -56,15 +47,6 @@ impl AccountMenu {
         let token = self.token_input.read(cx).value().to_string();
 
         SessionVm::global(cx).update(cx, |session, cx| session.sign_in_with_token(&token, cx));
-    }
-
-    fn toggle_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
-        self.open_picker = if self.open_picker == Some(picker) {
-            None
-        } else {
-            Some(picker)
-        };
-        cx.notify();
     }
 }
 
@@ -75,12 +57,11 @@ impl Render for AccountMenu {
         // navigation and no restart.
         let session_vm = SessionVm::global(cx);
         let session = session_vm.read(cx).session().clone();
-        let open_picker = self.open_picker;
         let tokens = theme::tokens(cx);
         let initials = session_vm.read(cx).account_initials();
-        // Which mode is in effect, so the stub does not tick an option that is
-        // not the one the app resolved. Reading the mode is not wiring the
-        // setter: `on_select` below still applies nothing.
+        // Which mode is in effect, so the Appearance row reports what the app
+        // actually resolved rather than a default. The menu reads the mode and
+        // owns neither it nor the command that changes it.
         let theme_mode = ThemeVm::global(cx).read(cx).mode();
 
         let this = cx.entity();
@@ -132,7 +113,24 @@ impl Render for AccountMenu {
                             "menu-settings",
                             AppIcon::Settings,
                             "Settings",
-                            false,
+                            None,
+                            &tokens,
+                        )
+                        .on_click(move |_, _, cx| {
+                            app_vm.update(cx, |app, cx| app.navigate(Route::Settings, cx));
+                        })
+                    })
+                    // Both rows now carry the live value as a trailing label and
+                    // route to the real control on Настройки. There is one
+                    // control per setting: the menu reports state it does not
+                    // own, and the screen that owns it is one click away.
+                    .child({
+                        let app_vm = app_vm.clone();
+                        row(
+                            "menu-language",
+                            AppIcon::Globe,
+                            "Language",
+                            Some(LANGUAGE_VALUE.into()),
                             &tokens,
                         )
                         .on_click(move |_, _, cx| {
@@ -140,48 +138,17 @@ impl Render for AccountMenu {
                         })
                     })
                     .child({
-                        let this = this.clone();
-                        row(
-                            "menu-language",
-                            AppIcon::Globe,
-                            "Language",
-                            open_picker == Some(Picker::Language),
-                            &tokens,
-                        )
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |menu, cx| menu.toggle_picker(Picker::Language, cx));
-                        })
-                    })
-                    .when(open_picker == Some(Picker::Language), |this| {
-                        this.child(
-                            // Choosing an option deliberately does not call
-                            // `gpui_component::set_locale`. The wiring is known;
-                            // this change does not do it.
-                            StubPicker::new("language-picker", language_options())
-                                .selected("en")
-                                .on_select(|_, _, _| {}),
-                        )
-                    })
-                    .child({
-                        let this = this.clone();
+                        let app_vm = app_vm.clone();
                         row(
                             "menu-appearance",
                             AppIcon::SunMoon,
                             "Appearance",
-                            open_picker == Some(Picker::Appearance),
+                            Some(theme_mode.label_neuter().into()),
                             &tokens,
                         )
                         .on_click(move |_, _, cx| {
-                            this.update(cx, |menu, cx| menu.toggle_picker(Picker::Appearance, cx));
+                            app_vm.update(cx, |app, cx| app.navigate(Route::Settings, cx));
                         })
-                    })
-                    .when(open_picker == Some(Picker::Appearance), |this| {
-                        this.child(
-                            // Likewise: no `Theme::change` call.
-                            StubPicker::new("appearance-picker", appearance_options())
-                                .selected(theme_mode.id())
-                                .on_select(|_, _, _| {}),
-                        )
                     })
             })
     }
@@ -350,12 +317,17 @@ fn identity(
     }
 }
 
-/// One activatable line in the menu.
+/// One activatable line in the menu, with an optional trailing value.
+///
+/// The value is the row's current setting, read live by the caller inside the
+/// popover's `content` closure. Read outside it, the value would be captured
+/// when the *trigger* rendered and would go stale the moment the setting changed
+/// with the menu open.
 fn row(
     id: impl Into<ElementId>,
     icon: AppIcon,
     label: impl Into<SharedString>,
-    expanded: bool,
+    value: Option<SharedString>,
     tokens: &theme::Tokens,
 ) -> gpui::Stateful<gpui::Div> {
     h_flex()
@@ -367,7 +339,6 @@ fn row(
         .py(theme::SPACE_XS)
         .cursor_pointer()
         .hover(|this| this.bg(tokens.hover_overlay))
-        .when(expanded, |this| this.bg(tokens.hover_overlay))
         .child(
             // Every svg sets its own text colour: GPUI tints an svg with the
             // colour computed on the element itself and inherits nothing, so an
@@ -377,5 +348,16 @@ fn row(
                 .size(px(16.))
                 .text_color(tokens.text_secondary),
         )
-        .child(div().flex_1().child(label.into()))
+        // `min_w_0` so a long label shrinks rather than widening the popover
+        // past the width the design gives it.
+        .child(div().flex_1().min_w_0().child(label.into()))
+        .when_some(value, |this, value| {
+            this.child(
+                div()
+                    .flex_none()
+                    .type_scale(theme::TEXT_SMALL)
+                    .text_color(tokens.text_tertiary)
+                    .child(value),
+            )
+        })
 }

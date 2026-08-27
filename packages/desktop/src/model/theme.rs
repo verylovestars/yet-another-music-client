@@ -1,8 +1,15 @@
+use serde::{Deserialize, Serialize};
+
 /// What the user picked in the Appearance control.
 ///
 /// Three modes, exactly as the design names them (§6, §7). Two of them are an
 /// answer on their own; the third defers to the operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// Serialised under the same names [`ThemeMode::id`] returns, so the preference
+/// file reads by eye and the two spellings cannot drift apart — a unit test in
+/// `model::preferences` pins them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
     System,
@@ -25,6 +32,22 @@ impl ThemeMode {
             Self::System => "Системная",
             Self::Light => "Светлая",
             Self::Dark => "Тёмная",
+        }
+    }
+
+    /// The Russian label for the account popover (§7).
+    ///
+    /// Neuter, to agree with `Оформление`, as against [`ThemeMode::label`]'s
+    /// feminine forms which agree with `тема`. Only `"Системное"` is drawn in
+    /// the design; the other two are inferred to match its gender. Two spellings
+    /// of three modes is what the design asks for, so both live here rather than
+    /// one being derived from the other at a call site.
+    #[must_use]
+    pub fn label_neuter(self) -> &'static str {
+        match self {
+            Self::System => "Системное",
+            Self::Light => "Светлое",
+            Self::Dark => "Тёмное",
         }
     }
 

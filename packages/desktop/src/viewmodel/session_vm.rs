@@ -79,6 +79,15 @@ impl SessionVm {
         self.session.account().and_then(|a| a.summary().label())
     }
 
+    /// Whether the bound account holds Plus, `false` in every other state.
+    ///
+    /// The only subscription fact the API supplies: `AccountSummary` carries
+    /// `has_plus` and nothing else about the subscription — no tier, no expiry —
+    /// so nothing that renders may imply more than this boolean.
+    pub fn has_plus(&self) -> bool {
+        self.session.has_plus()
+    }
+
     /// What to tell the user about playback, or `None` when nothing constrains
     /// it.
     ///
