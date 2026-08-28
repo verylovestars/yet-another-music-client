@@ -34,7 +34,9 @@ use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchVm,
     SessionVm, ThemeVm, UNLIKE_FAILED,
 };
-use crate::views::{AccountAction, Collection, QualityControl, account_row, quality_control};
+use crate::views::{
+    AccountAction, Collection, Home, QualityControl, account_row, quality_control,
+};
 
 /// What a [`Probe`] reads during `render`.
 type ProbeRead = Box<dyn Fn(&mut Context<Probe>)>;
@@ -2617,6 +2619,14 @@ async fn the_like_control_does_not_activate_the_row(cx: &mut TestAppContext) {
 
 /// Signing in while Home is open updates the feed with no re-navigation: the
 /// shelf command reads the session, so the next load takes the real path.
+///
+/// Asserts the *command*, and deliberately supplies the `load_shelf` call itself.
+/// That is why it passed for the whole time Home drew no artwork: the missing
+/// piece was the `Home` view asking again after the session settled, and a test
+/// that makes the call by hand can never see that nobody else does.
+/// `the_home_view_reloads_the_shelf_when_the_session_settles` below covers the
+/// wiring, and the two are kept apart on purpose — one can fail without the
+/// other.
 #[gpui::test]
 async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext) {
     let (home, session, _player) = home_vm(cx);
@@ -2638,6 +2648,108 @@ async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext)
         assert!(
             home.shelf().is_loading(),
             "signing in did not change which branch the shelf command takes"
+        );
+    });
+}
+
+/// The `Home` *view* asks for the shelf again once the session settles, with
+/// nobody calling the command by hand.
+///
+/// This is the wiring, and it is the half that was missing. `AppLayout::new`
+/// builds `Home` eagerly (`main.rs:171`), while `SessionVm::restore` reads the
+/// keychain on a spawned task because that read is blocking and may prompt, so
+/// "the main screen paints first and this settles behind it"
+/// (`session_vm.rs:112-113`). The load in `Home::new` therefore always runs
+/// anonymous on a cold launch and always resolves to the designed cards. With
+/// nothing observing the session, a signed-in user's own shelf never appeared at
+/// all — and because the anonymous rendering is six tinted squares with no
+/// artwork, the symptom read as "Home has no covers" rather than "Home never
+/// loaded".
+///
+/// The view is built here rather than a bare `HomeVm`, because the ViewModel is
+/// exactly the part that already worked. Nothing calls `load_shelf`: the only
+/// action is the session becoming authenticated, so `Loading` can only be the
+/// view's own doing. The request is left in flight and never awaited — dropping
+/// the test app cancels the task, which is what
+/// `signing_in_while_home_is_open_updates_the_feed` already relies on.
+#[gpui::test]
+async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestAppContext) {
+    let (session, player) = cx.update(|cx| {
+        // The route's header renders a real gpui-component input, which reads the
+        // widget library's theme — the same `init` the app runs at startup.
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (session, player)
+    });
+
+    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+    cx.run_until_parked();
+
+    // Anonymous at construction, which is every cold launch: the keychain has not
+    // been read yet.
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).shelf(), ShelfState::Placeholder),
+            "the shelf should start on the designed cards while the session is unknown"
+        );
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            home.vm().read(cx).shelf().is_loading(),
+            "the session settled and the view never asked for the shelf again, \
+             so a signed-in user keeps the designed cards forever"
+        );
+    });
+}
+
+/// Signing out drops the shelf back to the designed cards, in place.
+///
+/// The same observation runs in both directions, so this also pins that
+/// `load_shelf` needs no companion `clear` command: its anonymous branch already
+/// is the clear, and it drops the in-flight task so the previous account's
+/// entries cannot land after the session has gone.
+#[gpui::test]
+async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAppContext) {
+    let (session, player) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (session, player)
+    });
+
+    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    home.read_with(cx, |home, cx| {
+        assert!(home.vm().read(cx).shelf().is_loading());
+    });
+
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).shelf(), ShelfState::Placeholder),
+            "signing out left the previous account's shelf on screen"
         );
     });
 }

@@ -45,12 +45,22 @@ impl HomeVm {
     /// Issues nothing while anonymous: `shelf_entries` refuses before the request
     /// goes out, and `RequiresAccount` resolves to the placeholder state rather
     /// than to a failure, so no retry is offered for something signing in fixes.
+    ///
+    /// Idempotent in both directions, which is what lets the view call it on any
+    /// session change rather than branching between a load and a clear.
     pub fn load_shelf(&mut self, cx: &mut Context<Self>) {
         let token = SessionVm::global(cx).read(cx).account_token();
 
         let Some(token) = token else {
             // Anonymous: the designed six are the correct rendering, and
             // `landing3` would answer HTTP 400 anyway.
+            //
+            // The task is dropped, not merely replaced later: signing out with a
+            // fetch in flight would otherwise let the previous account's shelf
+            // land in `self.shelf` after the session had already gone, which is
+            // the leak `CollectionVm::clear` exists to prevent for the library
+            // (`collection_vm.rs:169-171`). Dropping a `Task` cancels it.
+            self.shelf_task = None;
             self.shelf = ShelfState::Placeholder;
             cx.notify();
             return;

@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    linear_color_stop, linear_gradient, px, rgb, rgba, svg,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{
@@ -13,7 +13,7 @@ use super::route_page;
 use crate::copy::RETRY;
 use crate::features::SearchBar;
 use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
-use crate::viewmodel::{HomeVm, PlayerVm};
+use crate::viewmodel::{HomeVm, PlayerVm, SessionVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Главное";
@@ -56,26 +56,71 @@ pub struct Home {
     /// Render-local, and the reason the body's offset survives navigating away:
     /// GPUI drops the element state of an element it did not render last frame.
     scroll_handle: ScrollHandle,
+    /// Retained: dropping a `Subscription` unsubscribes it.
+    _session: Subscription,
 }
 
 impl Home {
     pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vm = cx.new(|_| HomeVm::new(player.clone()));
+        let session = SessionVm::global(cx);
 
         // Started from a command, not from `render`: a redraw requested during
         // the draw phase is silently discarded.
         vm.update(cx, |vm, cx| vm.load_shelf(cx));
 
+        // The shelf is account-bound, and this view is built once during
+        // `AppLayout::new` (`main.rs:171`) — before `SessionVm::restore` has read
+        // the keychain, because that read is blocking and may prompt, so it is
+        // deliberately deferred so "the main screen paints first and this settles
+        // behind it" (`session_vm.rs:112-113`). The load above therefore always
+        // runs anonymous on a cold launch and always resolves to the designed
+        // cards. Without this observation nothing ever asked again, so a
+        // signed-in user's own shelf never appeared at all — and because the
+        // anonymous rendering is six tinted squares with no artwork, the symptom
+        // was "Home has no covers" rather than "Home never loaded".
+        //
+        // The same shape `Collection` already uses (`views/collection.rs:146-167`)
+        // and for the same reason: the session is the only thing that decides
+        // whether there is a shelf at all, so a change in it reloads in place,
+        // with no navigation. `load_shelf` covers both directions on its own — it
+        // returns to the placeholder state when there is no token — so there is no
+        // second command to branch to here.
+        //
+        // No scroll reset, unlike Collection's: this replaces six cards with a few
+        // cards in a row that does not scroll, and the page offset still describes
+        // the same page.
+        let _session = cx.observe(&session, {
+            let vm = vm.clone();
+            move |_this: &mut Self, _session, cx| {
+                vm.update(cx, |vm, cx| vm.load_shelf(cx));
+            }
+        });
+
         Self {
             vm,
             search: SearchBar::new(player, window, cx),
             scroll_handle: ScrollHandle::new(),
+            _session,
         }
     }
 
     /// Move keyboard focus into this route's search field.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.focus(window, cx);
+    }
+
+    /// The ViewModel this view built for itself.
+    ///
+    /// `#[cfg(test)]` and read-only. `Collection` is handed its ViewModel by the
+    /// shell, so its tests already hold one (`main.rs:172`); `Home` constructs its
+    /// own (`main.rs:171`), so there is no other way for a test to assert that
+    /// *the view* issued a command. Asserting on the ViewModel a test created
+    /// itself proves the command works and says nothing about the wiring, which is
+    /// the gap that let the missing session observation ship.
+    #[cfg(test)]
+    pub(crate) fn vm(&self) -> &Entity<HomeVm> {
+        &self.vm
     }
 }
 
