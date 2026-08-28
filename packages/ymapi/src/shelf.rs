@@ -267,7 +267,10 @@ mod tests {
             items_uri: vec!["avatars.yandex.net/b/%%".to_string()],
         };
 
-        assert_eq!(choose_cover(&cover).as_deref(), Some("avatars.yandex.net/a/%%"));
+        assert_eq!(
+            choose_cover(&cover).as_deref(),
+            Some("avatars.yandex.net/a/%%")
+        );
     }
 
     /// The shape a `mosaic` cover arrives in: no `uri`, four paths in
@@ -345,7 +348,11 @@ mod tests {
     // playlist that is not ready yet, an error envelope — which is exactly the
     // set that must skip an entity rather than empty the shelf.
 
-    fn playlist(title: &str, description: Option<&str>, cover: Option<LandingCover>) -> LandingEntity {
+    fn playlist(
+        title: &str,
+        description: Option<&str>,
+        cover: Option<LandingCover>,
+    ) -> LandingEntity {
         LandingEntity {
             id: Some("kDIOy9a8".to_string()),
             data: Some(PersonalPlaylistEntity {

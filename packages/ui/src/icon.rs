@@ -31,6 +31,7 @@ pub enum AppIcon {
     SunMoon,
     User,
     Volume2,
+    X,
 }
 
 impl AppIcon {
@@ -58,6 +59,7 @@ impl AppIcon {
         Self::SunMoon,
         Self::User,
         Self::Volume2,
+        Self::X,
     ];
 }
 
@@ -86,6 +88,7 @@ impl IconNamed for AppIcon {
             Self::SunMoon => "icons/sun-moon.svg",
             Self::User => "icons/user.svg",
             Self::Volume2 => "icons/volume-2.svg",
+            Self::X => "icons/x.svg",
         }
         .into()
     }

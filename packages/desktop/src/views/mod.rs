@@ -11,6 +11,15 @@ pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
 }
 
+mod search;
+pub use search::Search;
+#[cfg(test)]
+pub(crate) use search::provisional_detail;
+#[cfg(test)]
+pub(crate) fn search_copy() -> &'static [&'static str] {
+    search::COPY
+}
+
 mod settings;
 pub use settings::Settings;
 #[cfg(test)]

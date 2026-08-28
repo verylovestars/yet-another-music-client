@@ -15,7 +15,6 @@ use ymapi::CoverSize;
 
 use super::{route_page, windowed_route_page};
 use crate::copy::RETRY;
-use crate::features::SearchBar;
 use crate::model::{CollectionTab, LibraryState, track_count};
 use crate::viewmodel::{CollectionVm, PlayerVm, SessionVm};
 
@@ -54,7 +53,6 @@ const NOTICE_HEIGHT: Pixels = px(17.);
 pub struct Collection {
     vm: Entity<CollectionVm>,
     player: Entity<PlayerVm>,
-    search: SearchBar,
     /// Render-local: a scroll position belongs to this instance of the view, and
     /// it is the only thing that carries the offset across a route switch.
     scroll_handle: ScrollHandle,
@@ -128,12 +126,7 @@ impl ItemSizes {
 }
 
 impl Collection {
-    pub fn new(
-        vm: Entity<CollectionVm>,
-        player: Entity<PlayerVm>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(vm: Entity<CollectionVm>, player: Entity<PlayerVm>, cx: &mut Context<Self>) -> Self {
         let session = SessionVm::global(cx);
 
         // Loading is started from a command, never from `render`: a redraw
@@ -168,7 +161,6 @@ impl Collection {
 
         Self {
             vm,
-            search: SearchBar::new(player.clone(), window, cx),
             player,
             scroll_handle: ScrollHandle::new(),
             list_scroll: VirtualListScrollHandle::new(),
@@ -195,11 +187,6 @@ impl Collection {
     #[cfg(test)]
     pub(crate) fn built_rows(&self) -> usize {
         self.built_rows.get()
-    }
-
-    /// Move keyboard focus into this route's search field.
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.focus(window, cx);
     }
 
     fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
@@ -249,8 +236,6 @@ impl Render for Collection {
             return windowed_route_page(
                 "collection-body",
                 TITLE,
-                &self.search,
-                &self.scroll_handle,
                 cx,
                 move |cx: &mut Context<Self>| {
                     v_virtual_list(
@@ -294,7 +279,6 @@ impl Render for Collection {
         route_page(
             "collection-body",
             TITLE,
-            &self.search,
             &self.scroll_handle,
             cx,
             move |cx| {
@@ -381,7 +365,7 @@ fn item(
         this.player
             .update(cx, |player, cx| player.play_queue(queue, row_index, cx));
     }))
-    .on_toggle_like(cx.listener(move |this, _, _, cx| {
+    .on_trailing_click(cx.listener(move |this, _, _, cx| {
         let id = unlike_id.clone();
         this.vm.update(cx, |vm, cx| vm.unlike(&id, cx));
     }))

@@ -8343,6 +8343,7 @@ dependencies = [
  "anyhow",
  "dotenvy",
  "keyring",
+ "percent-encoding",
  "reqwest",
  "serde",
  "thiserror 2.0.20",

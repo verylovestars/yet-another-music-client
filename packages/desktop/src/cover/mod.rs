@@ -188,8 +188,7 @@ where
     let format = sniff(&bytes)
         .ok_or_else(|| CoverError::new("the bytes are not a recognised image format"))?;
 
-    decoder(Image::from_bytes(format, bytes))
-        .map_err(|error| CoverError::new(error.to_string()))
+    decoder(Image::from_bytes(format, bytes)).map_err(|error| CoverError::new(error.to_string()))
 }
 
 /// What one frame of a bitmap costs to keep resident, in bytes.
@@ -473,7 +472,9 @@ impl CoverCache {
             .spawn(cx, async move |cx| {
                 let result = work.await;
                 cache
-                    .update_in(cx, |cache, window, cx| cache.settle(key, result, window, cx))
+                    .update_in(cx, |cache, window, cx| {
+                        cache.settle(key, result, window, cx)
+                    })
                     .ok();
                 cx.on_next_frame(move |_, cx| cx.notify(view));
             })
@@ -864,7 +865,10 @@ mod tests {
         }
 
         fn calls(&self) -> usize {
-            self.calls.lock().expect("the counter is not poisoned").len()
+            self.calls
+                .lock()
+                .expect("the counter is not poisoned")
+                .len()
         }
 
         /// How many times one URL specifically was asked for, so a test with
@@ -887,7 +891,9 @@ mod tests {
                 .push(url.clone());
 
             let answer = self.answers.get(&url).cloned().unwrap_or_else(|| {
-                Err(CoverError::new("the fake source was asked for an unknown cover"))
+                Err(CoverError::new(
+                    "the fake source was asked for an unknown cover",
+                ))
             });
             let gate = self.gate.clone();
 
@@ -928,11 +934,9 @@ mod tests {
     /// One laid-out frame.
     fn frame(cx: &mut VisualTestContext, probe: &Entity<CoverProbe>) {
         let probe = probe.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(px(400.), px(400.)),
-            |_, _| probe.into_any_element(),
-        );
+        cx.draw(point(px(0.), px(0.)), size(px(400.), px(400.)), |_, _| {
+            probe.into_any_element()
+        });
     }
 
     // ---- a view that draws Home's real shelf row ------------------------
@@ -997,11 +1001,9 @@ mod tests {
 
     fn row_frame(cx: &mut VisualTestContext, probe: &Entity<ShelfRowProbe>) {
         let probe = probe.clone();
-        cx.draw(
-            point(px(0.), px(0.)),
-            size(ROW_WIDTH, px(600.)),
-            |_, _| probe.into_any_element(),
-        );
+        cx.draw(point(px(0.), px(0.)), size(ROW_WIDTH, px(600.)), |_, _| {
+            probe.into_any_element()
+        });
     }
 
     fn row_height(cx: &mut VisualTestContext) -> Pixels {
@@ -1080,10 +1082,7 @@ mod tests {
         const SIDE: u32 = 64;
 
         let url = "https://example.test/cover/card/400x400".to_string();
-        let source = Arc::new(FakeSource::new([(
-            url.clone(),
-            Ok(png(SIDE, SIDE, 0x40)),
-        )]));
+        let source = Arc::new(FakeSource::new([(url.clone(), Ok(png(SIDE, SIDE, 0x40)))]));
         let cache =
             cx.update(|cx| CoverCache::with_store(source.clone(), CoverStore::nowhere(), cx));
 
@@ -1241,7 +1240,10 @@ mod tests {
     /// Each magic number the pipeline claims to know, and nothing else.
     #[test]
     fn only_the_four_declared_magic_numbers_are_recognised() {
-        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00]), Some(ImageFormat::Jpeg));
+        assert_eq!(
+            sniff(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00]),
+            Some(ImageFormat::Jpeg)
+        );
         assert_eq!(
             sniff(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]),
             Some(ImageFormat::Png)
@@ -1256,7 +1258,11 @@ mod tests {
         // handed to an image decoder.
         assert_eq!(sniff(b"RIFF\0\0\0\0WAVEfmt "), None);
         assert_eq!(sniff(b"RIFF"), None, "RIFF with no four-character code");
-        assert_eq!(sniff(b"<svg xmlns="), None, "text that is not a raster image");
+        assert_eq!(
+            sniff(b"<svg xmlns="),
+            None,
+            "text that is not a raster image"
+        );
     }
 
     /// Once loads have settled the budget holds, the evicted textures are
@@ -1294,9 +1300,10 @@ mod tests {
         let urls: Vec<String> = (0..COVERS)
             .map(|index| format!("https://example.test/cover/{index}/400x400"))
             .collect();
-        let source = Arc::new(FakeSource::new(urls.iter().enumerate().map(
-            |(index, url)| (url.clone(), Ok(png(SIDE, SIDE, index as u8))),
-        )));
+        let source =
+            Arc::new(FakeSource::new(urls.iter().enumerate().map(
+                |(index, url)| (url.clone(), Ok(png(SIDE, SIDE, index as u8))),
+            )));
 
         // `nowhere` so a test never writes 25 MB of scratch PNGs into the user's
         // real cache directory.
@@ -1369,20 +1376,19 @@ mod tests {
             .map(|index| format!("https://example.test/cover/{index}/100x100"))
             .collect();
         let source = Arc::new(
-            FakeSource::new(
-                urls.iter()
-                    .map(|url| (url.clone(), Ok(png(8, 8, 0x20)))),
-            )
-            .gated(gate.clone()),
+            FakeSource::new(urls.iter().map(|url| (url.clone(), Ok(png(8, 8, 0x20)))))
+                .gated(gate.clone()),
         );
 
-        let cache = cx.update(|cx| {
-            CoverCache::with_store(source.clone(), CoverStore::nowhere(), cx)
-        });
+        let cache =
+            cx.update(|cx| CoverCache::with_store(source.clone(), CoverStore::nowhere(), cx));
 
         let (probe, cx) = cx.add_window_view(|_, _| CoverProbe {
             covers: cache.clone(),
-            sources: urls.iter().map(|url| ImageSource::from(url.clone())).collect(),
+            sources: urls
+                .iter()
+                .map(|url| ImageSource::from(url.clone()))
+                .collect(),
         });
 
         frame(cx, &probe);
@@ -1533,9 +1539,8 @@ mod tests {
         let url = "https://example.test/cover/resident/100x100".to_string();
         let source = Arc::new(FakeSource::new([(url.clone(), Ok(png(32, 32, 0x80)))]));
 
-        let cache = cx.update(|cx| {
-            CoverCache::with_store(source.clone(), CoverStore::nowhere(), cx)
-        });
+        let cache =
+            cx.update(|cx| CoverCache::with_store(source.clone(), CoverStore::nowhere(), cx));
 
         let (probe, cx) = cx.add_window_view(|_, _| CoverProbe {
             covers: cache.clone(),
@@ -1739,7 +1744,10 @@ mod tests {
                      anywhere, because GPUI paints an errored image as empty"
                 );
             }
-            assert!(cache.is_loaded(&uri(&url)), "the cover beside them never loaded");
+            assert!(
+                cache.is_loaded(&uri(&url)),
+                "the cover beside them never loaded"
+            );
             assert_eq!(
                 source.calls(),
                 1,

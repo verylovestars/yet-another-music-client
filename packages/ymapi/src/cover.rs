@@ -231,8 +231,11 @@ mod tests {
     #[test]
     fn a_path_with_no_template_is_left_alone() {
         assert_eq!(
-            cover_url("avatars.yandex.net/get-music-content/1/2/3/200x200", CoverSize::Card)
-                .as_deref(),
+            cover_url(
+                "avatars.yandex.net/get-music-content/1/2/3/200x200",
+                CoverSize::Card
+            )
+            .as_deref(),
             Some("https://avatars.yandex.net/get-music-content/1/2/3/200x200")
         );
     }
@@ -259,8 +262,11 @@ mod tests {
     #[test]
     fn an_https_value_keeps_its_own_scheme() {
         assert_eq!(
-            cover_url("https://avatars.yandex.net/get-music-content/1/2/3/%%", CoverSize::Bar)
-                .as_deref(),
+            cover_url(
+                "https://avatars.yandex.net/get-music-content/1/2/3/%%",
+                CoverSize::Bar
+            )
+            .as_deref(),
             Some("https://avatars.yandex.net/get-music-content/1/2/3/200x200")
         );
     }
@@ -270,8 +276,11 @@ mod tests {
     #[test]
     fn an_http_value_keeps_its_own_scheme() {
         assert_eq!(
-            cover_url("http://avatars.yandex.net/get-music-content/1/2/3/%%", CoverSize::Row)
-                .as_deref(),
+            cover_url(
+                "http://avatars.yandex.net/get-music-content/1/2/3/%%",
+                CoverSize::Row
+            )
+            .as_deref(),
             Some("http://avatars.yandex.net/get-music-content/1/2/3/100x100")
         );
     }
@@ -321,7 +330,7 @@ mod tests {
     async fn probe_what_the_cover_host_serves() {
         let api = crate::client::YMApi::anonymous().expect("a client with no token always builds");
 
-        let Ok(tracks) = api.search("Кино").await else {
+        let Ok(tracks) = api.search("Кино", crate::search::SearchScope::All).await else {
             println!("skipped: the search did not answer");
             return;
         };
@@ -348,8 +357,11 @@ mod tests {
         // A 404 is a value, not a panic: the host answers a missing cover with an
         // error page, and that has to arrive as `Service` carrying the status
         // rather than reach a decoder as unrecognised bytes.
-        let missing = cover_url("avatars.yandex.net/get-music-content/0/0/0/%%", CoverSize::Row)
-            .expect("resolves");
+        let missing = cover_url(
+            "avatars.yandex.net/get-music-content/0/0/0/%%",
+            CoverSize::Row,
+        )
+        .expect("resolves");
         println!("missing -> {:?}", fetch_cover(missing).await.err());
     }
 }

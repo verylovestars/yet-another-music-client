@@ -370,7 +370,10 @@ mod tests {
             .map(|metadata| metadata.len())
             .sum();
 
-        assert!(total <= 250, "the directory is still over budget at {total}");
+        assert!(
+            total <= 250,
+            "the directory is still over budget at {total}"
+        );
         assert!(dir.join("newest").exists(), "the newest file was deleted");
         assert!(!dir.join("oldest").exists(), "the oldest file survived");
 

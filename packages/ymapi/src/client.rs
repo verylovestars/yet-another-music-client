@@ -17,6 +17,7 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::error::ApiError;
 use crate::runtime::run;
+use crate::search::SearchScope;
 use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
@@ -225,12 +226,32 @@ impl YMApi {
     }
 
     /// Search. Succeeds without a token, so it is the anonymous content path.
-    pub async fn search(&self, text: &str) -> Result<Vec<TrackSummary>, ApiError> {
+    ///
+    /// `scope` carries two variants where the vendored `SearchType` reaches
+    /// five, because the other three are a way to fail a working track search.
+    /// Reading the `albums`, `artists` or `playlists` branches of a response
+    /// means deserialising `Playlist`, which has ten non-`Option` fields
+    /// (`yandex-music-0.7.0/src/model/playlist/mod.rs:18-52`), and
+    /// `BestResult`, whose hand-written `Deserialize` hard-errors on an
+    /// unrecognised `type` (`.../model/search/best_result.rs:58`) — either
+    /// fails the whole `Search` response, not just the branch nobody asked
+    /// for. No album, artist or podcast route exists for such a result to open
+    /// into either, so the projection below stays tracks-only.
+    ///
+    /// The text is percent-encoded here because this is the only layer that
+    /// knows a URL is involved; callers deal in strings a human typed.
+    pub async fn search(
+        &self,
+        text: &str,
+        scope: SearchScope,
+    ) -> Result<Vec<TrackSummary>, ApiError> {
         let client = self.detached();
-        let text = text.to_string();
+        let text = crate::search::encoded_query(text);
 
         run(async move {
-            let results = client.search(&SearchOptions::new(text)).await?;
+            let results = client
+                .search(&SearchOptions::new(text).item_type(scope.item_type()))
+                .await?;
 
             Ok(results
                 .tracks

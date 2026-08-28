@@ -2,17 +2,16 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, px, rgb, svg,
+    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, rgb, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, Avatar, BorderedButton, TypeScaleExt as _, theme};
 
 use super::route_page;
-use crate::features::SearchBar;
 use crate::model::ThemeMode;
-use crate::viewmodel::{PlayerVm, PreferencesVm, SessionVm, ThemeVm};
+use crate::viewmodel::{PreferencesVm, SessionVm, ThemeVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Настройки";
@@ -88,58 +87,44 @@ const SELECT_PX: Pixels = px(12.);
 /// Built from `v_flex`, `h_flex` and design tokens, so the page measures itself
 /// from its content. Nothing here carries a height chosen to make a layout work.
 pub struct Settings {
-    search: SearchBar,
     /// Render-local: a scroll position belongs to this instance of the view.
     scroll_handle: ScrollHandle,
 }
 
 impl Settings {
-    pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new() -> Self {
         Self {
-            search: SearchBar::new(player, window, cx),
             scroll_handle: ScrollHandle::new(),
         }
-    }
-
-    /// Move keyboard focus into this route's search field.
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.focus(window, cx);
     }
 }
 
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        route_page(
-            "settings-body",
-            TITLE,
-            &self.search,
-            &self.scroll_handle,
-            cx,
-            |cx| {
-                // Three reads, three subscriptions. Signing out, picking a theme
-                // or flipping a toggle notifies its ViewModel and repaints this
-                // page — no observation is registered and nothing is cached.
-                let session = SessionVm::global(cx);
-                let session = session.read(cx);
-                let account = account_row(session);
-                let quality = quality_control(session, PreferencesVm::global(cx).read(cx));
-                let persisted_notice = session.is_authenticated() && !session.is_persisted();
+        route_page("settings-body", TITLE, &self.scroll_handle, cx, |cx| {
+            // Three reads, three subscriptions. Signing out, picking a theme
+            // or flipping a toggle notifies its ViewModel and repaints this
+            // page — no observation is registered and nothing is cached.
+            let session = SessionVm::global(cx);
+            let session = session.read(cx);
+            let account = account_row(session);
+            let quality = quality_control(session, PreferencesVm::global(cx).read(cx));
+            let persisted_notice = session.is_authenticated() && !session.is_persisted();
 
-                let mode = ThemeVm::global(cx).read(cx).mode();
-                let preferences = PreferencesVm::global(cx).read(cx).preferences();
+            let mode = ThemeVm::global(cx).read(cx).mode();
+            let preferences = PreferencesVm::global(cx).read(cx).preferences();
 
-                vec![
-                    account_group(account, persisted_notice, cx),
-                    appearance_group(mode, cx),
-                    playback_group(
-                        quality,
-                        preferences.crossfade,
-                        preferences.background_playback,
-                        cx,
-                    ),
-                ]
-            },
-        )
+            vec![
+                account_group(account, persisted_notice, cx),
+                appearance_group(mode, cx),
+                playback_group(
+                    quality,
+                    preferences.crossfade,
+                    preferences.background_playback,
+                    cx,
+                ),
+            ]
+        })
     }
 }
 

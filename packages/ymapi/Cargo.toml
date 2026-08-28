@@ -17,6 +17,12 @@ yandex-music = "0.7.0"
 # endpoints, which are not part of the Music API.
 reqwest = { version = "0.13", features = ["json", "form"] }
 
+# The vendored crate interpolates the raw query into `search/?text={}` with no
+# escaping, so `&` or `#` in a query truncates or corrupts the request. Already
+# in the graph at 2.3.2 through `reqwest`'s `url`, so this is an edge and not a
+# new package.
+percent-encoding = "2.3"
+
 keyring = "4.1"
 
 # reqwest needs a tokio reactor and GPUI's executor is not one, so this crate
