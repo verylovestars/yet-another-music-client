@@ -1,5 +1,8 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use yandex_music::model::search::SearchType;
+use yandex_music::model::search::{SearchType, search_result::SearchResult};
+use yandex_music::model::track::Track;
+
+use crate::track::TrackSummary;
 
 /// The search scopes this wrapper can answer for.
 ///
@@ -22,6 +25,75 @@ impl SearchScope {
         match self {
             Self::All => SearchType::All,
             Self::Tracks => SearchType::Tracks,
+        }
+    }
+}
+
+/// One page of track results, and enough to know whether there is another.
+///
+/// `Vec<TrackSummary>` cannot express "is there more", and something has to: a
+/// bare vector makes a truncated result set indistinguishable from a complete
+/// one, which is the defect this type exists to close.
+///
+/// **`total` is deliberately absent**, though `SearchResult<T>` carries it
+/// (`yandex-music-0.7.0/src/model/search/search_result.rs:5-12`). Measured
+/// anonymously on 2026-08-28: the service stops returning a `tracks` section
+/// after page 99 whatever `total` says — 2000 reachable against 43,588 claimed
+/// for `кино` — and three requests for that one query inside a minute answered
+/// 43,588, 43,460 and 43,152. It is neither a bound on what can be reached nor
+/// stable between two requests, so a caller given it could only compute a false
+/// page count or draw a false "20 of 43,588". A field nobody may trust is worse
+/// than no field.
+///
+/// What replaces it is the short page: a page carrying fewer than [`Self::per_page`]
+/// tracks is the last one. That single rule covers the natural end of a small
+/// result set, a query that matched nothing, and the service's own hard cap —
+/// so no page number is hardcoded here and the wrapper stays correct if the cap
+/// moves.
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    pub tracks: Vec<TrackSummary>,
+    /// The page that was asked for, echoed back so a caller that issued several
+    /// knows which one this is.
+    pub page: u32,
+    /// The page size the *section* reported, never the one `Search::per_page`
+    /// reports. The measurement found the top-level field `null` for
+    /// `type=all` and populated only for `type=track`; the per-section field is
+    /// present whenever the section is, so reading it is total.
+    pub per_page: u32,
+}
+
+/// The page size assumed when the service returns no `tracks` section at all.
+///
+/// An absent section carries no `perPage` to read, and it is the shape the
+/// service produces for a query that matched nothing and for every page past
+/// its cap. Any positive value does the same work here, because the page it
+/// describes is empty and `0 < per_page` is what makes it terminal — the value
+/// is never a divisor and never reaches the request. 20 is what every observed
+/// section reported.
+const ASSUMED_PER_PAGE: u32 = 20;
+
+impl SearchPage {
+    /// Project the response's `tracks` section, present or absent.
+    ///
+    /// Takes the section rather than the whole `Search` so that
+    /// `Search::per_page` is not merely unread but unreachable, and so the
+    /// absent-section case is testable without a network or a fixture.
+    pub(crate) fn from_section(section: Option<SearchResult<Track>>, page: u32) -> Self {
+        match section {
+            Some(section) => Self {
+                tracks: section.results.iter().map(TrackSummary::from).collect(),
+                page,
+                per_page: section.per_page,
+            },
+
+            // Not an error. This is the ordinary ending, and the caller reads
+            // the empty page as terminal by the same rule it reads a short one.
+            None => Self {
+                tracks: Vec::new(),
+                page,
+                per_page: ASSUMED_PER_PAGE,
+            },
         }
     }
 }
@@ -80,5 +152,69 @@ mod tests {
     fn the_scope_reaches_the_request() {
         assert!(path_for("кино", SearchScope::All).contains("&type=all&"));
         assert!(path_for("кино", SearchScope::Tracks).contains("&type=track&"));
+    }
+
+    /// The page the caller asks for is the page the request carries.
+    ///
+    /// The whole defect this change closes was that `SearchOptions::new`
+    /// defaults `page` to `0` and nothing ever moved it, so the parameter was
+    /// built, formatted and sent on every request as a constant. Offline: the
+    /// `Endpoint` trait is public, so the built path is readable without a
+    /// client.
+    #[test]
+    fn the_page_reaches_the_request() {
+        let options = SearchOptions::new(encoded_query("кино"))
+            .page(7)
+            .item_type(SearchScope::All.item_type());
+
+        let path = Endpoint::path(&options).into_owned();
+
+        assert!(path.contains("&page=7&"), "{path}");
+
+        // And the default is still the first page, so a caller asking for
+        // page 0 asks for what the wrapper always used to send.
+        let first = SearchOptions::new(encoded_query("кино"))
+            .page(0)
+            .item_type(SearchScope::All.item_type());
+        assert!(Endpoint::path(&first).contains("&page=0&"));
+    }
+
+    /// A response with no `tracks` section is an empty page, not an error.
+    ///
+    /// This is the behaviour `unwrap_or_default()` gave before the projection
+    /// grew a type, and it must survive: it is the shape the service returns
+    /// for a query that matched nothing and for every page past its cap, and
+    /// the caller's termination rule reads it as the end rather than a failure.
+    #[test]
+    fn an_absent_section_is_an_empty_page_not_an_error() {
+        let page = SearchPage::from_section(None, 4);
+
+        assert!(page.tracks.is_empty());
+        assert_eq!(page.page, 4, "the page asked for is echoed back");
+
+        // Positive, so the short-page rule reads the empty page as terminal.
+        // Never a divisor anywhere, which is what makes assuming it safe.
+        assert!(page.per_page > 0);
+        assert_eq!(page.per_page, ASSUMED_PER_PAGE);
+    }
+
+    /// A present section is projected, and its own `perPage` is what comes
+    /// back — never `Search::per_page`, which the measurement found `null` for
+    /// `type=all`. `from_section` takes the section alone, so the envelope's
+    /// field is not merely unread but unreachable.
+    #[test]
+    fn a_present_section_reports_its_own_page_size() {
+        let section = SearchResult::<Track> {
+            item_type: Some("track".to_string()),
+            total: 43_588,
+            per_page: 20,
+            order: 0,
+            results: Vec::new(),
+        };
+
+        let page = SearchPage::from_section(Some(section), 1);
+
+        assert_eq!(page.per_page, 20);
+        assert_eq!(page.page, 1);
     }
 }

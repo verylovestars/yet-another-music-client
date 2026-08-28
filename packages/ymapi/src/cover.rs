@@ -330,11 +330,13 @@ mod tests {
     async fn probe_what_the_cover_host_serves() {
         let api = crate::client::YMApi::anonymous().expect("a client with no token always builds");
 
-        let Ok(tracks) = api.search("Кино", crate::search::SearchScope::All).await else {
+        // The first page: this probe wants any track with artwork, not a
+        // particular one.
+        let Ok(page) = api.search("Кино", crate::search::SearchScope::All, 0).await else {
             println!("skipped: the search did not answer");
             return;
         };
-        let Some(cover_uri) = tracks.iter().find_map(|track| track.cover_uri.clone()) else {
+        let Some(cover_uri) = page.tracks.iter().find_map(|track| track.cover_uri.clone()) else {
             println!("skipped: no track in the answer named a cover");
             return;
         };

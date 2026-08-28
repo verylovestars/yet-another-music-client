@@ -15,6 +15,12 @@ mod search;
 pub use search::Search;
 #[cfg(test)]
 pub(crate) use search::provisional_detail;
+
+/// Which body form the Search route takes in a given state, for the test that
+/// pins *exactly one scroller per state*. Exported rather than inlined into the
+/// test so `render` and the assertion read the same decision.
+#[cfg(test)]
+pub(crate) use search::{BodyForm, body_form};
 #[cfg(test)]
 pub(crate) fn search_copy() -> &'static [&'static str] {
     search::COPY

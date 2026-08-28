@@ -17,7 +17,7 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::error::ApiError;
 use crate::runtime::run;
-use crate::search::SearchScope;
+use crate::search::{SearchPage, SearchScope};
 use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
@@ -240,23 +240,49 @@ impl YMApi {
     ///
     /// The text is percent-encoded here because this is the only layer that
     /// knows a URL is involved; callers deal in strings a human typed.
+    ///
+    /// **The page is the caller's.** `SearchOptions::new` defaults it to `0`
+    /// (`yandex-music-0.7.0/src/api/search/get_search.rs:17-31`) and this
+    /// wrapper used to leave it there, which is why the application could only
+    /// ever see the first twenty tracks of any result set. It is a parameter
+    /// now, and both wired scopes page identically — `type=all` and
+    /// `type=track` returned the same track ids for pages 0, 1 and 2 when it
+    /// was measured — so one code path serves both.
+    ///
+    /// **`per_page` comes back from the section, not from the envelope.**
+    /// `Search::per_page` (`.../model/search/mod.rs:19-36`) was `null` for
+    /// `type=all` and populated only for `type=track`; the per-section
+    /// `SearchResult<Track>::per_page` was `20` in both, and is present
+    /// whenever the section is.
+    ///
+    /// **`total` is not returned at all**, though the section carries it. It
+    /// bounds nothing the caller can reach — the service omits the `tracks`
+    /// section from page 100 onwards whatever `total` claims — and it is not
+    /// stable between two requests for the same query. [`SearchPage`] records
+    /// the measurement in full.
     pub async fn search(
         &self,
         text: &str,
         scope: SearchScope,
-    ) -> Result<Vec<TrackSummary>, ApiError> {
+        page: u32,
+    ) -> Result<SearchPage, ApiError> {
         let client = self.detached();
         let text = crate::search::encoded_query(text);
 
         run(async move {
             let results = client
-                .search(&SearchOptions::new(text).item_type(scope.item_type()))
+                .search(
+                    &SearchOptions::new(text)
+                        .page(page)
+                        .item_type(scope.item_type()),
+                )
                 .await?;
 
-            Ok(results
-                .tracks
-                .map(|tracks| tracks.results.iter().map(TrackSummary::from).collect())
-                .unwrap_or_default())
+            // An absent section is the ordinary ending, not a failure — the
+            // shape the service returns for a query that matched nothing and
+            // for every page past its cap. `from_section` reads it as an empty
+            // page, which the short-page rule reads as terminal.
+            Ok(SearchPage::from_section(results.tracks, page))
         })
         .await?
     }

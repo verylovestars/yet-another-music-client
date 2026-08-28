@@ -27,7 +27,7 @@ use crate::features::{
     AccountMenu, EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE,
 };
 use crate::model::{
-    self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState,
+    self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, MoreState, PlayState,
     PreferencesStore, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState, Session,
     ShelfState, ThemeMode, WaveState, track_count,
 };
@@ -980,23 +980,41 @@ async fn a_mode_change_publishes_the_palette_and_repaints(cx: &mut TestAppContex
 
 // --- Search ----------------------------------------------------------------
 
-/// What a [`recording_backend`] saw: the query and the scope it went out under.
-type SeenRequests = Rc<RefCell<Vec<(String, ymapi::SearchScope)>>>;
+/// What a [`recording_backend`] saw: the query, the scope it went out under and
+/// the page it asked for. All three, because all three are part of the request
+/// and a test that could not see the page could not tell paging from repetition.
+type SeenRequests = Rc<RefCell<Vec<(String, ymapi::SearchScope, u32)>>>;
 
-/// A backend that records what it was asked for — the query *and* the scope,
-/// since the chip is part of the request — and answers with whatever the test
-/// set. No network: the debounce, the cancellation, the chip and the failure
-/// path are all reachable without one.
+/// The page size every fixture answers at, matching what the service reports.
+///
+/// Fixtures are built against this rather than a literal so the short-page rule
+/// is exercised at the boundary the application will actually meet.
+const FIXTURE_PER_PAGE: u32 = 20;
+
+/// A backend that records what it was asked for — the query, the scope *and*
+/// the page — and answers with whatever the test set. No network: the debounce,
+/// the cancellation, the chip, paging and the failure path are all reachable
+/// without one.
 fn recording_backend(
     answer: impl Fn(String) -> Result<Vec<ymapi::TrackSummary>, ymapi::ApiError> + 'static,
+) -> (SearchBackend, SeenRequests) {
+    paging_backend(move |query, _page| answer(query).map(|tracks| full_page(0, tracks)))
+}
+
+/// The same seam, for a test that cares which page was asked for.
+///
+/// The answer is a whole [`ymapi::SearchPage`], so a test can choose its length
+/// — and therefore whether the page is terminal — independently of its contents.
+fn paging_backend(
+    answer: impl Fn(String, u32) -> Result<ymapi::SearchPage, ymapi::ApiError> + 'static,
 ) -> (SearchBackend, SeenRequests) {
     let seen = Rc::new(RefCell::new(Vec::new()));
 
     let backend = SearchBackend::new({
         let seen = seen.clone();
-        move |query, scope| {
-            seen.borrow_mut().push((query.clone(), scope));
-            let result = answer(query);
+        move |query, scope, page| {
+            seen.borrow_mut().push((query.clone(), scope, page));
+            let result = answer(query, page);
             Box::pin(async move { result })
         }
     });
@@ -1008,8 +1026,47 @@ fn recording_backend(
 fn queries_seen(seen: &SeenRequests) -> Vec<String> {
     seen.borrow()
         .iter()
-        .map(|(query, _)| query.clone())
+        .map(|(query, _, _)| query.clone())
         .collect()
+}
+
+/// The pages a backend was asked for, in the order they were asked.
+fn pages_seen(seen: &SeenRequests) -> Vec<u32> {
+    seen.borrow().iter().map(|(_, _, page)| *page).collect()
+}
+
+/// A page carrying whatever it was given, reported at the service's page size.
+///
+/// Whether it is terminal is then entirely a function of its length, which is
+/// the rule under test.
+fn full_page(page: u32, tracks: Vec<ymapi::TrackSummary>) -> ymapi::SearchPage {
+    ymapi::SearchPage {
+        tracks,
+        page,
+        per_page: FIXTURE_PER_PAGE,
+    }
+}
+
+/// `count` distinct tracks, tagged with the page they came from so an append
+/// can be checked for order and for duplicates rather than only for length.
+fn page_of(page: u32, count: usize) -> ymapi::SearchPage {
+    full_page(
+        page,
+        (0..count)
+            .map(|index| ymapi::TrackSummary {
+                id: format!("{page}-{index}"),
+                title: format!("Трек {page}-{index}"),
+                artists: "Лауд".to_string(),
+                cover_uri: Some(fixture_cover_uri("42")),
+                duration: Some(Duration::from_secs(84)),
+            })
+            .collect(),
+    )
+}
+
+/// The ids on show, in order.
+fn row_ids(state: &SearchState) -> Vec<String> {
+    state.rows().iter().map(|track| track.id.clone()).collect()
 }
 
 fn found(title: &str) -> Vec<ymapi::TrackSummary> {
@@ -1073,7 +1130,7 @@ async fn typing_debounces_into_a_single_request(cx: &mut TestAppContext) {
         "the burst did not collapse into one request for the final query"
     );
     vm.read_with(cx, |vm, _| {
-        assert!(matches!(vm.state(), SearchState::Results(_)));
+        assert!(matches!(vm.state(), SearchState::Results { .. }));
     });
 }
 
@@ -1105,7 +1162,7 @@ async fn a_superseded_search_result_never_renders(cx: &mut TestAppContext) {
     );
     vm.read_with(cx, |vm, _| {
         assert!(
-            matches!(vm.state(), SearchState::Results(_)),
+            matches!(vm.state(), SearchState::Results { .. }),
             "the superseded empty answer overwrote the newer query's results"
         );
     });
@@ -1242,7 +1299,7 @@ async fn pressing_enter_records_history_without_searching_again(cx: &mut TestApp
     );
     vm.read_with(cx, |vm, _| {
         assert!(
-            matches!(vm.state(), SearchState::Results(_)),
+            matches!(vm.state(), SearchState::Results { .. }),
             "the commit disturbed the results"
         );
     });
@@ -1285,8 +1342,10 @@ async fn a_scope_change_re_issues_through_the_same_debounce(cx: &mut TestAppCont
     assert_eq!(
         &*seen.borrow(),
         &[
-            ("хмурый".to_string(), ymapi::SearchScope::All),
-            ("хмурый".to_string(), ymapi::SearchScope::Tracks),
+            // Both at page 0: a chip change is a new search, not an
+            // extension of the old one.
+            ("хмурый".to_string(), ymapi::SearchScope::All, 0),
+            ("хмурый".to_string(), ymapi::SearchScope::Tracks, 0),
         ],
         "the chip did not reach the request exactly once"
     );
@@ -1597,7 +1656,7 @@ async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppC
             "the chip did not survive"
         );
         assert!(
-            matches!(vm.state(), SearchState::Results(_)),
+            matches!(vm.state(), SearchState::Results { .. }),
             "the results did not survive"
         );
     });
@@ -1605,6 +1664,545 @@ async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppC
         seen.borrow().len(),
         issued,
         "returning to the route issued a request of its own"
+    );
+}
+
+// --- Paging ----------------------------------------------------------------
+
+/// How long a [`delayed_backend`] holds an answer for.
+///
+/// Long enough that a test can supersede a request mid-flight and short enough
+/// that advancing the clock past it is one line. The wall clock never runs: the
+/// headless executor's timer is driven by `advance_clock`.
+const SLOW: Duration = Duration::from_secs(10);
+
+/// A backend that holds each answer for a delay the caller chooses per page.
+///
+/// The seam a cancellation test needs: a request can be left in flight while the
+/// test issues the one that supersedes it. The executor comes from the test
+/// rather than from a context inside the closure, which is what lets an answer
+/// be held without blocking anything.
+///
+/// The delay is **per page** rather than fixed, and that is load-bearing. A
+/// cancellation test has to arrange for the superseded answer to come due
+/// *after* the answer that replaced it, or it proves nothing: a stale page that
+/// lands while the new query is still `Pending` is discarded by
+/// `SearchState::extended`'s no-rows guard whether the task was cancelled or
+/// not, and the test would pass against a ViewModel that had never cancelled
+/// anything.
+fn delayed_backend(
+    executor: gpui::BackgroundExecutor,
+    delay: impl Fn(u32) -> Duration + 'static,
+    answer: impl Fn(String, u32) -> Result<ymapi::SearchPage, ymapi::ApiError> + 'static,
+) -> (SearchBackend, SeenRequests) {
+    let seen = Rc::new(RefCell::new(Vec::new()));
+
+    let backend = SearchBackend::new({
+        let seen = seen.clone();
+        move |query, scope, page| {
+            seen.borrow_mut().push((query.clone(), scope, page));
+            let result = answer(query, page);
+            let held = delay(page);
+            let executor = executor.clone();
+
+            Box::pin(async move {
+                executor.timer(held).await;
+                result
+            })
+        }
+    });
+
+    (backend, seen)
+}
+
+/// A delay that outlasts a whole new query, so a page held under it comes due
+/// only after the query that superseded it has already drawn its results.
+fn outlasts_a_new_query(page: u32) -> Duration {
+    if page == 0 { SLOW } else { SLOW * 4 }
+}
+
+/// A page whose ids name the query that produced it, so a test can tell one
+/// query's rows from another's rather than only counting them.
+fn tagged_page(query: &str, page: u32, count: usize) -> ymapi::SearchPage {
+    full_page(
+        page,
+        (0..count)
+            .map(|index| ymapi::TrackSummary {
+                id: format!("{query}-{page}-{index}"),
+                title: format!("Трек {index}"),
+                artists: "Лауд".to_string(),
+                cover_uri: Some(fixture_cover_uri("42")),
+                duration: Some(Duration::from_secs(84)),
+            })
+            .collect(),
+    )
+}
+
+/// Let a debounced search complete against an immediate backend.
+fn settle(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+/// The next page is fetched and appended, in order and without duplicates.
+///
+/// The defect this change closes: `YMApi::search` never called `.page(..)`, so
+/// the application could only ever see the first twenty tracks of a result set
+/// that the service measured at forty thousand.
+#[gpui::test]
+async fn paging_appends_the_next_page_in_order(cx: &mut TestAppContext) {
+    let (backend, seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    settle(cx);
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.state().rows().len(), 20);
+        assert!(
+            matches!(vm.state().more(), Some(MoreState::Available)),
+            "a full first page reported no second one"
+        );
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        let ids = row_ids(vm.state());
+        assert_eq!(ids.len(), 40, "the second page was not appended");
+
+        // In order, page 0 then page 1, and no id twice.
+        assert_eq!(ids[0], "0-0");
+        assert_eq!(ids[19], "0-19");
+        assert_eq!(ids[20], "1-0");
+        assert_eq!(ids[39], "1-19");
+
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "a track was appended twice");
+    });
+
+    assert_eq!(
+        pages_seen(&seen),
+        vec![0, 1],
+        "the backend was not asked for pages 0 and 1 exactly once each"
+    );
+}
+
+/// **A superseded page never appends.** A page in flight when the query changes
+/// is cancelled, so a late answer cannot land on a different query's results.
+///
+/// The mechanism is structural and there is nothing here to check it with: the
+/// page request goes into the same `task` field `run_query` assigns, assigning
+/// that field drops the previous task, and dropping a GPUI task cancels it. This
+/// test passes with no sequence number and no generation counter anywhere in the
+/// source — and fails if the page task is moved into a second field, because
+/// then nothing drops it and the answer lands.
+#[gpui::test]
+async fn a_superseded_page_never_appends(cx: &mut TestAppContext) {
+    let (backend, seen) = delayed_backend(cx.executor(), outlasts_a_new_query, |query, page| {
+        Ok(tagged_page(&query, page, 20))
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + SLOW);
+    cx.run_until_parked();
+
+    // Page 1 goes out and is left in flight, held past the whole of the next
+    // query — so if it were not cancelled it would land *onto* that query's
+    // results rather than harmlessly onto a `Pending` screen.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+    assert_eq!(pages_seen(&seen), vec![0, 1], "page 1 never went out");
+
+    // A different query, while it is still unanswered.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("любовь".to_string(), cx)));
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + SLOW);
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        let ids = row_ids(vm.state());
+        assert_eq!(ids.len(), 20);
+        assert!(
+            ids.iter().all(|id| id.starts_with("любовь-")),
+            "the new query's own results did not arrive: {ids:?}"
+        );
+    });
+
+    // Now past the point the abandoned page would have come due.
+    cx.executor().advance_clock(SLOW * 4);
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        let ids = row_ids(vm.state());
+        assert_eq!(ids.len(), 20, "the superseded page was appended anyway");
+        assert!(
+            !ids.iter().any(|id| id.starts_with("кино-")),
+            "a page for the abandoned query landed on the new one's results"
+        );
+    });
+}
+
+/// The same guarantee across a chip change, which reaches `run_query` by the
+/// same path a query change does. Neither knob can race the other, because
+/// there is only ever one task.
+#[gpui::test]
+async fn a_superseded_page_never_appends_across_a_scope_change(cx: &mut TestAppContext) {
+    let (backend, seen) = delayed_backend(cx.executor(), outlasts_a_new_query, |query, page| {
+        Ok(tagged_page(&query, page, 20))
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + SLOW);
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+    assert_eq!(pages_seen(&seen), vec![0, 1]);
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Tracks, cx);
+        })
+    });
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + SLOW);
+    cx.run_until_parked();
+
+    // The new chip's own results are up. Now past the point the abandoned page
+    // would have come due, had anything been left to deliver it.
+    cx.executor().advance_clock(SLOW * 4);
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.state().rows().len(),
+            20,
+            "the page issued under the old chip landed under the new one"
+        );
+    });
+
+    // Page 0 under `All`, page 1 under `All`, then page 0 again under `Треки` —
+    // a chip change is a new search, not a continuation.
+    assert_eq!(
+        seen.borrow()
+            .iter()
+            .map(|(_, scope, page)| (*scope, *page))
+            .collect::<Vec<_>>(),
+        vec![
+            (ymapi::SearchScope::All, 0),
+            (ymapi::SearchScope::All, 1),
+            (ymapi::SearchScope::Tracks, 0),
+        ]
+    );
+}
+
+/// **A short page is the last page**, and nothing is ever issued after one.
+///
+/// The rule is stated on `per_page` and hardcodes no page number, so it holds
+/// wherever the result set ends and wherever the service decides to stop.
+#[gpui::test]
+async fn a_short_page_ends_the_paging(cx: &mut TestAppContext) {
+    let (backend, seen) =
+        paging_backend(|_, page| Ok(page_of(page, if page == 0 { 20 } else { 6 })));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    settle(cx);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.state().rows().len(), 26);
+        assert!(matches!(vm.state().more(), Some(MoreState::Exhausted)));
+    });
+
+    // The second trigger issues nothing at all: `extend` is a no-op from
+    // `Exhausted`, so a user parked at the end costs no requests however long
+    // they sit there.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        pages_seen(&seen),
+        vec![0, 1],
+        "a request went out after the terminal page"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.state().rows().len(), 26, "the no-op moved the rows");
+        assert!(
+            matches!(vm.state().more(), Some(MoreState::Exhausted)),
+            "the end re-opened itself"
+        );
+    });
+}
+
+/// An empty page is terminal too — and it is *not* `Empty`, which means the
+/// query itself matched nothing. This is the shape the service produces for a
+/// query that has run out, and the rows already fetched must survive it.
+#[gpui::test]
+async fn an_empty_page_is_terminal_without_becoming_empty(cx: &mut TestAppContext) {
+    let (backend, seen) =
+        paging_backend(|_, page| Ok(page_of(page, if page == 0 { 20 } else { 0 })));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    settle(cx);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.state().rows().len(), 20, "an empty page erased the rows");
+        assert!(matches!(vm.state().more(), Some(MoreState::Exhausted)));
+        assert!(
+            !matches!(vm.state(), SearchState::Empty),
+            "a query that ran out was reported as one that matched nothing"
+        );
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+    assert_eq!(pages_seen(&seen), vec![0, 1]);
+}
+
+/// **A failed page 2 does not destroy page 1.** The rows stay, the failure is a
+/// flag on the results rather than the whole-screen failure state, and the retry
+/// asks for the same page again.
+#[gpui::test]
+async fn a_failed_page_keeps_the_rows_and_retries_the_same_page(cx: &mut TestAppContext) {
+    // Flipped by the test once the failure has been observed, so the retry meets
+    // a backend that answers.
+    let healthy = Rc::new(std::cell::Cell::new(false));
+
+    let (backend, seen) = paging_backend({
+        let healthy = healthy.clone();
+        move |_, page| {
+            if page == 0 || healthy.get() {
+                Ok(page_of(page, 20))
+            } else {
+                Err(ymapi::ApiError::Service("503".to_string()))
+            }
+        }
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    settle(cx);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.state().rows().len(),
+            20,
+            "a failed page 2 destroyed page 1"
+        );
+        assert!(matches!(vm.state().more(), Some(MoreState::Failed(_))));
+        assert!(
+            !matches!(vm.state(), SearchState::Failed(_)),
+            "an extension failure became the whole-screen failure body"
+        );
+    });
+
+    healthy.set(true);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry_extension(cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.state().rows().len(), 40, "the retry did not append");
+        assert!(matches!(vm.state().more(), Some(MoreState::Available)));
+    });
+
+    // The *same* page, not the next one: a failure left `page` where it was.
+    assert_eq!(
+        pages_seen(&seen),
+        vec![0, 1, 1],
+        "the retry skipped the page that failed"
+    );
+}
+
+/// A burst of triggers costs one request. The scroll trigger fires on every
+/// frame that comes within a viewport of the end, so the guard rather than the
+/// caller is what keeps that from being a request per frame.
+#[gpui::test]
+async fn a_burst_of_triggers_costs_one_request(cx: &mut TestAppContext) {
+    let (backend, seen) = delayed_backend(cx.executor(), |_| SLOW, |_, page| Ok(page_of(page, 20)));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor()
+        .advance_clock(Duration::from_millis(300) + SLOW);
+    cx.run_until_parked();
+
+    for _ in 0..5 {
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+    }
+    // The page is still in flight, so every trigger after the first met
+    // `MoreState::Loading` and returned.
+    cx.run_until_parked();
+
+    assert_eq!(
+        pages_seen(&seen),
+        vec![0, 1],
+        "five triggers issued more than one page request"
+    );
+
+    cx.executor().advance_clock(SLOW);
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| assert_eq!(vm.state().rows().len(), 40));
+}
+
+/// The per-frame row count stays bounded as the pages accumulate.
+///
+/// This is the only check that catches windowing silently regressing to a full
+/// build, and it is the reason the list is windowed at all: at the service's
+/// reachable ceiling of 2000 rows an un-windowed list would build 18,000 layout
+/// nodes — 1.46× the count that measured 830.70 ms per frame on Collection.
+#[gpui::test]
+async fn the_results_list_builds_a_bounded_number_of_rows(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
+    cx.update(gpui_component::init);
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    let at_20 = search.read_with(cx, |view, _| view.built_rows());
+    assert!(
+        at_20 > 0,
+        "the builder was never asked for a row, so this test is measuring nothing"
+    );
+
+    let mut measured = Vec::new();
+    for target in [10usize, 20] {
+        while vm.read_with(cx, |vm, _| vm.state().rows().len()) < target * 20 {
+            cx.update(|_, cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+            cx.run_until_parked();
+        }
+        measured.push(search.read_with(cx, |view, _| view.built_rows()));
+    }
+
+    let (at_200, at_400) = (measured[0], measured[1]);
+    assert!(
+        at_400 < 60,
+        "the list built {at_400} rows for a viewport that can show about a \
+         dozen — the window bound is gone"
+    );
+    assert_eq!(
+        at_200, at_400,
+        "the loaded rows went from 200 to 400 and the per-frame row count went \
+         from {at_200} to {at_400} — the cost is a function of the data rather \
+         than of the viewport"
+    );
+}
+
+/// Exactly one scroller per state, and the results state's is the list's.
+///
+/// The nested-scroll rule is real and unenforceable by the type system: GPUI's
+/// scroll listener is bubble-phase with no `stop_propagation`, so a
+/// self-scrolling list inside a scrolling ancestor applies one wheel event's
+/// delta twice. What *is* checkable is that the results body goes through the
+/// framing form, which takes no handle and therefore installs no scrolling —
+/// the absence of the handle is the mode, so there is no second flag that could
+/// disagree with this.
+#[gpui::test]
+async fn the_results_body_installs_no_scroll_container_of_its_own(cx: &mut TestAppContext) {
+    use crate::views::{BodyForm, body_form};
+
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
+    cx.update(gpui_component::init);
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    // Idle: the scrolling column, which is the form that *does* scroll.
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(body_form(vm.state()), BodyForm::Column);
+    });
+    assert!(
+        ui::PageContent::new("search-body", &gpui::ScrollHandle::new()).scrolls_itself(),
+        "the column form stopped scrolling, so the five design-length states \
+         have no scroller at all"
+    );
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            body_form(vm.state()),
+            BodyForm::Framed,
+            "the results state kept the scrolling column, so the windowed list \
+             is nested inside a scroller and one notch moves two"
+        );
+    });
+    assert!(
+        !ui::PageContent::framed("search-body").scrolls_itself(),
+        "the framing form grew a scroller of its own"
+    );
+}
+
+/// A new query starts at the top of the new list.
+///
+/// The offset survives a body-form swap by design — it lives on the view, not in
+/// element state — so without an explicit reset a user four hundred rows into
+/// one query would land past the end of a twenty-row one.
+#[gpui::test]
+async fn a_new_query_returns_the_body_to_the_top(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
+    cx.update(gpui_component::init);
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+    let input = cx.update(|_, cx| search.read(cx).input().clone());
+
+    // Typed, so the reset travels the same `Change` path a real keystroke does.
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| input.set_value("кино", window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        search
+            .read(cx)
+            .scroll_to_for_test(gpui::point(gpui::px(0.), gpui::px(-4000.)));
+    });
+    assert_ne!(
+        search.read_with(cx, |view, _| view.scroll_offset_for_test()),
+        gpui::Point::default()
+    );
+
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| input.set_value("любовь", window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        search.read_with(cx, |view, _| view.scroll_offset_for_test()),
+        gpui::Point::default(),
+        "a new query kept the old query's scroll offset"
     );
 }
 

@@ -1,21 +1,23 @@
 use std::time::Duration;
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, px,
+    ParentElement, Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement as _,
+    Styled, Subscription, Window, div, px, size,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{h_flex, v_flex};
+use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    BorderedButton, FilterChip, PROVISIONAL_NOTE, PageContainer, PageContent, PageHeader,
-    SEARCH_PLACEHOLDER, SearchField, ShelfCard, TrackRow, TrailingControl, TypeScaleExt as _,
-    theme,
+    BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, FilterChip, PROVISIONAL_NOTE,
+    PageContainer, PageContent, PageHeader, SEARCH_PLACEHOLDER, SearchField, ShelfCard,
+    TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 use crate::copy::RETRY;
-use crate::model::{self, SearchHistoryEntry, SearchHistoryStore, SearchState};
+use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{PlayerVm, SearchBackend, SearchHistoryVm, SearchVm};
 
 /// Copy the design draws.
@@ -36,6 +38,12 @@ const PROVISIONAL_TITLE: &str = "Пока ищем только треки";
 /// `{}` takes the selected chip's own label, so the body names the filter the
 /// user picked rather than apologising in general.
 const PROVISIONAL_DETAIL: &str = "Фильтр «{}» ещё не готов";
+/// The extension footer's two strings, and the only copy paging adds.
+///
+/// Deliberately not `PENDING`: `"Ищем…"` describes a screen with no rows on it,
+/// and reusing it under twenty visible results would say the wrong thing.
+const MORE_LOADING: &str = "Загружаем ещё";
+const MORE_FAILED: &str = "Не удалось загрузить ещё";
 
 /// The `"Часто ищут"` cards: designed content with no source behind it.
 ///
@@ -69,6 +77,77 @@ const POPULAR_GAP: gpui::Pixels = px(19.);
 /// the numeric scale — the nearest token, `SPACE_XS`, is 7.
 const CHIP_GAP: gpui::Pixels = px(8.);
 
+/// One chip's height (design §11), declared here because the windowed list has
+/// to be told item 0's height in advance and `FilterChip` draws it as a literal
+/// (`packages/ui/src/filter_chip.rs:124`) rather than exporting it.
+///
+/// Restated rather than reached for across the crate boundary because
+/// `packages/ui` is untouched by this change. The test
+/// `the_declared_item_heights_are_the_drawn_geometry` is what ties the two
+/// together and fails if the widget moves.
+const CHIP_HEIGHT: Pixels = px(28.);
+
+/// Item 0's height: the chip row, the `"Треки"` heading, and the gaps the
+/// scrolling column used to draw around them.
+///
+/// Making the chip row an item rather than a sibling above the list is what
+/// keeps the shipped requirement that it scrolls away with the content — and it
+/// is the whole reason this list is `v_virtual_list` and not `uniform_list`,
+/// which would have forced an item that is not row-height outside the scroller
+/// and pinned it.
+///
+/// 28 chips + 19 gap + 18 heading (`TEXT_SECTION_TITLE` is 15 × 1.2) + 19 gap
+/// before the first row = 84.
+const HEADER_HEIGHT: Pixels = px(84.);
+
+/// The extension footer's height, the same in both states it is drawn in.
+///
+/// One declared height, so it is one constant: the loading line and the failure
+/// line with its retry control occupy the same box, and the taller of the two
+/// sets it. The retry control is 8 + 8 padding, a 1 px border either side and a
+/// 17.55 line box — 35.55, so 36 — under the 19 px gap that separates it from
+/// the last row. A footer that drew taller than this would not panic; the
+/// scroll extent would simply drift, which is why it is pinned by a test.
+const FOOTER_HEIGHT: Pixels = px(55.);
+
+/// The windowed list's per-item sizes, and the shape they were built for.
+///
+/// The same memo Collection keeps (`views/collection.rs`), for the same reason:
+/// `v_virtual_list` takes one `Size` per item and derives its item count from
+/// the vector's length, so rebuilding it in `render` would be a row-count-sized
+/// allocation every frame — at the ceiling this list can reach, two thousand of
+/// them. Keeping the inputs beside it is what makes the memo checkable.
+///
+/// Not observable state: nothing but the list reads it, and changing it cannot
+/// change what anything else renders, which is why `render` may refresh it.
+#[derive(Default)]
+struct ItemSizes {
+    rows: usize,
+    footer: bool,
+    sizes: Rc<Vec<Size<Pixels>>>,
+}
+
+impl ItemSizes {
+    /// Sizes for `rows` track rows below the header item, plus the footer when
+    /// there is one — sharing the previous allocation when nothing moved.
+    fn get(&mut self, rows: usize, footer: bool) -> Rc<Vec<Size<Pixels>>> {
+        if self.sizes.is_empty() || self.rows != rows || self.footer != footer {
+            let mut sizes = Vec::with_capacity(rows + 2);
+            sizes.push(size(px(0.), HEADER_HEIGHT));
+            sizes.extend(std::iter::repeat_n(size(px(0.), TRACK_ROW_HEIGHT), rows));
+            if footer {
+                sizes.push(size(px(0.), FOOTER_HEIGHT));
+            }
+
+            self.rows = rows;
+            self.footer = footer;
+            self.sizes = Rc::new(sizes);
+        }
+
+        Rc::clone(&self.sizes)
+    }
+}
+
 /// A row's activation handler, handed to a test that has no element to click.
 #[cfg(test)]
 type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
@@ -91,7 +170,30 @@ pub struct Search {
     player: Entity<PlayerVm>,
     /// Render-local: a scroll position belongs to this instance of the view, and
     /// it is the only thing that carries the offset across a route switch.
-    scroll_handle: ScrollHandle,
+    ///
+    /// **One handle, both body forms.** The results state scrolls through the
+    /// windowed list and the five design-length states scroll through
+    /// `PageContent`'s column, and this serves each: `VirtualListScrollHandle`
+    /// `Deref`s to `ScrollHandle` (`gpui-component-0.5.1/src/virtual_list.rs:74`),
+    /// so `PageContent::new(id, &handle)` compiles unchanged by coercion and
+    /// sending the body back to the top stays one `set_offset` call rather than
+    /// becoming an item-index operation. Element state is dropped for an element
+    /// not rendered last frame, so the offset has to live here to survive a form
+    /// swap at all.
+    scroll_handle: VirtualListScrollHandle,
+    /// Item sizes for the windowed list, memoised on what they describe. See
+    /// [`ItemSizes`]; not observable state.
+    item_sizes: ItemSizes,
+    /// Test-only: how many row items the windowed builder was asked to build on
+    /// the last frame.
+    ///
+    /// Not observable state — nothing reads it but a `#[gpui::test]`, and
+    /// writing it cannot change what anything renders. It exists because the
+    /// window bound is otherwise checkable only by eye: the point of windowing
+    /// is that this number stays small however many pages have accumulated, and
+    /// that is exactly the kind of property that regresses silently.
+    #[cfg(test)]
+    built_rows: std::cell::Cell<usize>,
     /// Retained: dropping it silently stops delivery, and typing would then stop
     /// reaching the ViewModel with nothing reporting it.
     _typing: Subscription,
@@ -147,10 +249,18 @@ impl Search {
             let vm = vm.clone();
             let history = history.clone();
 
-            move |_: &mut Self, input, event: &InputEvent, cx| match event {
+            move |this: &mut Self, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     let query = input.read(cx).value().to_string();
                     vm.update(cx, |vm, cx| vm.query_changed(query, cx));
+
+                    // The list about to render is a different list, so the old
+                    // offset describes nothing — and it survives the swap by
+                    // design, so without this a user four hundred rows into one
+                    // query would land past the end of a twenty-row one.
+                    // Appending never touches the offset; only starting over
+                    // does.
+                    this.reset_scroll();
                 }
 
                 // A commit, not a submit: the debounced search for this exact
@@ -176,9 +286,36 @@ impl Search {
             history,
             input,
             player,
-            scroll_handle: ScrollHandle::new(),
+            scroll_handle: VirtualListScrollHandle::new(),
+            item_sizes: ItemSizes::default(),
+            #[cfg(test)]
+            built_rows: std::cell::Cell::new(0),
             _typing: typing,
         }
+    }
+
+    /// Send the body back to the top, whichever form is in force.
+    ///
+    /// One handle, so one call — and the only place the offset is written, so
+    /// no arriving page and no repaint can move the list under the reader.
+    fn reset_scroll(&self) {
+        self.scroll_handle.set_offset(Point::default());
+    }
+
+    /// Command: the user picked a different chip.
+    ///
+    /// Routed through the view rather than straight to the ViewModel because a
+    /// new scope is a new result set, and the offset that described the old one
+    /// has to go with it.
+    fn scope_changed(&mut self, scope: model::SearchScope, cx: &mut Context<Self>) {
+        self.vm.update(cx, |vm, cx| vm.scope_changed(scope, cx));
+        self.reset_scroll();
+    }
+
+    /// Command: run the current query again, from the failure body's retry.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.vm.update(cx, |vm, cx| vm.retry(cx));
+        self.reset_scroll();
     }
 
     /// The query and its outcome, for a test that drives the route.
@@ -197,6 +334,24 @@ impl Search {
     #[cfg(test)]
     pub(crate) fn input(&self) -> &Entity<InputState> {
         &self.input
+    }
+
+    /// How many row items the windowed builder was asked for on the last frame.
+    #[cfg(test)]
+    pub(crate) fn built_rows(&self) -> usize {
+        self.built_rows.get()
+    }
+
+    /// The body's current scroll offset, for a test that proves a reset.
+    #[cfg(test)]
+    pub(crate) fn scroll_offset_for_test(&self) -> Point<gpui::Pixels> {
+        self.scroll_handle.offset()
+    }
+
+    /// Move the body's offset, so a test has something to prove a reset against.
+    #[cfg(test)]
+    pub(crate) fn scroll_to_for_test(&self, offset: Point<gpui::Pixels>) {
+        self.scroll_handle.set_offset(offset);
     }
 
     /// One history row's activation handler, for a test that fires it without a
@@ -236,7 +391,7 @@ impl Search {
 
         // The chips are drawn in every state, so a scope can be changed with a
         // query active. None is ever disabled, hidden or omitted.
-        let mut children = vec![self.chip_row(scope).into_any_element()];
+        let mut children = vec![self.chip_row(scope, cx).into_any_element()];
 
         match state {
             SearchState::Idle => children.extend(self.discovery_body(&tokens, cx)),
@@ -249,17 +404,12 @@ impl Search {
                     .into_any_element(),
             ),
 
-            SearchState::Results(tracks) => {
-                children.push(
-                    div()
-                        .type_scale(theme::TEXT_SECTION_TITLE)
-                        .text_color(tokens.text_primary)
-                        .child(RESULTS_TITLE)
-                        .into_any_element(),
-                );
-
-                children.push(self.results(&tracks, cx).into_any_element());
-            }
+            // Unreachable in practice: `render` routes the results state to the
+            // windowed body before this is called, because a list whose length
+            // a service response decides may not be built in full. Stated as an
+            // empty arm rather than `unreachable!()` — a panic in `render` takes
+            // the window down, and an empty body is a screen someone can report.
+            SearchState::Results { .. } => {}
 
             SearchState::Empty => {
                 children.push(notice(EMPTY_TITLE, EMPTY_DETAIL.into(), &tokens).into_any_element());
@@ -273,7 +423,7 @@ impl Search {
             ),
 
             SearchState::Failed(_) => {
-                let vm = self.vm.clone();
+                let view = cx.entity();
 
                 children.push(
                     v_flex()
@@ -283,7 +433,7 @@ impl Search {
                         .child(notice(FAILED_TITLE, FAILED_DETAIL.into(), &tokens))
                         .child(BorderedButton::new("search-retry", RETRY).on_click(
                             move |_, _, cx| {
-                                vm.update(cx, |vm, cx| vm.retry(cx));
+                                view.update(cx, |this, cx| this.retry(cx));
                             },
                         ))
                         .into_any_element(),
@@ -295,8 +445,12 @@ impl Search {
     }
 
     /// The six type chips, in the design's order.
-    fn chip_row(&self, active: model::SearchScope) -> impl IntoElement + use<> {
-        let vm = self.vm.clone();
+    fn chip_row(
+        &self,
+        active: model::SearchScope,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let view = cx.entity();
 
         // Scrolls with the body rather than being pinned above it: GPUI has no
         // sticky positioning and no backdrop filter, so pinning would mean an
@@ -304,15 +458,19 @@ impl Search {
         // substitute `page-header` exists to have deleted.
         h_flex()
             .w_full()
+            // Stated rather than left to the chips, because item 0 of the
+            // windowed list is told its height in advance and this is the part
+            // of it the chips contribute.
+            .h(CHIP_HEIGHT)
             .gap(CHIP_GAP)
             .children(model::SearchScope::ALL.iter().copied().map(move |scope| {
-                let vm = vm.clone();
+                let view = view.clone();
 
                 // The label is unique across the row, so it is also the id.
                 FilterChip::new(scope.label(), scope.label())
                     .active(active == scope)
                     .on_click(move |_, _, cx| {
-                        vm.update(cx, |vm, cx| vm.scope_changed(scope, cx));
+                        view.update(cx, |this, cx| this.scope_changed(scope, cx));
                     })
             }))
     }
@@ -463,84 +621,327 @@ impl Search {
         }
     }
 
-    /// The result rows.
+    /// Item 0 of the windowed list: the chip row and the `"Треки"` heading.
     ///
-    /// Un-windowed on purpose: the response is a single un-paged page of roughly
-    /// 20 tracks, so nothing here introduces a self-scrolling child inside the
-    /// route's one scrolling body.
-    fn results(&self, tracks: &[TrackSummary], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Inside the scroller rather than pinned above it, which is the shipped
+    /// requirement and the reason the list is `v_virtual_list`: a uniform-height
+    /// element cannot hold an item that is not row-height, so it would have
+    /// forced this out of the scroll area and back into the pinned-header shape
+    /// `page-header` was created to delete.
+    ///
+    /// Its height is declared as [`HEADER_HEIGHT`], including the gaps around
+    /// it, because the list is told each item's height in advance.
+    fn header_item(
+        &self,
+        scope: model::SearchScope,
+        tokens: &theme::Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        v_flex()
+            .w_full()
+            .h(HEADER_HEIGHT)
+            .gap(ui::BODY_GAP)
+            .child(self.chip_row(scope, cx))
+            .child(
+                div()
+                    .type_scale(theme::TEXT_SECTION_TITLE)
+                    .text_color(tokens.text_primary)
+                    .child(RESULTS_TITLE),
+            )
+            .into_any_element()
+    }
+
+    /// The last item of the windowed list, drawn only while a page is in flight
+    /// or after one failed.
+    ///
+    /// There is no `"Показать ещё"` control here and no footer at all when the
+    /// next page is merely available: the trigger is the scroll, so a button
+    /// would put a click between the user and the rest of their results. When
+    /// the results are exhausted there is nothing left to say, so the list ends
+    /// at its last row.
+    ///
+    /// A failure here is emphatically not the whole-screen failure body: every
+    /// row already fetched stays above it, and the retry asks for the same page
+    /// again rather than starting the query over.
+    fn footer_item(&self, more: &MoreState, tokens: &theme::Tokens) -> AnyElement {
+        let footer = h_flex().w_full().h(FOOTER_HEIGHT).items_center();
+
+        match more {
+            MoreState::Loading => footer
+                .child(
+                    div()
+                        .type_scale(theme::TEXT_BODY)
+                        .text_color(tokens.text_secondary)
+                        .child(MORE_LOADING),
+                )
+                .into_any_element(),
+
+            MoreState::Failed(_) => {
+                let vm = self.vm.clone();
+
+                footer
+                    .gap(theme::SPACE_S)
+                    .child(
+                        div()
+                            .type_scale(theme::TEXT_BODY)
+                            .text_color(tokens.text_secondary)
+                            .child(MORE_FAILED),
+                    )
+                    .child(BorderedButton::new("search-extend-retry", RETRY).on_click(
+                        move |_, _, cx| {
+                            vm.update(cx, |vm, cx| vm.retry_extension(cx));
+                        },
+                    ))
+                    .into_any_element()
+            }
+
+            // No footer is built for these; `has_footer` keeps the item count
+            // and this branch in step, and an empty element is what an
+            // out-of-step frame would draw rather than a panic.
+            MoreState::Available | MoreState::Exhausted => div().into_any_element(),
+        }
+    }
+
+    /// One result row.
+    ///
+    /// `query` is passed in rather than read here because this runs inside the
+    /// windowed list's builder, once per visible row per frame, and reading the
+    /// ViewModel per row would be a borrow per row.
+    fn result_row(&self, track: &TrackSummary, query: Option<&str>) -> impl IntoElement + use<> {
         let player = self.player.clone();
         let history = self.history.clone();
-        let query = self.vm.read(cx).committed_query().map(str::to_string);
+        let query = query.map(str::to_string);
 
-        v_flex().w_full().children(tracks.iter().map(|track| {
-            TrackRow::new(
-                SharedString::from(format!("search-{}", track.id)),
-                track.title.clone(),
-            )
-            .artist(track.artists.clone())
-            .duration(track.duration)
-            // The same widget, the same requested size and the same resolved
-            // URL Collection uses, so a track already seen there is a cache hit
-            // here rather than a second fetch of the same artwork.
-            .cover(
-                track
-                    .cover_uri
-                    .as_deref()
-                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
-            )
-            // A guest's results are not a dead end: activation hands the track
-            // to the player, which then reads the real limit for this session
-            // and offers sign-in if one applies. Search itself never refuses.
-            .on_activate({
-                let player = player.clone();
-                let history = history.clone();
+        TrackRow::new(
+            SharedString::from(format!("search-{}", track.id)),
+            track.title.clone(),
+        )
+        .artist(track.artists.clone())
+        .duration(track.duration)
+        // The same widget, the same requested size and the same resolved
+        // URL Collection uses, so a track already seen there is a cache hit
+        // here rather than a second fetch of the same artwork.
+        .cover(
+            track
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+        )
+        // A guest's results are not a dead end: activation hands the track
+        // to the player, which then reads the real limit for this session
+        // and offers sign-in if one applies. Search itself never refuses.
+        .on_activate({
+            let track = track.clone();
+
+            move |_, _, cx| {
+                // An activation is the strongest available evidence that
+                // the query was the one the user meant, so it commits the
+                // track and the query that produced it.
+                let entry = SearchHistoryEntry::Track {
+                    id: track.id.clone(),
+                    title: track.title.clone(),
+                    artist: track.artists.clone(),
+                    cover_uri: track.cover_uri.clone(),
+                    duration_ms: track
+                        .duration
+                        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+                };
                 let query = query.clone();
+
+                history.update(cx, |history, cx| {
+                    history.record(entry, cx);
+                    if let Some(text) = query {
+                        history.record(SearchHistoryEntry::Query { text }, cx);
+                    }
+                });
+
+                // One command: the metadata the row already has goes up
+                // immediately, and the same call resolves the limit and the
+                // stream behind it. The limit reaches the session from
+                // there, so its notice describes this track rather than the
+                // session in general — and one activation costs one fetch,
+                // not two.
                 let track = track.clone();
+                player.update(cx, |player, cx| player.play_track(track, cx));
+            }
+        })
+    }
 
-                move |_, _, cx| {
-                    // An activation is the strongest available evidence that
-                    // the query was the one the user meant, so it commits the
-                    // track and the query that produced it.
-                    let entry = SearchHistoryEntry::Track {
-                        id: track.id.clone(),
-                        title: track.title.clone(),
-                        artist: track.artists.clone(),
-                        cover_uri: track.cover_uri.clone(),
-                        duration_ms: track.duration.map(|duration| {
-                            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-                        }),
-                    };
-                    let query = query.clone();
+    /// The results body: one windowed list, and the route's only scroller in
+    /// this state.
+    ///
+    /// Built inside [`PageContent::framed`], which installs no scrolling of its
+    /// own — GPUI's scroll listener is bubble-phase with no `stop_propagation`,
+    /// so a self-scrolling list inside a scrolling ancestor would apply one
+    /// wheel event's delta twice. The absence of the handle *is* the mode there,
+    /// so there is no second flag to keep in step with this.
+    fn windowed_results(
+        &mut self,
+        rows: usize,
+        footer: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let sizes = self.item_sizes.get(rows, footer);
+        let scroll = self.scroll_handle.clone();
 
-                    history.update(cx, |history, cx| {
-                        history.record(entry, cx);
-                        if let Some(text) = query {
-                            history.record(SearchHistoryEntry::Query { text }, cx);
-                        }
+        v_virtual_list(
+            cx.entity(),
+            "search-results",
+            sizes,
+            move |this, range, _window, cx| {
+                // Read through rather than capture: this closure outlives the
+                // frame that built it, and the results it should describe are
+                // whichever ones are current when it runs.
+                let state = this.vm.read(cx).state().clone();
+                let scope = this.vm.read(cx).scope();
+                let query = this.vm.read(cx).committed_query().map(str::to_string);
+                let tokens = theme::tokens(cx);
+
+                let tracks = state.rows();
+                let more = state.more().cloned().unwrap_or(MoreState::Exhausted);
+                let items = tracks.len() + 1 + usize::from(has_footer(&more));
+
+                // Test-only, and not observable state: the window bound is what
+                // windowing exists to deliver, and nothing else can see it.
+                // Index 0 is the header and the last may be the footer, so only
+                // the indices between them are rows.
+                #[cfg(test)]
+                this.built_rows.set(
+                    range
+                        .clone()
+                        .filter(|index| *index > 0 && *index <= tracks.len())
+                        .count(),
+                );
+
+                // The paging trigger, and the whole of it. The visible range is
+                // what the windowing element already computes, for every way of
+                // scrolling — a wheel notch, a trackpad flick, a keyboard, and a
+                // scrollbar drag, which emits no wheel event at all and is why
+                // the queue panel's wheel-listener idiom is deliberately not
+                // reused here: `Scrollbar` is implemented for
+                // `VirtualListScrollHandle`, so a user can reach the end of the
+                // loaded rows by a gesture that would never have fired it, and
+                // a trigger only some gestures fire is worse than none.
+                // Expressed in items rather than pixels, so no margin constant
+                // needs tuning.
+                //
+                // Through `cx.defer`: this runs during prepaint, so spawning a
+                // request inline would start work inside the draw phase. The
+                // command's own guard makes a duplicate dispatch from two
+                // consecutive frames harmless — a burst costs one request.
+                if more.is_available() && range.end + range.len() >= items {
+                    let vm = this.vm.clone();
+                    cx.defer(move |cx| {
+                        vm.update(cx, |vm, cx| vm.extend(cx));
                     });
-
-                    // One command: the metadata the row already has goes up
-                    // immediately, and the same call resolves the limit and the
-                    // stream behind it. The limit reaches the session from
-                    // there, so its notice describes this track rather than the
-                    // session in general — and one activation costs one fetch,
-                    // not two.
-                    let track = track.clone();
-                    player.update(cx, |player, cx| player.play_track(track, cx));
                 }
-            })
-        }))
+
+                range
+                    .map(|index| {
+                        if index == 0 {
+                            return this.header_item(scope, &tokens, cx);
+                        }
+
+                        match tracks.get(index - 1) {
+                            Some(track) => {
+                                this.result_row(track, query.as_deref()).into_any_element()
+                            }
+                            None => this.footer_item(&more, &tokens),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        // The padding the scrolling column applies to its children. It lives on
+        // the list so the list's own scrollbar sits at the edge of the card
+        // rather than inside the inset.
+        .px(BODY_PADDING_X)
+        .pb(BODY_PADDING_BOTTOM)
+        .track_scroll(&scroll)
+        .into_any_element()
     }
 }
 
+/// Which form the route's body takes in a given state.
+///
+/// Named, so `render` and the test that pins *exactly one scroller per state*
+/// read the same decision rather than two copies of it that could drift. The
+/// rule is `render-performance`'s, in both directions: the results list has a
+/// length a service response decides and must be windowed, and the other five
+/// bodies are design-length and must not be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BodyForm {
+    /// `PageContent::new`: the body scrolls and every child is built each frame.
+    Column,
+    /// `PageContent::framed`: a frame around one self-scrolling child. Installs
+    /// no scrolling of its own, so the windowed list inside it is the route's
+    /// only scroller and a wheel event's delta is applied once.
+    Framed,
+}
+
+pub(crate) fn body_form(state: &SearchState) -> BodyForm {
+    match state {
+        SearchState::Results { .. } => BodyForm::Framed,
+        SearchState::Idle
+        | SearchState::Pending
+        | SearchState::Empty
+        | SearchState::Failed(_)
+        | SearchState::Provisional => BodyForm::Column,
+    }
+}
+
+/// Whether the extension draws a footer item at all.
+///
+/// One predicate, so the item count, the size vector and the builder cannot
+/// disagree about how many items the list has — and a disagreement there is a
+/// silent drift in the scroll extent rather than a panic.
+fn has_footer(more: &MoreState) -> bool {
+    matches!(more, MoreState::Loading | MoreState::Failed(_))
+}
+
 impl Render for Search {
+    /// The body's *form* is chosen per state here, and that is a deliberate
+    /// exception to the rule `views/page.rs` records.
+    ///
+    /// Only the results list has a length a service response decides, and
+    /// `render-performance` requires exactly that list to be windowed — and
+    /// requires the other five not to be. Idle is a chip row, a history list and
+    /// six constant cards; pending, empty, failure and provisional are a line or
+    /// two apiece. Forcing them through a windowed list to keep one form would
+    /// break the rule in the other direction.
+    ///
+    /// The header is built once for both forms: it carries the search field, so
+    /// this route cannot go through `route_page` / `windowed_route_page`, whose
+    /// header is a bare title. What it does instead is exactly what those two
+    /// do — `PageContent::new` for the scrolling column, `PageContent::framed`
+    /// for the frame around a self-scrolling child — so the route holds one
+    /// scroller in every state and never two.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = PageHeader::new(TITLE).below(SearchField::new(&self.input).tab_index(0));
+
+        let (form, rows, more) = {
+            let state = self.vm.read(cx).state();
+            (body_form(state), state.rows().len(), state.more().cloned())
+        };
+
+        if let (BodyForm::Framed, Some(more)) = (form, more) {
+            let body = self.windowed_results(rows, has_footer(&more), cx);
+
+            return PageContainer::new()
+                .child(header)
+                .child(PageContent::framed("search-body").child(body))
+                .into_any_element();
+        }
+
         let children = self.body(cx);
 
         PageContainer::new()
-            .child(PageHeader::new(TITLE).below(SearchField::new(&self.input).tab_index(0)))
+            .child(header)
+            // `&self.scroll_handle` is a `&VirtualListScrollHandle` and coerces
+            // to the `&ScrollHandle` this takes, so one handle serves both forms
+            // and the offset survives a swap between them.
             .child(PageContent::new("search-body", &self.scroll_handle).children(children))
+            .into_any_element()
     }
 }
 
@@ -635,6 +1036,8 @@ pub(crate) const COPY: &[&str] = &[
     FAILED_DETAIL,
     PROVISIONAL_TITLE,
     PROVISIONAL_DETAIL,
+    MORE_LOADING,
+    MORE_FAILED,
     RETRY,
     PROVISIONAL_NOTE,
     // The first string a user sees, so it belongs in the audit even though the
@@ -692,5 +1095,107 @@ mod tests {
             .collect();
 
         assert_eq!(details.len(), model::SearchScope::ALL.len());
+    }
+
+    /// The two declared item heights are the geometry they are drawn from.
+    ///
+    /// `v_virtual_list` lays each item out at `AvailableSpace::Definite` from
+    /// the declared size, so an item whose real height disagrees is squeezed or
+    /// gapped and the scroll extent drifts — silently, with no panic and no
+    /// warning. This is the same tie `the_declared_row_height_is_the_designed_geometry`
+    /// makes for `ROW_HEIGHT`, and it fails if any part of either box moves.
+    #[test]
+    fn the_declared_item_heights_are_the_drawn_geometry() {
+        // Item 0: the chip row, the gap, the heading, and the gap before the
+        // first row.
+        let heading = theme::TEXT_SECTION_TITLE.leading();
+        assert_eq!(heading, px(18.), "TEXT_SECTION_TITLE is 15 × 1.2");
+        assert_eq!(
+            HEADER_HEIGHT,
+            CHIP_HEIGHT + ui::BODY_GAP + heading + ui::BODY_GAP
+        );
+
+        // The chip row's height is the design's 28 (§11), restated here because
+        // `FilterChip` draws it as a literal and exports nothing.
+        assert_eq!(CHIP_HEIGHT, px(28.));
+
+        // The footer: the gap above it, plus the retry control — 8 + 8 padding,
+        // a 1 px border either side, and a 13 × 1.35 line box rounded up.
+        let button = px(8.) + px(8.) + px(1.) + px(1.) + theme::TEXT_BODY.leading();
+        assert!(button <= px(36.), "the retry control grew past its box");
+        assert_eq!(FOOTER_HEIGHT, ui::BODY_GAP + px(36.));
+
+        // And the loading line fits the same box, which is what lets one
+        // constant describe both states.
+        assert!(theme::TEXT_BODY.leading() <= FOOTER_HEIGHT);
+    }
+
+    /// The vector `v_virtual_list` consumes is one `Size` per item, so
+    /// rebuilding it in `render` would be a row-count-sized allocation on every
+    /// frame — two thousand of them at the depth this list can reach. Pinned on
+    /// pointer identity rather than on contents, because a rebuilt vector with
+    /// the same contents behaves identically and costs.
+    #[test]
+    fn the_size_vector_is_not_rebuilt_per_frame() {
+        let mut memo = ItemSizes::default();
+
+        let first = memo.get(40, false);
+        let second = memo.get(40, false);
+
+        assert!(
+            Rc::ptr_eq(&first, &second),
+            "the size vector was rebuilt for an unchanged list"
+        );
+    }
+
+    /// The item count *is* the vector's length, so it has to be the header, then
+    /// every row, then the footer when there is one. A list told the wrong count
+    /// scrolls to the wrong place.
+    #[test]
+    fn the_size_vector_is_a_header_every_row_and_an_optional_footer() {
+        let mut memo = ItemSizes::default();
+
+        let plain = memo.get(40, false);
+        assert_eq!(plain.len(), 41);
+        assert_eq!(plain[0].height, HEADER_HEIGHT);
+        assert_eq!(plain[1].height, TRACK_ROW_HEIGHT);
+        assert_eq!(plain[40].height, TRACK_ROW_HEIGHT);
+
+        let with_footer = memo.get(40, true);
+        assert!(
+            !Rc::ptr_eq(&plain, &with_footer),
+            "the footer appearing reused sizes that had no room for it"
+        );
+        assert_eq!(with_footer.len(), 42);
+        assert_eq!(with_footer[41].height, FOOTER_HEIGHT);
+    }
+
+    /// A new row count rebuilds, or the list would lay the appended page out at
+    /// the offsets of the page before it.
+    #[test]
+    fn an_appended_page_rebuilds_the_size_vector() {
+        let mut memo = ItemSizes::default();
+
+        let one_page = memo.get(20, false);
+        let two_pages = memo.get(40, false);
+
+        assert!(!Rc::ptr_eq(&one_page, &two_pages));
+        assert_eq!(two_pages.len(), 41);
+    }
+
+    /// Which states draw a footer, in one place — the item count, the size
+    /// vector and the builder all read this, and a disagreement between them is
+    /// a silent drift in the scroll extent.
+    #[test]
+    fn only_a_page_in_flight_or_a_failed_one_draws_a_footer() {
+        assert!(has_footer(&MoreState::Loading));
+        assert!(has_footer(&MoreState::Failed(std::rc::Rc::new(
+            ymapi::ApiError::Service("503".to_string())
+        ))));
+
+        // Nothing to say: the trigger is the scroll, so there is no button
+        // here, and an exhausted list simply ends at its last row.
+        assert!(!has_footer(&MoreState::Available));
+        assert!(!has_footer(&MoreState::Exhausted));
     }
 }
