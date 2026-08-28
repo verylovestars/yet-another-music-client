@@ -26,11 +26,22 @@ pub fn route_page<V: 'static>(
 /// body would apply a single wheel event's delta twice. This variant frames the
 /// body instead of scrolling it.
 ///
-/// Which form a route uses is now a property of the route, not of the frame. It
-/// used to be chosen per frame because an active search query replaced the
-/// route's body with a design-length surface that wanted the scrolling column;
-/// with search on its own route there is nothing left to swap in, so a windowed
-/// list stays windowed in every state that has rows.
+/// Which form a route uses is a property of the route for every route but
+/// Search. It used to be chosen per frame because an active search query
+/// replaced *another* route's body with a design-length surface that wanted the
+/// scrolling column; with search on its own route there is nothing left to swap
+/// in, and Collection's windowed list stays windowed in every state that has
+/// rows.
+///
+/// **Search chooses per state, and the reason is not the old one.** Its results
+/// list is paged, so its length is decided by a service response and
+/// `render-performance` requires it to be windowed — while its idle, pending,
+/// empty, failure and provisional bodies are design-length, and the same
+/// capability requires those *not* to be. Forcing them through a windowed list
+/// to keep one form would break the rule in the other direction. It builds both
+/// forms in its own `render` rather than calling either function here, because
+/// its header carries the search field and these two build a bare title; what
+/// it does with `PageContent` is exactly what they do.
 pub fn windowed_route_page<V: 'static>(
     id: &'static str,
     title: &'static str,

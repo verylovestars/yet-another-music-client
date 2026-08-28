@@ -43,7 +43,7 @@ pub use config::{Config, DEFAULT_DEVICE_NAME};
 pub use cover::{CoverSize, cover_url, fetch_cover};
 pub use error::{ApiError, AuthFailure};
 pub use runtime::run;
-pub use search::SearchScope;
+pub use search::{LAST_SEARCH_PAGE, SearchPage, SearchScope};
 pub use shelf::{LandingResponse, ShelfEntry};
 pub use storage::{StorageError, TokenStore};
 pub use stream::{Activation, StreamQuality, StreamSource};
