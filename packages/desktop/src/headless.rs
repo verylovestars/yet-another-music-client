@@ -1908,6 +1908,58 @@ async fn the_queue_panel_tells_empty_apart_from_still_loading(cx: &mut TestAppCo
     });
 }
 
+/// The player bar reads the queue rows in `render`, so the accessor must hand
+/// out a handle rather than a copy.
+///
+/// Pinned on the refcount because a copying accessor looks identical on screen
+/// and differs only in cost — and it was deep-copying every queued summary and
+/// all of its strings on every frame, whether or not the panel was open. A
+/// play-all over the test account's 1370 liked tracks makes that list 1369
+/// summaries.
+#[gpui::test]
+async fn the_bar_reads_the_queue_rows_without_copying_them(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    *backend.metadata.borrow_mut() = vec![
+        track_with_id("b", Duration::from_secs(180)),
+        track_with_id("c", Duration::from_secs(200)),
+    ];
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(
+                vec!["a".to_string(), "b".to_string(), "c".to_string()].into(),
+                0,
+                cx,
+            );
+        })
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    let first = player.read_with(cx, |player, _| player.queue());
+    let second = player.read_with(cx, |player, _| player.queue());
+
+    assert_eq!(first.len(), 2, "the panel filled in its rows");
+    assert!(
+        std::rc::Rc::ptr_eq(&first, &second),
+        "the queue accessor copied its rows instead of sharing one allocation"
+    );
+
+    // The shape of the render path: one read per frame, and sixty of them cost
+    // sixty refcount bumps rather than sixty copies of the list.
+    let per_frame: Vec<_> = (0..60)
+        .map(|_| player.read_with(cx, |player, _| player.queue()))
+        .collect();
+
+    assert!(
+        per_frame
+            .iter()
+            .all(|rows| std::rc::Rc::ptr_eq(rows, &first)),
+        "a frame got its own copy of the queue rows"
+    );
+}
+
 /// One `w 260` slot with two mutually exclusive occupants: whenever a notice
 /// exists it takes the slot, and the cluster returns when it clears.
 #[gpui::test]

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -133,7 +135,9 @@ fn toolbar(
     // The cluster is absent entirely when there is nothing to play — no dimmed
     // pill, no greyed count.
     let playable = tab.is_implemented() && library.has_playable_rows();
-    let ids: Vec<String> = library.ids().to_vec();
+    // Shared, not copied: the pill needs the whole list, and the state already
+    // holds it behind an `Rc`.
+    let ids = library.queue_ids();
 
     h_flex()
         .w_full()
@@ -218,7 +222,11 @@ fn toolbar(
                                     .child(PLAY_ALL),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let ids = ids.clone();
+                                // A refcount bump. `cx.listener` hands back an
+                                // `Fn`, so the handle cannot be moved out of the
+                                // closure — but cloning an `Rc` is not copying a
+                                // list.
+                                let ids = Rc::clone(&ids);
                                 this.player
                                     .update(cx, |player, cx| player.play_queue(ids, 0, cx));
                             })),
@@ -305,7 +313,12 @@ fn body(
         return two_lines(EMPTY_TITLE, EMPTY_DETAIL, &tokens).into_any_element();
     }
 
-    let ids: Vec<String> = library.ids().to_vec();
+    // One handle for the whole list, shared into every row. This line and the
+    // `Rc::clone` below used to be a `to_vec()` and a per-row deep copy of it:
+    // at 1370 liked tracks that was 1371 copies of a 1370-element `Vec<String>`
+    // — about 1.88 million string allocations — rebuilt on every frame this
+    // page rendered, which while scrolling is every frame.
+    let ids = library.queue_ids();
 
     v_flex()
         .w_full()
@@ -323,7 +336,7 @@ fn body(
                 .iter()
                 .enumerate()
                 .map(|(index, track)| {
-                    let queue = ids.clone();
+                    let queue = Rc::clone(&ids);
                     let unlike_id = track.id.clone();
 
                     TrackRow::new(
@@ -335,7 +348,7 @@ fn body(
                     // Every row here is, by construction, a liked track.
                     .liked(true)
                     .on_activate(cx.listener(move |this, _, _, cx| {
-                        let queue = queue.clone();
+                        let queue = Rc::clone(&queue);
                         this.player
                             .update(cx, |player, cx| player.play_queue(queue, index, cx));
                     }))

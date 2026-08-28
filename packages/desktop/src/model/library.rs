@@ -43,6 +43,23 @@ impl LibraryState {
         }
     }
 
+    /// Every liked id, shared rather than copied.
+    ///
+    /// [`Self::ids`] is for reading — a length, a membership test, an
+    /// assertion. This is for handing the list to the player, which is the one
+    /// thing a view does with it per row. The rows are built in `render`, so a
+    /// view that copied the container instead of sharing it would copy it once
+    /// per row, every frame: at 1370 liked tracks that was 1.88 million string
+    /// allocations a frame. The state already stores an `Rc`, so the correct
+    /// cost here is a refcount bump and nothing else.
+    #[must_use]
+    pub fn queue_ids(&self) -> Rc<[String]> {
+        match self {
+            Self::Loaded { ids, .. } => Rc::clone(ids),
+            _ => Rc::from([]),
+        }
+    }
+
     /// Whether there is anything to play. The actions cluster — the count and the
     /// play-all pill — is absent entirely when there is not, rather than drawn
     /// disabled.
@@ -166,6 +183,64 @@ mod tests {
         LibraryState::Loaded {
             ids: ids.into(),
             rows: Vec::new().into(),
+        }
+    }
+
+    /// The Collection page asks for this list once per row while building rows,
+    /// and it builds rows inside `render`, which runs every frame during a
+    /// scroll. So the accessor must hand out a handle, never a copy.
+    ///
+    /// This is pinned on the refcount rather than on behaviour because a copy
+    /// behaves identically and only costs: at 1370 liked tracks the copying
+    /// version allocated 1371 vectors and roughly 1.88 million strings per
+    /// frame, and nothing about the screen looked wrong.
+    #[test]
+    fn handing_out_the_queue_ids_shares_them_rather_than_copying() {
+        let state = loaded(&["1", "2", "3"]);
+
+        let first = state.queue_ids();
+        let second = state.queue_ids();
+
+        assert!(
+            Rc::ptr_eq(&first, &second),
+            "queue_ids copied the id list instead of sharing one allocation"
+        );
+        assert_eq!(
+            Rc::strong_count(&first),
+            3,
+            "expected the state's own handle plus the two taken here"
+        );
+    }
+
+    /// Taking the handle a thousand times costs a thousand refcount bumps and
+    /// not one allocation. This is the shape of the per-row loop.
+    #[test]
+    fn taking_the_queue_ids_per_row_allocates_nothing() {
+        let state = loaded(&["1", "2", "3"]);
+        let baseline = state.queue_ids();
+
+        let per_row: Vec<Rc<[String]>> = (0..1000).map(|_| state.queue_ids()).collect();
+
+        assert!(
+            per_row.iter().all(|ids| Rc::ptr_eq(ids, &baseline)),
+            "a row got its own copy of the id list"
+        );
+        assert_eq!(
+            Rc::strong_count(&baseline),
+            1002,
+            "expected the state, the baseline handle and one per row"
+        );
+    }
+
+    /// A state with no ids still answers, and answers cheaply.
+    #[test]
+    fn a_state_with_no_library_hands_out_an_empty_handle() {
+        for state in [
+            LibraryState::Idle,
+            LibraryState::Loading,
+            LibraryState::Failed,
+        ] {
+            assert!(state.queue_ids().is_empty());
         }
     }
 
