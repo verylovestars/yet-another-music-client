@@ -81,7 +81,7 @@ Screen  1100×720, fill bg-shell, v_flex gap 10, padding [10,10,10,7], clip
 │  ├─ NavRail  w 72, v_flex, padding [42,0,14,0], items center, justify space_between
 │  │  ├─ Rail Top  v_flex gap 26, items center
 │  │  │  ├─ Logo  icon audio-waveform 28×28, fill logo
-│  │  │  └─ Links  v_flex gap 6  → NavRailItem ×3
+│  │  │  └─ Links  v_flex gap 6  → NavRailItem ×4
 │  │  └─ Avatar  32×32, radius 16, fill logo, centred initials "АК" 12/600
 │  └─ Content Card  fills, radius-xl 14, fill bg-surface, 1px border-hairline, clip
 │     ├─ Header       (§3)
@@ -98,25 +98,62 @@ Screen  1100×720, fill bg-shell, v_flex gap 10, padding [10,10,10,7], clip
 - active: pill fill `surface-raise`, icon `text-primary`
 - idle: pill fill `transparent`, icon `text-secondary`
 
-Icons: Home `house`, Collection `heart`, Settings `settings`.
+Icons: Home `house`, Search `search`, Collection `heart`, Settings `settings`.
 The active state is a **filled pill**, not merely a colour change — see §9.
 
 ---
 
 ## 3. Header + search
 
-Fixed row inside the content card, **not sticky**:
-`h_flex gap 21, padding [16,21], justify space_between, items center`.
+Fixed block inside the content card, **not sticky**. A **column**, not a row:
+`v_flex gap 12, padding [16,21]`, no `justify`, no `items` alignment.
 
-The row measures 64 px on Home/Collection and 54 px on Settings, but that is a *measured*
-height, not a property: all three `Header` frames carry identical padding, gap, alignment and
-the same 260×32 search field. Height is whatever padding plus the tallest child produce — do
-not introduce a header height constant.
+The design draws two header shapes and neither is horizontal. Home, Collection, Settings,
+Account Menu and Home (Dark) hold a `Page Title` and nothing else; Search holds the title
+with its field on the line beneath (§11). A title-only header renders identically under
+either axis — a gap separates siblings and there is one child — so there is one header
+geometry in the code, not a variant per shape and no branch on whether the second slot is
+filled.
 
-- Page Title 18/700 `text-primary`: `"Главное"` / `"Коллекция"` / `"Настройки"`
-- Search field: `260×32`, radius-m 8, fill `bg-sunken`, `h_flex gap 8, padding [0,10]`
-  - icon `search` 15×15 `text-tertiary`
-  - placeholder 12/normal `text-tertiary`: `"Трек, альбом, исполнитель"`
+`gap 12` is a literal, not a token: the spacing scale is 7 / 10 / 14 / 21 / 28 and 12 is on
+none of it. Do **not** write it as `RADIUS_L`, which happens to equal 12 — that is a corner
+radius, and borrowing it would tie the header's spacing to a value that moves for an
+unrelated reason.
+
+Height is whatever padding plus children plus the gaps between them produce — a title-only
+header measures 53.6, Search's measures 101.6 (`16 + 16 + 21.6 + 12 + 36`, the title being
+18 at line-height 1.2). Both are *measured*, not properties: do not introduce a header
+height constant. The scroll area absorbs the difference on its own, because the header is
+`flex_none` and the body is `flex_1`.
+
+- Page Title 18/700 `text-primary`: `"Главное"` / `"Поиск"` / `"Коллекция"` / `"Настройки"`.
+  First child, full width. Not `flex_1` — on a column that would mean vertical growth, and
+  the title shares its line with nothing.
+- The header is **a title alone** on Home, Collection and Settings. Those three `Header`
+  frames hold a `Page Title` and nothing else, and the slot beneath it is empty.
+- Search field: belongs to the **Search route only**, and it is that slot's one filler
+  anywhere in the app. Spans the header's **full width** on its own line (`w_full` — not a
+  fixed 260, and no longer a `flex_1` share of the title's row), `h 36`, radius-m 8, fill
+  `bg-sunken`, `h_flex gap 10, padding [0,12]`
+  - icon `search` 16×16 `text-secondary`, colour set on the glyph itself
+  - placeholder string `"Трек, альбом, исполнитель"`
+  - trailing shortcut chip: `flex_none`, `h 20`, fill `chip-surface`, radius-s 6,
+    padding [0,6], label 11/normal `text-tertiary`, platform-derived — `⌘K` on macOS,
+    `Ctrl+K` elsewhere. Always drawn, including while the field has focus. It is `flex_none`
+    so the input column, not the hint, is what gives way when the **window** is narrow —
+    the title's length cannot cause that any more.
+
+The `.pen` file draws the field's `Query` node at 13/normal `text-tertiary`, and that is
+**not** implementable as written — nor is it a statement about typed text. The drawn field is
+empty, so that node is the placeholder. The editing buffer belongs to `gpui-component`'s
+`Input`: it paints the run in the library's own `foreground`, or `muted_foreground` while the
+buffer is empty, and sizes it from the library's `Size::Medium` rather than from the inherited
+text style. The app switches only that library's light/dark mode and never maps these tokens
+onto its palette, so nothing set on the field's row reaches either value. The chrome above is
+ours and is asserted; the buffer's scale and colour are the library's. Forcing 13 px would
+take a multiplier constant no reader can check and would move the input's own padding and
+height. What survives from the design is the property the library already provides: the
+placeholder is drawn dimmer than typed text.
 
 Replaces the 112 px sticky header. `STICKY_HEADER_HEIGHT` and `PageContent::is_scrolled`
 become dead once this lands.
@@ -264,6 +301,14 @@ root — GPUI has no z-index.
   GPUI has no backdrop-filter, so the sticky mode was painting a flat `content_background`
   substitute. A fixed row removes the substitution entirely; `STICKY_HEADER_HEIGHT` and
   `PageContent::is_scrolled` are then unnecessary.
+  *"title left, search right" and the 64 px are historical (design pass of 2026-08-26); §3
+  and §11 are the current Search header.* The board this section transcribes, `Board - Spec`
+  (`MMuzr`), still carries the original wording, but `Screen - Search` (`G847ny`) was redrawn
+  on 2026-08-28 to stack the field **under** the title, which makes Search's header a column
+  measuring 101.6 rather than a 64 px row. The board and the screen now disagree inside one
+  `.pen`; the screen is the surface §11 cites and the one that is built. Nothing else in this
+  note moved: the header is still fixed rather than sticky, still paints no background
+  substitute, and `STICKY_HEADER_HEIGHT` and `PageContent::is_scrolled` are still gone.
 - Player background `hsla(26, 0.6, 0.6)` becomes `#1f1d1a`. An average-cover-colour bar gives
   unpredictable contrast; a dark bar holds AA against any cover.
 - Progress bar: an `h_flex` of `flex_1` with a filled `div` inside. Needs neither z-index nor sticky.
@@ -277,8 +322,9 @@ root — GPUI has no z-index.
 - No z-index: the account popover is the last child of the root, so it paints on top.
 - `svg()` rasterises to an alpha mask: one `text_color` per glyph; colour inside the file is discarded.
 - A flex child that must shrink needs `min_w_0`. Every text row accounts for this.
-- `packages/ui/assets/icons` holds 17 files. The design needs nine more: `search`, `house`,
-  `repeat`, `volume-2`, `list-music`, `chevron-down`, `user`, `sun-moon`, `audio-lines`.
+- `packages/ui/assets/icons` holds 17 files — historical; §10 is the current inventory. The
+  design needs nine more: `search`, `house`, `repeat`, `volume-2`, `list-music`,
+  `chevron-down`, `user`, `sun-moon`, `audio-lines`.
   `tools/icons/extract.py` writes each to its own file because GPUI cannot resolve `use href`.
   `AppIcon` gains nine variants and `every_icon_resolves_to_an_embedded_file` covers them.
   Two corrections to this note, verified against the tree: the glyph is `volume-2` (as §8 and
@@ -293,10 +339,98 @@ root — GPUI has no z-index.
 
 ## 10. Icon inventory used by the design
 
-`audio-lines`, `audio-waveform`, `heart`, `skip-back`, `skip-forward`, `play`, `pause`,
-`repeat`, `volume-2`, `list-music`, `search`, `chevron-down`, `user`, `globe`, `sun-moon`,
-`log-out`, `house`, `settings`.
+All 23 files in `packages/ui/assets/icons`, which is the same set as `AppIcon`'s variants:
+`arrow-right`, `audio-lines`, `audio-waveform`, `check`, `chevron-down`, `globe`, `heart`,
+`house`, `list-music`, `log-out`, `pause`, `pause-filled`, `play`, `play-filled`, `repeat`,
+`search`, `settings`, `skip-back`, `skip-forward`, `sun-moon`, `user`, `volume-2`, `x`.
 
-Already embedded (17 files): `appearance`, `arrow-right`, `backward-step`, `check`,
-`forward-step`, `globe`, `heart`, `logout`, `music-logo`, `music-note`, `next`,
-`pause-filled`, `pause`, `play-filled`, `play`, `previous`, `settings`.
+One list, not two. `icon.rs`'s `every_embedded_file_has_a_name` iterates the embedded
+directory and fails on any file no `AppIcon` variant reaches, and
+`every_icon_resolves_to_an_embedded_file` fails on any variant with no file, so the directory,
+the enum and this line cannot drift apart — and a second "already embedded" list beside this
+one would only be a copy to forget. The pre-redesign names (`appearance`, `backward-step`,
+`forward-step`, `logout`, `music-logo`, `music-note`, `next`, `previous`) are gone from the
+tree and are not recorded here; §9's transcription is where the old set is on the record.
+
+`x` is the newest, and it is the search-history row's remove control (§11). **Extracted, not
+drawn**: the sprite's `close_xxxs` symbol is a single `fill-rule="evenodd"` path at
+`viewBox="0 0 18 18"` with no clip path, so `tools/icons/extract.py` flattens it with nothing
+attached. The sprite's other two close symbols are unusable here — `close_xs` is 24×24 and
+`close_xxs` carries a `<clipPath>` the extractor would have to pull back in.
+
+---
+
+## 11. Search screen
+
+`Screen - Search` (`G847ny`). Appended as §11 rather than inserted between §3 and §4, where
+the rail order would put it: the section numbers are cited from source comments in both crates
+— `packages/ui/src/theme.rs:75` ("§4.2, §4.3"), `packages/ui/src/track_row.rs` ("design §4.3"),
+`packages/desktop/src/views/settings.rs:17` ("§3") — so renumbering the document would falsify
+every one of those citations. Position in the rail is second; position in this document is
+last. They are unrelated facts.
+
+### Header
+
+The §3 header, which is a **column**: `v_flex gap 12, padding [16,21]`, no `justify`, no
+`items` alignment.
+
+- `Page Title` 18/700 `text-primary` reading `"Поиск"` — first child, full width.
+- The §3 search field on the line **beneath** it, spanning the header's full width
+  (`w_full`). This is the only route that fills that slot, and the slot is named `below`
+  rather than `trailing` because the axis is vertical.
+
+Measured height 101.6 = `16 + 16 + 21.6 + 12 + 36`: padding, the title at 18/1.2, the gap,
+the field. Derived, not a constant. The scroll area gives up the 33.6 that the old horizontal
+row did not need, with no inset anywhere — the header is `flex_none`, the body is `flex_1`.
+
+### Chip row
+
+`h_flex gap 8`, scrolling with the body rather than pinned above it — GPUI has no sticky
+positioning and no backdrop filter, so pinning would mean an opaque absolutely-positioned
+element over scrolling content.
+
+Each chip: `h 28`, radius 14, padding [0,14].
+
+- active: fill `accent`, label 12/600 at `Tokens::light().text_primary` — `accent` is
+  theme-independent, so its foreground has to be too
+- idle: fill `bg-sunken`, label 12/normal `text-secondary`
+
+Six chips, in order: `"Всё"`, `"Треки"`, `"Исполнители"`, `"Альбомы"`, `"Плейлисты"`,
+`"Подкасты"`. All six are selectable and none is disabled, hidden or greyed. Only the first
+two issue a request; the other four render a provisional body naming the chip.
+
+### `"История поиска"`
+
+`v_flex gap 10`. Head is `h_flex justify space_between, items center`: the section title and
+`"Очистить"`. List is `v_flex gap 2` of §4.3 TrackRows at full width, whose trailing control is
+`x` rather than the heart.
+
+A row's second line carries the entry **kind**, not an artist: subtitle `"Запрос"` for a query
+entry, whose title is the query text and which has no duration, or `"Трек"` for an activated
+track, whose title is `"<artist> — <title>"` and which carries the stored duration. The `.pen`
+draws `2:58` beside a `"Запрос"` row; that is mock-up filler and the column is simply absent
+instead, because inventing a duration for a string is worse than omitting one.
+
+The section is **absent, not empty**, when there is no history.
+
+### `"Часто ищут"`
+
+`h_flex gap 19, justify space_between` of six §4.2 ShelfCards at `width 140` — Home's value,
+not the `.pen`'s `fill_container`, because ShelfCard's text column is laid out at an absolute
+width on purpose and `w_full()` triggers a taffy aspect-ratio collapse the component documents.
+
+Every card is provisional and carries `"Пример данных"`, and none is activatable: the vendored
+crate exposes only `get_search` and `get_search_suggestion`, so there is no trending or
+popular-queries endpoint behind this section in any session state. Cards, verbatim:
+`Скриптонит`/`Исполнитель`, `Хиты 2020-х`/`Плейлист`, `Земфира`/`Исполнитель`,
+`Инди-волна`/`Плейлист`, `Aigel`/`Исполнитель`, `Новинки недели`/`Плейлист`.
+
+### Two deliberate deviations from the `.pen`
+
+- **Section titles render at 15/700**, the app's `TEXT_SECTION_TITLE`, not this screen's
+  15/600. Home's shelf titles are already 15/700, and one section-title weight across the app
+  is worth more than fidelity to a one-screen inconsistency.
+- **The `"Все"` link beside `"Часто ищут"` (`w3Aaxk`) is not rendered.** Home's `"Все"` heads a
+  shelf with a real source behind it; this section has no source in any session state, so a
+  second inert affordance on top of six provisional cards would add a dead end and no
+  information.
