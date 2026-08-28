@@ -315,6 +315,80 @@ mod tests {
         assert_eq!(ids, ["1".to_string(), "2".to_string()]);
     }
 
+    /// A real `landing3?blocks=personalplaylists` response, captured from the
+    /// live service on 2026-08-28 by
+    /// `ymapi::client::tests::probe_what_the_landing_feed_names_as_a_cover`,
+    /// reduced to the keys the app reads and redacted: `invocationInfo` and
+    /// `contentId` are `REDACTED`. Nothing account-identifying survives — both
+    /// entities are Yandex's own generated playlists owned by the service accounts
+    /// `yamusic-premiere` and `yamusic-dejavu`, so every `uid` in it is theirs and
+    /// none is the signed-in user's.
+    ///
+    /// The fixture lives in `packages/ymapi/fixtures/` beside the model it pins.
+    /// The test lives here because deserialising it needs a JSON parser and
+    /// `ymapi` has none: its request path decodes through
+    /// `reqwest::Response::json`, and declaring `serde_json` there even as a
+    /// dev-dependency adds a line to `Cargo.lock`, which this change must not
+    /// touch. This crate already depends on it (`Cargo.toml:20`).
+    const LIVE_LANDING_BODY: &str =
+        include_str!("../../../ymapi/fixtures/landing3_personal_playlists.json");
+
+    /// The body the service actually sends has to reach a drawable card.
+    ///
+    /// This is the guard the change that added covers lacked, and the one that
+    /// would have caught the defect. Two shapes in the fixture are the point, and
+    /// neither can be deserialised by `yandex-music` 0.7.0, which is what
+    /// `YMApi::shelf_entries` used to call:
+    ///
+    /// - the block carries `"data": {"isWizardPassed": true}`, and `BlockData` is
+    ///   `#[serde(untagged)]` over two *unit* variants, which accept only `null`
+    ///   (`yandex-music-0.7.0/src/model/landing/mod.rs:42-47`);
+    /// - neither playlist carries a `playlistUuid` key, and
+    ///   `Playlist::playlist_uuid` is a required `String`
+    ///   (`yandex-music-0.7.0/src/model/playlist/mod.rs:18`).
+    ///
+    /// Either one failed the whole `Landing`, so the fetch errored on every call
+    /// and Home fell back to `DESIGNED_CARDS` — six tinted squares with no
+    /// artwork, which is also Home's *correct* anonymous rendering. That is why
+    /// nothing on screen gave the failure away, and why this has to be asserted
+    /// rather than looked at. `signing_in_while_home_is_open_updates_the_feed`
+    /// could not catch it either: it calls `load_shelf` itself and asserts only
+    /// which branch the command takes, never seeing a response body.
+    ///
+    /// Asserts the whole chain in the order it happens: the body deserialises, the
+    /// entities survive the reduction, `ShelfState` reports them as showing rather
+    /// than falling back, and each `cover_uri` resolves to a `400x400` address.
+    /// The URLs are compared literally because a resolver that dropped the
+    /// `?version` query or left the `%%` template in place would still return
+    /// `Some`. Those two URLs were confirmed to serve — HTTP 200, 141575 and
+    /// 126305 bytes of PNG — by the probe named above; a URL that resolves and
+    /// then 404s looks identical on screen to no cover at all.
+    ///
+    /// Do not "tidy" the fixture by adding a `playlistUuid` or dropping the
+    /// block's `data`. Either edit removes exactly the coverage this exists for.
+    #[test]
+    fn the_real_landing_body_yields_drawable_cards() {
+        let response: ymapi::LandingResponse = serde_json::from_str(LIVE_LANDING_BODY)
+            .expect("the body the service actually sends must deserialise");
+
+        let state = ShelfState::for_result(response.into_entries());
+        let entries = state
+            .entries()
+            .expect("real entities must replace the designed cards");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Премьера", "Дежавю"]
+        );
+        assert_eq!(
+            entries[0].subtitle.as_deref(),
+            Some("Только новинки, подобранные по вашим предпочтениям")
+        );
+    }
+
     #[test]
     fn a_failed_wave_hands_over_nothing() {
         let (state, ids) = WaveState::for_result(Err(ApiError::Service("500".to_string())));

@@ -40,7 +40,7 @@ pub use client::YMApi;
 pub use config::{Config, DEFAULT_DEVICE_NAME};
 pub use error::{ApiError, AuthFailure};
 pub use runtime::run;
-pub use shelf::ShelfEntry;
+pub use shelf::{LandingResponse, ShelfEntry};
 pub use storage::{StorageError, TokenStore};
 pub use stream::{Activation, StreamQuality, StreamSource};
 pub use token::AccessToken;
