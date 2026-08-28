@@ -72,7 +72,7 @@ The hero SHALL show the title `"Моя волна"`, the subtitle `"Бескон
 
 ### Requirement: Shelf content follows a declared source precedence
 
-The shelf `"Собрано для вас"` SHALL show six cards. Its content SHALL be chosen by one precedence, in order: the account-bound landing blocks when the session is authenticated and the fetch succeeded; otherwise the six designed placeholder cards. The shelf SHALL always render six card slots regardless of which source supplied them.
+The shelf `"Собрано для вас"` SHALL choose its content by one precedence, in order: the account-bound landing blocks when the session is authenticated and the fetch succeeded; otherwise the six designed placeholder cards. The card count SHALL follow from the source rather than being fixed: when the designed placeholders supply the shelf it renders all six of them, and when the landing feed supplies it the shelf renders exactly as many cards as the feed returned. The two sources SHALL NOT be mixed, and a short block SHALL NOT be topped up to any count.
 
 #### Scenario: Authenticated session with landing blocks
 
@@ -91,8 +91,9 @@ The shelf `"Собрано для вас"` SHALL show six cards. Its content SHA
 #### Scenario: Landing returns fewer than six entities
 
 - **WHEN** an authenticated landing fetch returns fewer than six entities
-- **THEN** the shelf renders the entities it received
-- **AND** the remaining slots are not filled with designed placeholders as though they were real recommendations
+- **THEN** the shelf renders exactly the entities it received, and no more card slots than that
+- **AND** the remaining width is not filled with designed placeholders as though they were real recommendations
+- **AND** the shelf's layout does not distribute a short block as though it were six cards
 
 #### Scenario: The shelf header links onward
 

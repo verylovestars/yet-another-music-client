@@ -30,8 +30,10 @@ value it cannot turn into a URL SHALL return nothing rather than a broken URL.
 
 #### Scenario: The template is written down once
 
-- **WHEN** the workspace is searched for the literal `%%` outside `packages/ymapi`
-- **THEN** there are no hits
+- **WHEN** any package other than `packages/ymapi` is inspected for cover URL construction
+- **THEN** none of them substitutes the template, prepends a scheme, or names a size in a URL
+- **AND** the only occurrences of the literal `%%` elsewhere are prose describing what the
+  resolver does
 
 ### Requirement: Cover bytes are fetched through the crate that already owns the network
 
@@ -243,13 +245,14 @@ evicted by cover pressure.
 
 #### Scenario: One mount
 
-- **WHEN** the workspace is searched for cache mounts
+- **WHEN** the code that ships in a binary is searched for cache mounts
 - **THEN** there is exactly one, on the shell's root element
+- **AND** any further mount exists only in a test that has to draw in order to reach the cache
 
 #### Scenario: Bundled images still render
 
 - **WHEN** an element draws an image that is embedded in the binary rather than fetched — the
-  default avatar, the Plus ring
+  default avatar
 - **THEN** it renders as it does today
 - **AND** it is not evicted to make room for a cover
 
