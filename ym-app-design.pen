@@ -623,44 +623,6 @@
                       "fontFamily": "$font-ui",
                       "fontSize": 18,
                       "fontWeight": "700"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "QzY4C",
-                      "name": "Search",
-                      "width": 260,
-                      "height": 32,
-                      "fill": "$bg-sunken",
-                      "cornerRadius": "$radius-m",
-                      "gap": 8,
-                      "padding": [
-                        0,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "xEhsl",
-                          "name": "Search Icon",
-                          "width": 15,
-                          "height": 15,
-                          "icon": "search",
-                          "library": "lucide",
-                          "fill": "$text-tertiary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "PdYvU",
-                          "name": "Placeholder",
-                          "fill": "$text-tertiary",
-                          "content": "Трек, альбом, исполнитель",
-                          "lineHeight": 1.2,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        }
-                      ]
                     }
                   ]
                 },
@@ -1407,44 +1369,6 @@
                       "fontFamily": "$font-ui",
                       "fontSize": 18,
                       "fontWeight": "700"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "xmvi1",
-                      "name": "Search",
-                      "width": 260,
-                      "height": 32,
-                      "fill": "$bg-sunken",
-                      "cornerRadius": "$radius-m",
-                      "gap": 8,
-                      "padding": [
-                        0,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "OiLpa",
-                          "name": "Search Icon",
-                          "width": 15,
-                          "height": 15,
-                          "icon": "search",
-                          "library": "lucide",
-                          "fill": "$text-tertiary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "vQhgz",
-                          "name": "Placeholder",
-                          "fill": "$text-tertiary",
-                          "content": "Трек, альбом, исполнитель",
-                          "lineHeight": 1.2,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        }
-                      ]
                     }
                   ]
                 },
@@ -2027,47 +1951,6 @@
                       "fontFamily": "$font-ui",
                       "fontSize": 18,
                       "fontWeight": "700"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "e5b7k",
-                      "x": 720,
-                      "y": 16,
-                      "name": "Search",
-                      "enabled": false,
-                      "width": 260,
-                      "height": 32,
-                      "fill": "$bg-sunken",
-                      "cornerRadius": "$radius-m",
-                      "gap": 8,
-                      "padding": [
-                        0,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "G0N18x",
-                          "name": "Search Icon",
-                          "width": 15,
-                          "height": 15,
-                          "icon": "search",
-                          "library": "lucide",
-                          "fill": "$text-tertiary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "vDHV9",
-                          "name": "Placeholder",
-                          "fill": "$text-tertiary",
-                          "content": "Трек, альбом, исполнитель",
-                          "lineHeight": 1.2,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        }
-                      ]
                     }
                   ]
                 },
@@ -2945,44 +2828,6 @@
                       "fontFamily": "$font-ui",
                       "fontSize": 18,
                       "fontWeight": "700"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "X25eW",
-                      "name": "Search",
-                      "width": 260,
-                      "height": 32,
-                      "fill": "$bg-sunken",
-                      "cornerRadius": "$radius-m",
-                      "gap": 8,
-                      "padding": [
-                        0,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "Ar1Ig",
-                          "name": "Search Icon",
-                          "width": 15,
-                          "height": 15,
-                          "icon": "search",
-                          "library": "lucide",
-                          "fill": "$text-tertiary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "VTUp1",
-                          "name": "Placeholder",
-                          "fill": "$text-tertiary",
-                          "content": "Трек, альбом, исполнитель",
-                          "lineHeight": 1.2,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        }
-                      ]
                     }
                   ]
                 },
@@ -4834,44 +4679,6 @@
                       "fontFamily": "$font-ui",
                       "fontSize": 18,
                       "fontWeight": "700"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "Zp60J",
-                      "name": "Search",
-                      "width": 260,
-                      "height": 32,
-                      "fill": "$bg-sunken",
-                      "cornerRadius": "$radius-m",
-                      "gap": 8,
-                      "padding": [
-                        0,
-                        10
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "IH5y1",
-                          "name": "Search Icon",
-                          "width": 15,
-                          "height": 15,
-                          "icon": "search",
-                          "library": "lucide",
-                          "fill": "$text-tertiary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "wOrRL",
-                          "name": "Placeholder",
-                          "fill": "$text-tertiary",
-                          "content": "Трек, альбом, исполнитель",
-                          "lineHeight": 1.2,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 12,
-                          "fontWeight": "normal"
-                        }
-                      ]
                     }
                   ]
                 },
@@ -5432,6 +5239,752 @@
           "descendants": {
             "gao07": {
               "fill": "#2A2926"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "G847ny",
+      "x": 5900,
+      "y": 430,
+      "name": "Screen - Search",
+      "clip": true,
+      "width": 1100,
+      "height": 720,
+      "fill": "$bg-shell",
+      "layout": "vertical",
+      "gap": 10,
+      "padding": [
+        10,
+        10,
+        10,
+        7
+      ],
+      "children": [
+        {
+          "type": "frame",
+          "id": "AbMTC",
+          "name": "Body",
+          "width": "fill_container",
+          "height": "fill_container",
+          "gap": 10,
+          "children": [
+            {
+              "type": "frame",
+              "id": "kElli",
+              "name": "NavRail",
+              "width": 72,
+              "height": "fill_container",
+              "layout": "vertical",
+              "padding": [
+                42,
+                0,
+                14,
+                0
+              ],
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "pDfqh",
+                  "name": "Rail Top",
+                  "layout": "vertical",
+                  "gap": 26,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "MzH6V",
+                      "name": "Logo",
+                      "width": 28,
+                      "height": 28,
+                      "icon": "audio-waveform",
+                      "library": "lucide",
+                      "fill": "$logo"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "bsJKD",
+                      "name": "Links",
+                      "layout": "vertical",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "id": "PnWrS",
+                          "type": "ref",
+                          "ref": "hnt19",
+                          "name": "Home",
+                          "descendants": {
+                            "ymzoS": {
+                              "fill": "$transparent"
+                            },
+                            "JfQyF": {
+                              "icon": "house",
+                              "fill": "$text-secondary"
+                            }
+                          }
+                        },
+                        {
+                          "id": "gWBT0",
+                          "type": "ref",
+                          "ref": "hnt19",
+                          "name": "Search",
+                          "descendants": {
+                            "ymzoS": {
+                              "fill": "$surface-raise"
+                            },
+                            "JfQyF": {
+                              "icon": "search",
+                              "fill": "$text-primary"
+                            }
+                          }
+                        },
+                        {
+                          "id": "AXiUF",
+                          "type": "ref",
+                          "ref": "hnt19",
+                          "name": "Collection",
+                          "descendants": {
+                            "ymzoS": {
+                              "fill": "$transparent"
+                            },
+                            "JfQyF": {
+                              "icon": "heart",
+                              "fill": "$text-secondary"
+                            }
+                          }
+                        },
+                        {
+                          "id": "tF7GX",
+                          "type": "ref",
+                          "ref": "hnt19",
+                          "name": "Settings",
+                          "descendants": {
+                            "ymzoS": {
+                              "fill": "$transparent"
+                            },
+                            "JfQyF": {
+                              "icon": "settings",
+                              "fill": "$text-secondary"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "q9AYFb",
+                  "name": "Avatar",
+                  "width": 32,
+                  "height": 32,
+                  "fill": "$logo",
+                  "cornerRadius": 16,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "FTfgl",
+                      "name": "Initials",
+                      "fill": "$text-primary",
+                      "content": "АК",
+                      "lineHeight": 1,
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ib103",
+              "name": "Content Card",
+              "clip": true,
+              "width": "fill_container",
+              "height": "fill_container",
+              "fill": "$bg-surface",
+              "cornerRadius": "$radius-xl",
+              "stroke": "$border-hairline",
+              "strokeWidth": 1,
+              "strokeAlignment": "inner",
+              "layout": "vertical",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "g60Hz",
+                  "name": "Header",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": [
+                    16,
+                    21
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "SNlkH",
+                      "name": "Page Title",
+                      "fill": "$text-primary",
+                      "content": "Поиск",
+                      "lineHeight": 1.2,
+                      "fontFamily": "$font-ui",
+                      "fontSize": 18,
+                      "fontWeight": "700"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "sVG1I",
+                      "name": "Search Input",
+                      "width": "fill_container",
+                      "height": 36,
+                      "fill": "$bg-sunken",
+                      "cornerRadius": "$radius-m",
+                      "gap": 10,
+                      "padding": [
+                        0,
+                        12
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "Je0Vn",
+                          "name": "Search Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "search",
+                          "library": "lucide",
+                          "fill": "$text-secondary"
+                        },
+                        {
+                          "type": "text",
+                          "id": "GfLpl",
+                          "name": "Query",
+                          "fill": "$text-tertiary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Трек, альбом, исполнитель",
+                          "lineHeight": 1.2,
+                          "fontFamily": "$font-ui",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Y8qXv",
+                          "name": "Hotkey",
+                          "height": 20,
+                          "fill": "$chip-surface",
+                          "cornerRadius": "$radius-s",
+                          "padding": [
+                            0,
+                            6
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "O1MrZ",
+                              "name": "Key",
+                              "fill": "$text-tertiary",
+                              "content": "⌘K",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 11,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "P4Pzz",
+                  "name": "Scroll Area",
+                  "clip": true,
+                  "width": "fill_container",
+                  "height": "fill_container",
+                  "layout": "vertical",
+                  "gap": 19,
+                  "padding": [
+                    0,
+                    21,
+                    21,
+                    21
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "tjCZs",
+                      "name": "Filter Chips",
+                      "width": "fill_container",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "kBmWf",
+                          "name": "Chip Всё",
+                          "height": 28,
+                          "fill": "$accent",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "GWIz2",
+                              "name": "Label",
+                              "fill": "#1A1A1A",
+                              "content": "Всё",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "yEisl",
+                          "name": "Chip Треки",
+                          "height": 28,
+                          "fill": "$bg-sunken",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "VfJLX",
+                              "name": "Label",
+                              "fill": "$text-secondary",
+                              "content": "Треки",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "K6p1E",
+                          "name": "Chip Исполнители",
+                          "height": 28,
+                          "fill": "$bg-sunken",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "z8Bquk",
+                              "name": "Label",
+                              "fill": "$text-secondary",
+                              "content": "Исполнители",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "ni8eQ",
+                          "name": "Chip Альбомы",
+                          "height": 28,
+                          "fill": "$bg-sunken",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "L9h5Qg",
+                              "name": "Label",
+                              "fill": "$text-secondary",
+                              "content": "Альбомы",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "xXUBB",
+                          "name": "Chip Плейлисты",
+                          "height": 28,
+                          "fill": "$bg-sunken",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "p9Ovz",
+                              "name": "Label",
+                              "fill": "$text-secondary",
+                              "content": "Плейлисты",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "W6Ts8v",
+                          "name": "Chip Подкасты",
+                          "height": 28,
+                          "fill": "$bg-sunken",
+                          "cornerRadius": 14,
+                          "padding": [
+                            0,
+                            14
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "a1QZP",
+                              "name": "Label",
+                              "fill": "$text-secondary",
+                              "content": "Подкасты",
+                              "lineHeight": 1,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ynCQw",
+                      "name": "Section - History",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "iJOxx",
+                          "name": "Section Head",
+                          "width": "fill_container",
+                          "justifyContent": "space_between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "xdrdS",
+                              "name": "Section Title",
+                              "fill": "$text-primary",
+                              "content": "История поиска",
+                              "lineHeight": 1.2,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 15,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "tCcSC",
+                              "name": "Clear",
+                              "fill": "$text-tertiary",
+                              "content": "Очистить",
+                              "lineHeight": 1.2,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "DJWXr",
+                          "name": "History List",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 2,
+                          "children": [
+                            {
+                              "id": "XceoA",
+                              "type": "ref",
+                              "ref": "MfHEW",
+                              "name": "History Кино — Группа крови",
+                              "width": "fill_container",
+                              "descendants": {
+                                "q12S4x": {
+                                  "content": "Кино — Группа крови"
+                                },
+                                "Rk1Uk": {
+                                  "content": "Альбом · 1988"
+                                },
+                                "DwoZZ": {
+                                  "icon": "x",
+                                  "fill": "$text-tertiary"
+                                },
+                                "XBvTs": {
+                                  "content": "4:46"
+                                }
+                              }
+                            },
+                            {
+                              "id": "cSF8G",
+                              "type": "ref",
+                              "ref": "MfHEW",
+                              "name": "History Молчат Дома",
+                              "width": "fill_container",
+                              "descendants": {
+                                "q12S4x": {
+                                  "content": "Молчат Дома"
+                                },
+                                "Rk1Uk": {
+                                  "content": "Исполнитель"
+                                },
+                                "DwoZZ": {
+                                  "icon": "x",
+                                  "fill": "$text-tertiary"
+                                },
+                                "XBvTs": {
+                                  "content": "3:12"
+                                }
+                              }
+                            },
+                            {
+                              "id": "b6DFAm",
+                              "type": "ref",
+                              "ref": "MfHEW",
+                              "name": "History плейлист для работы",
+                              "width": "fill_container",
+                              "descendants": {
+                                "q12S4x": {
+                                  "content": "плейлист для работы"
+                                },
+                                "Rk1Uk": {
+                                  "content": "Запрос"
+                                },
+                                "DwoZZ": {
+                                  "icon": "x",
+                                  "fill": "$text-tertiary"
+                                },
+                                "XBvTs": {
+                                  "content": "2:58"
+                                }
+                              }
+                            },
+                            {
+                              "id": "QArmk",
+                              "type": "ref",
+                              "ref": "MfHEW",
+                              "name": "History Дурной вкус — Пластинки",
+                              "width": "fill_container",
+                              "descendants": {
+                                "q12S4x": {
+                                  "content": "Дурной вкус — Пластинки"
+                                },
+                                "Rk1Uk": {
+                                  "content": "Трек"
+                                },
+                                "DwoZZ": {
+                                  "icon": "x",
+                                  "fill": "$text-tertiary"
+                                },
+                                "XBvTs": {
+                                  "content": "3:41"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "zL1Sm",
+                      "name": "Section - Popular",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "lfBht",
+                          "name": "Section Head",
+                          "width": "fill_container",
+                          "justifyContent": "space_between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "z4mKB1",
+                              "name": "Section Title",
+                              "fill": "$text-primary",
+                              "content": "Часто ищут",
+                              "lineHeight": 1.2,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 15,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "w3Aaxk",
+                              "name": "All",
+                              "fill": "$text-tertiary",
+                              "content": "Все",
+                              "lineHeight": 1.2,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "nTSDj",
+                          "name": "Popular Row",
+                          "width": "fill_container",
+                          "gap": 19,
+                          "children": [
+                            {
+                              "id": "n7hwM",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Скриптонит",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Скриптонит"
+                                },
+                                "JzXvG": {
+                                  "content": "Исполнитель"
+                                }
+                              }
+                            },
+                            {
+                              "id": "L9fT7L",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Хиты 2020-х",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Хиты 2020-х"
+                                },
+                                "JzXvG": {
+                                  "content": "Плейлист"
+                                }
+                              }
+                            },
+                            {
+                              "id": "KgJC9",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Земфира",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Земфира"
+                                },
+                                "JzXvG": {
+                                  "content": "Исполнитель"
+                                }
+                              }
+                            },
+                            {
+                              "id": "jzHSJ",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Инди-волна",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Инди-волна"
+                                },
+                                "JzXvG": {
+                                  "content": "Плейлист"
+                                }
+                              }
+                            },
+                            {
+                              "id": "KhzOM",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Aigel",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Aigel"
+                                },
+                                "JzXvG": {
+                                  "content": "Исполнитель"
+                                }
+                              }
+                            },
+                            {
+                              "id": "Mmhsr",
+                              "type": "ref",
+                              "ref": "WE8T1",
+                              "name": "Card Новинки недели",
+                              "width": "fill_container",
+                              "descendants": {
+                                "gCYZ5": {
+                                  "content": "Новинки недели"
+                                },
+                                "JzXvG": {
+                                  "content": "Плейлист"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "S0tJNB",
+          "type": "ref",
+          "ref": "QMoHy",
+          "name": "Player Bar",
+          "width": "fill_container",
+          "descendants": {
+            "gao07": {
+              "fill": "#CBD2C8"
             }
           }
         }
