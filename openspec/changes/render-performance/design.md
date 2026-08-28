@@ -128,7 +128,33 @@ Two separate findings, and neither supports a memory argument for anything:
 1. **The growth is transient graphics memory, fully reclaimed.** The route-churn footprint is GPU/Metal surface memory, not Rust heap. It is returned on idle — 185.6 MB → 77.3 MB with the region count roughly halved — and across the same churn the Rust heap's `MALLOC_SMALL` actually **decreased**. So: not a leak, not the rows, not a font atlas, and nothing a view-layer change is responsible for.
 2. **The original +236 MB / +326 MB magnitude did not reproduce.** Re-run on both surviving binaries, twelve Home↔Collection round trips now show **+0.5 MB RSS** with the same ~+96 MB of benign graphics growth — the same +0.5 MB that Home↔Settings showed all along. The discrepancy against the original measurement is recorded as **unexplained session variance** and is **explicitly not credited to the allocation fix**, which at zero rows loaded is a no-op: the fix removes copies proportional to row count, and the churn measurement had no rows.
 
-The original figure was in any case taken with **zero rows loaded**, so it was never evidence about list length. This document therefore claims **no memory win it can prove**, and windowing is justified on bounded node count and headroom alone.
+The original figure was in any case taken with **zero rows loaded**, so it was never evidence about list length. This document therefore claims **no memory win it can prove**. Windowing rests on the measured frame time in the next section, on bounded node count, and on headroom.
+
+### Element count, measured after the defect was removed
+
+Every layout claim before this one was made while the allocation defect was still in the tree, which is why two of them were withdrawn. This is the first taken with it gone. Debug build, signed in, 1369 rows loaded:
+
+| screen | rows | mean frame | fps |
+| --- | --- | --- | --- |
+| Collection | 1369 | **830.70 ms** | **1.2** |
+| Home | 4 | 10.08 ms | 99.2 |
+
+The first frame after opening Collection was a single **941 ms**. `sample` over the main thread, 4482 samples: **50.3% blocked** in `mach_msg2_trap`, **~49% running**. Of the 2099 samples inside gpui's own frame-duration measure:
+
+| frame component | samples | share of frame |
+| --- | --- | --- |
+| `prepaint` / `layout_as_root` | 1897 | **90.4%** |
+| `taffy::compute_layout` | 1668 | **79.5%** |
+| paint | 78 | 3.7% |
+
+So about **80% of a Collection frame is Taffy laying out the full tree**, the allocation cost has left the profile entirely, and Home at 4 rows is unchanged. That is element count, and it is what windowing removes.
+
+**Caveat that bounds the claim:** gpui's `measure` wraps draw *and* present, so 830.70 ms is not pure CPU — a frame that waits on the display is inside that number. This is why the `sample` running/blocked split is quoted beside it rather than instead of it, and why the 90.4% and 79.5% figures are stated as shares *of the measured frame* rather than as shares of CPU. The 82× gap between 830.70 ms and Home's 10.08 ms is far larger than any present-wait could account for, so the direction is not in doubt; the magnitude is a frame-time figure and should be quoted as one.
+
+Two things follow that are worth stating because earlier revisions got them wrong in both directions:
+
+- **Windowing is now justified on measured frame time**, not only on a node count and a headroom argument. 830.70 ms against 10.08 ms, with 90.4% of the frame in prepaint/layout, is the number.
+- **It was still right not to claim windowing would fix the original freeze.** It would not have: the original freeze was 32.70 ms per frame of allocation, build-independent, and windowing does not touch allocation. Two separate defects on one screen, and the profile could not see the second until the first was gone. That is the whole reason this document is structured as a diagnosis rather than a remedy.
 
 ### What `gpui` 0.2.2 and `gpui_component` 0.5.1 actually provide
 
@@ -266,18 +292,19 @@ So the section stays, framed as comfort, with its costs still measured because a
 *Alternative considered — tell the user to run `cargo run --release`.* Rejected as a non-remedy. It costs the ability to debug the app, makes every edit a full optimised rebuild, and answers "the app I develop against stutters" with "stop developing against it". Note also that it would **not** have fixed the real defect: 32.70 ms per frame is a release number.
 *Alternative considered — `debug = false` / `debug = 1` and `split-debuginfo` tuning.* Excluded from scope: a compile-time optimisation, not a runtime one. Recorded as the obvious follow-up.
 
-### Virtualisation is justified by bounded node count and headroom — not by the 62%, and not by memory
+### Virtualisation is justified by measured frame time, bounded node count and headroom — not by the 62%, and not by memory
 
-What windowing buys, after two of the three original justifications were withdrawn:
+What windowing buys, after two of the original justifications were withdrawn and a better one was measured:
 
-1. **A per-frame element count bounded by the viewport.** Today the `Треки` body builds ~12,330 layout nodes, of which the ~180 in view are the only ones that can be seen. Windowed, the count is a function of window height. This holds in debug and release alike, because it is a statement about what is *built* rather than about what building costs — which is precisely why it survived every reversal in the measurement history.
-2. **Headroom.** 1370 is one test account. The node cost today is linear in library size with no ceiling, and at 10,000 tracks the failure mode is not "slower" — it is 90,000 layout nodes per frame and a metadata fetch of 10,000 titles.
+1. **Measured frame time.** Collection at 1369 rows renders at **830.70 ms a frame (1.2 fps)** against Home's **10.08 ms (99.2 fps)** at 4 rows, with **90.4% of the frame in `prepaint`/`layout_as_root`** and **79.5% in `taffy::compute_layout`**. Paint is 3.7%. This was taken *after* the allocation defect was removed, so it is not confounded by it. It is the strongest justification in this document and the only one measured on the real screen.
+2. **A per-frame element count bounded by the viewport.** The `Треки` body builds ~12,330 layout nodes, of which the ~180 in view are the only ones that can be seen. Windowed, the count is a function of window height. This holds in debug and release alike, because it is a statement about what is *built* rather than about what building costs — which is why it survived every reversal in the measurement history while the timing claims did not.
+3. **Headroom.** 1370 is one test account. The node cost is linear in library size with no ceiling, and at 10,000 tracks the failure mode is not "slower" — it is 90,000 layout nodes per frame and a metadata fetch of 10,000 titles.
 
 **Withdrawn — memory.** An earlier revision cited 444 MB debug / 180 MB release. That footprint reproduces with **zero rows loaded**, so it was never about list length, and it has since been identified as **transient GPU/Metal surface memory reclaimed on idle** while the Rust heap *shrank* across the same churn. The original churn magnitude did not reproduce either. Windowing has no memory claim, and this document makes none.
 
-**Withdrawn — the 62%.** A property of the dev profile, and in any case node count explains at most 44% of even that.
+**Withdrawn — the 62%.** A property of the dev profile, and in any case node count explains at most 44% of even that. Note that the *replacement* figure, 79.5%, is a different measurement of a different thing: taken on the real screen, after the confounding defect was gone, and stated as a share of the measured frame rather than of a thread total.
 
-What windowing does **not** buy, stated so it is never re-claimed: it is not what unblocked the freeze. That was one line of allocation, already fixed, worth 32.70 ms a frame — about 14× the entire release frame budget on Home. Windowing is a bound against a future problem, not a fix for the one that was reported.
+What windowing does **not** buy, stated so it is never re-claimed: **it is not what unblocked the original freeze.** That was 32.70 ms a frame of allocation, build-independent, and windowing does not touch allocation. There were two defects on one screen, and the profiler could not see the second until the first was removed — which is the entire argument for structuring this as a diagnosis rather than a remedy, and the reason this decision was correct to hold its timing claim back until it had one.
 
 *Alternative considered — do nothing about the lists and rely on the profile change.* Rejected on the headroom point and on the queue panel. A profile change makes an unbounded cost cheaper per unit; it does not bound it. And it does not make rows below `overflow_hidden` reachable.
 *Alternative considered — cap the lists instead of windowing them: render the first 200 rows and a "show more" control.* Rejected. It is a user-visible change to a shipped screen, it needs copy this change has promised not to add, and it makes the count in the toolbar disagree with the list beneath it. Windowing is invisible; a cap is a feature.

@@ -57,15 +57,30 @@ That defect is fixed and landed on its own, because it is a bug and not a design
 - **The per-row `format!` calls are 113× cheaper than the id copying and are not worth touching.** Stated explicitly so nobody optimises them later believing they matter.
 - **`views/collection.rs`'s `library.clone()` is cheap** — `LibraryState` derives `Clone` over two `Rc`, so it is two refcount bumps, not a copy of 1370 tracks. No task may propose changing it.
 
+### Element count is now measured, and it is the remaining cost
+
+With the allocation defect gone, the Collection route was profiled again on the debug build, signed in, 1369 rows loaded:
+
+| screen | rows | mean frame | fps |
+| --- | --- | --- | --- |
+| Collection | 1369 | **830.70 ms** | **1.2** |
+| Home | 4 | 10.08 ms | 99.2 |
+
+The first frame after opening Collection was a single **941 ms**. `sample` over the main thread, 4482 samples: 50.3% blocked in `mach_msg2_trap`, ~49% running. Of the 2099 samples inside gpui's own frame-duration measure, **`prepaint` / `layout_as_root` account for 1897 = 90.4% of the frame** and **`taffy::compute_layout` for 1668 = 79.5%**; paint is 78 = 3.7%.
+
+So roughly **80% of a Collection frame is Taffy laying out the full tree**, the allocation cost has vanished from the profile entirely, and Home at 4 rows is unchanged at ~10 ms. That is element count, measured — and it is precisely what windowing removes.
+
+**Caveat, stated because it bounds the claim:** gpui's `measure` wraps draw *and* present, so 830.70 ms is not pure CPU. That is why the `sample` running/blocked split is quoted beside it rather than instead of it: the 90.4% and 79.5% shares are of the measured frame, and the thread was about half blocked.
+
+Two earlier revisions of this document guessed at this and guessed wrong — first that the 62% debug layout share was the cause, then that a build profile was. Both were withdrawn. This is the first layout claim in the document backed by a measurement taken *after* the confounding defect was removed, which is the only condition under which it means anything.
+
 ### What this change is now
 
-With the dominant cost removed, what is left is justified but modest, and the document says so:
-
-- **Virtualisation**, on exactly two merits: a per-frame element count bounded by the viewport instead of by the library, and headroom for accounts larger than 1370. **Not** on the 62%, and **not** on memory.
-- **A live correctness defect.** The player's queue panel (`features/player/player_view.rs:628-701`) renders a `TrackRow` for **every** upcoming track inside a fixed-width absolutely positioned panel with `overflow_hidden()` and no scroll container. Play-all over 1370 liked tracks, open the queue, and it fetches 1369 titles and lays out 1369 rows of which only the first handful are reachable — the rest are laid out and clipped away with no way to scroll to them. Wrong on its own terms, whatever a profiler says.
+- **Virtualisation**, on three merits, one of them now measured: **830.70 ms per frame at 1369 rows against 10.08 ms at 4**, with 90.4% of the frame in prepaint/layout; a per-frame element count bounded by the viewport instead of by the library; and headroom for accounts larger than 1370. **Not** on the original 62%, and **not** on memory.
+- **A live correctness defect.** The player's queue panel renders a `TrackRow` for **every** upcoming track inside a fixed-width absolutely positioned panel with `overflow_hidden()` and no scroll container. Play-all over 1370 liked tracks, open the queue, and it fetches 1369 titles and lays out 1369 rows of which only the first handful are reachable — the rest are laid out and clipped away with no way to scroll to them. Wrong on its own terms, whatever a profiler says.
 - **A diagnosis discipline**, kept as a requirement because this change is the case study for why it is needed.
 
-**The `[profile.dev]` section is not a fix and is no longer offered as one.** It buys 4.3× on a page that already keeps up, and it does nothing whatever to the 32.7 ms. It is retained only as a developer-comfort note.
+**The `[profile.dev]` section is not a fix and is no longer offered as one.** It buys 4.3× on a page that already keeps up, and it did nothing whatever to the 32.7 ms. It is retained only as a developer-comfort note.
 
 ## What Changes
 
@@ -74,7 +89,7 @@ With the dominant cost removed, what is left is justified but modest, and the do
 - **The Collection `Треки` list is windowed** through `gpui_component::v_virtual_list`, chosen over `gpui::uniform_list` and over `gpui_component::list::List` for reasons recorded in `design.md`. The toolbar becomes item 0 of the windowed list rather than a sibling above it, which is what keeps the shipped requirement that the toolbar scrolls out of view with the content — and is only possible because the chosen element admits per-item sizes.
 - **`PageContent` gains a second mode.** A virtualised list owns its own scroll-wheel handling, and GPUI's scroll listeners are bubble-phase with no `stop_propagation`, so nesting one inside `PageContent`'s `overflow_y_scroll` makes both apply the same delta — a double-scroll. `PageContent` therefore becomes either the scrolling column it is today or a non-scrolling frame hosting a self-scrolling child. The contract it owes `page-header` — gap 19, padding [0,21,21,21], clipped to its own bounds, one scroll position per route, preserved across navigation — is unchanged in both modes.
 - **The queue panel is bounded and scrollable.** It stops laying out rows it cannot show. The metadata fetch behind it stops asking for a whole library's worth of titles to fill a panel a few rows tall. This is the one remedy here that is a correctness fix rather than a performance one.
-- **Search results are windowed** by the same rule, because their length is a service response.
+- **Search results are measured and deliberately left alone.** Their length is a service response, so the rule points at windowing — but the response is a single un-paged page, measured at roughly 20 tracks against the live service, which is ~180 layout nodes and fewer than Home builds. Windowing it would require moving the search surface onto the framing form for every route, which is exactly the nesting that produces a double-scroll. The measurement is recorded so the decision can be revisited if the page ever grows or paginates.
 - **The per-item size vector** the windowed list needs is cached behind an `Rc` rather than rebuilt each frame — the one allocation item left, and it exists only because windowing introduces it.
 - **A `[profile.dev]` note, not a remedy.** `opt-level = 1` for workspace crates plus `opt-level = 3` for dependencies is the standard configuration for GPUI/Bevy-class applications and is worth adopting for developer comfort. It is **not** offered as a fix for the freeze: it buys about 4.3× on a page that already keeps up at 10 ms, and it does nothing to the 32.7 ms that was the actual cause. The measurement and cost tasks remain so the adoption is evidence-led, but the framing is comfort, not remedy.
 
@@ -93,7 +108,7 @@ Virtualisation and the queue-panel fix are **separable on purpose**. A reader ma
 - `page-header`: one requirement. *"The scroll area owns the page body"* is restated so the contract it states — spacing, clipping, filling the remaining height, a stable per-route scroll identity that two routes never share — is expressed independently of whether the body is one `overflow_y_scroll` column or a self-scrolling windowed list. Nothing about the header changes; the requirement is widened at the mechanism and unchanged at the guarantee.
 - `collection-library`: two requirements. The toolbar requirement gains the constraint that the toolbar keeps scrolling away with the content, which is now a statement about the windowed list's first item rather than about a sibling in a scrolling column. The tab-and-scroll requirement gains the rule that the list's per-frame element count is bounded by the viewport, and its existing scroll scenarios — reset on tab switch, undisturbed by a batch or an unlike, reset on reload — are restated against a scroll handle that is no longer a plain `ScrollHandle`.
 - `player-bar`: one requirement on the queue panel. It SHALL NOT lay out rows outside its own bounds, and it SHALL be reachable by scrolling rather than clipped. The current rendering is a defect against the restated requirement, not merely slow.
-- `search`: one requirement. The results list is windowed on the same rule as Collection's, because its length is a service response and not a design decision.
+- `search`: one requirement. The results list is stated as bounded by the response rather than by a window, with the measured page size recorded and the condition under which windowing becomes required — the page size, not the presence of a service call.
 - `app-state`: one requirement. *"Render stays cheap"* currently says to avoid expensive computation and unnecessary allocation, which is unfalsifiable. It gains teeth: no per-item clone of a whole-collection container, shared collections crossing into a command by refcount rather than by deep copy, and derived per-frame data proportional to the collection cached rather than rebuilt.
 
 ## Impact
@@ -109,7 +124,7 @@ Virtualisation and the queue-panel fix are **separable on purpose**. A reader ma
   - `views/collection.rs`: the toolbar and the track list move into one windowed list. The id-copying defect here is **already fixed** and is not this change's work.
   - `views/page.rs`: `route_page` gains the variant that lets a route own its own scrolling.
   - `features/player/player_view.rs`: the queue panel is bounded and scrollable.
-  - `features/search/search_bar.rs`: the results list is windowed.
+  - `features/search/search_bar.rs`: **unchanged.** It was audited for a whole-collection copy on the render path and was already correct — `SearchState::Results` holds `Rc<[TrackSummary]>`.
   - `viewmodel/player_vm.rs`: `load_queue_metadata` stops fetching a whole library to fill a panel. `play_queue` already takes the id list by refcount — landed separately.
   - `viewmodel/collection_vm.rs`: caches the per-item size vector behind an `Rc` so it is not rebuilt per frame.
   - `model/library.rs`: unchanged by this change. `ids` and `rows` are already `Rc<[..]>`, and `queue_ids()` — the shared accessor the landed fix added — is what the row loop uses. **`library.clone()` in `render` is two refcount bumps and no task may propose changing it.**

@@ -4,11 +4,13 @@
 
 While the query is non-empty, the route's scroll area SHALL render the search state in place of the route's own children. When the query becomes empty, the route's own body SHALL be restored. The header, the field and the caret SHALL remain in place throughout.
 
-The results list's length is decided by a service response rather than by the design, so it SHALL be windowed: the rows built in one frame SHALL be bounded by the height available to display them and SHALL NOT grow with the number of results the service returned. The heading above the results, and the pending, empty and failure renderings, SHALL stay outside that window — each is a fixed amount of content and windowing it would add machinery for no bound.
+The results list's length is decided by a service response, but that response is a **single un-paged page** — measured at roughly 20 tracks against the live service — so its cost is already bounded and it SHALL NOT be windowed. At ~20 rows the list builds on the order of 180 layout nodes, fewer than the Home route builds from its own design-fixed content.
 
-Activating a result from any scroll position SHALL hand the player the track that row represents. A windowed list addresses its rows by index into the result set, so an off-by-one between the built window and the underlying results would silently start the wrong track; the correspondence between a visible row and its result SHALL therefore be exact at every scroll position.
+The reason this is stated rather than left implicit: the search surface renders **inside** the route's scrolling body. A windowed list there would have to move that body to the non-scrolling framing form for every route, and a self-scrolling list inside a scrolling ancestor is the bubble-phase double-scroll this capability's sibling requirements forbid. Bounding 180 nodes is not worth introducing that.
 
-Everything else in this requirement is unchanged: what replaces what, when the body is restored, the treatment of whitespace, the reuse of the designed track row, and the discarding of the query on navigation.
+If the search response ever gains paging, or its page grows past the bound the `render-performance` capability sets, the results list SHALL be windowed on the same rule as any other service-length list. The condition is the page size, not the presence of a service call.
+
+Activating a result from any scroll position SHALL hand the player the track that row represents.
 
 #### Scenario: Body is replaced, not pushed down
 
@@ -41,21 +43,34 @@ Everything else in this requirement is unchanged: what replaces what, when the b
 - **THEN** the query and its results are discarded with that route
 - **AND** the destination route shows its own body and an empty field
 
-#### Scenario: The results list is windowed
+#### Scenario: The results list is bounded by the response, not by a window
 
-- **WHEN** a query returns more results than fit the available height
-- **THEN** the rows built in one frame are bounded by that height
-- **AND** the bound does not change when the service returns several times as many results
+- **WHEN** a query returns a full page of results
+- **THEN** every result is built directly, with no windowing machinery
+- **AND** the row count is bounded because the response is a single un-paged page
+- **AND** the measured page size is recorded so the decision can be revisited if it changes
 
-#### Scenario: The non-result states are not windowed
+#### Scenario: The search surface is never nested inside a scrolling ancestor as a self-scrolling list
+
+- **WHEN** the search surface replaces a route's body
+- **THEN** it renders inside that route's scrolling body as ordinary children
+- **AND** it introduces no scroll container of its own
+- **AND** one scroll gesture over the results moves them by one gesture's worth
+
+#### Scenario: A larger page would change the decision
+
+- **WHEN** the search response is observed to paginate, or to return a page beyond the per-frame element budget
+- **THEN** the results list is windowed on the same rule as any other service-length list
+- **AND** the change is justified by the new measurement rather than by the presence of a service call
+
+#### Scenario: The non-result states are built directly too
 
 - **WHEN** the search state is pending, empty or failed
 - **THEN** that rendering is built directly
-- **AND** no windowing machinery is applied to it
 - **AND** the results heading is likewise built directly
 
 #### Scenario: Activating a row from any scroll position starts that row's track
 
 - **WHEN** the user scrolls the results and activates a row part-way down the list
 - **THEN** the track handed to the player is the one that row displays
-- **AND** it is not the track at the same offset within the built window
+- **AND** it is not the track at the same offset within any subrange
