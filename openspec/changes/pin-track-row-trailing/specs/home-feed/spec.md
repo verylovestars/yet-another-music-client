@@ -4,7 +4,7 @@
 
 `ShelfCard` and `TrackRow` SHALL live in `packages/ui` and SHALL be reusable by other routes. They SHALL take their data through a builder API, report each distinct user intent through its own callback, and hold no ViewModel and no domain state. Their text column SHALL be allowed to shrink, and both SHALL have a hover state. Audio decode and output remain a non-goal, so activating either SHALL set player state through a ViewModel command and SHALL NOT be expected to produce sound.
 
-A `TrackRow`'s trailing edge SHALL be declared rather than derived, for the same reason its height is: the widget states its height in advance so a windowed list cannot be given a row that disagrees with it, and it SHALL likewise state the width of its duration slot so a control the user aims at does not move between rows. The duration SHALL occupy a reserved slot of at least `DURATION_SLOT` — five tabular figure cells at the small type scale, which covers every duration from `0:00` to `99:59` — and that slot SHALL be rendered whether or not the row carries a duration. The duration text SHALL be right-aligned within the slot. The reservation SHALL be a minimum and not a cap: a duration wider than the reservation SHALL widen its own row's slot rather than be truncated, clipped, or painted over the control beside it. The reservation SHALL be a property of the row and SHALL NOT depend on which trailing control the row draws, so a list mixing rows that carry durations with rows that do not aligns.
+A `TrackRow`'s trailing edge SHALL be declared rather than derived, for the same reason its height is: the widget states its height in advance so a windowed list cannot be given a row that disagrees with it, and it SHALL likewise state the width of its duration slot so a control the user aims at does not move between rows. The duration SHALL occupy a reserved slot of at least `DURATION_SLOT`, whose width SHALL be at least that of the widest `mm:ss` string the app's own font can draw at the small type scale, so that every duration the widget renders fits the reservation without widening it; and that slot SHALL be rendered whether or not the row carries a duration. The duration text SHALL be right-aligned within the slot. The reservation SHALL be a minimum and not a cap: a duration wider than the reservation SHALL widen its own row's slot rather than be truncated, clipped, or painted over the control beside it. The reservation SHALL be a property of the row and SHALL NOT depend on which trailing control the row draws, so a list mixing rows that carry durations with rows that do not aligns.
 
 The trailing control itself needs no declared box, because it is already a fixed-size glyph in a non-flexing element and every control the row offers is the same size.
 
@@ -55,7 +55,7 @@ The trailing control itself needs no declared box, because it is already a fixed
 
 #### Scenario: A duration wider than the reservation is drawn in full
 
-- **WHEN** a row carries a duration longer than `99:59`
+- **WHEN** a row carries a duration whose rendered string is wider than the reservation
 - **THEN** the duration is rendered complete, neither truncated nor clipped
 - **AND** that row's slot widens to hold it, moving only that row's trailing control
 - **AND** every other row in the list keeps its trailing position

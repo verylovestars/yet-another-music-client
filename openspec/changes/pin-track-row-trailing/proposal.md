@@ -18,22 +18,33 @@ and `features/player/player_view.rs:737`; search history goes further and passes
 `duration_ms.map(Duration::from_millis)` (`views/search.rs:412`), where a query entry has no
 duration at all by design (`openspec/specs/search/spec.md:355`). A row whose duration is `None`
 draws no duration element, so its trailing control sits further right by the duration's width **plus
-one `SPACE_M`** — at least 45 px of displacement between two adjacent rows.
+one `SPACE_M`** — between 35 and 48 px of displacement between two adjacent rows.
 
-**The second half of the diagnosis needs correcting.** The claim that Inter is proportional and so
-`"1:24"`, `"0:09"` and `"10:00"` are three different widths is **false for the font this app ships**.
-Reading `hmtx` out of `packages/ui/assets/fonts/Inter-Regular.ttf` — the family named at
-`packages/ui/src/theme.rs:15` and installed at `packages/desktop/src/main.rs:334` — every digit
-**and the colon** advance 1344/2048 em, i.e. exactly 7.875 px at the `TEXT_SMALL` size of 12
-(`theme.rs:85`). Inter's figures are tabular by construction and no `font-feature-settings` is
-needed. So `"0:09"`, `"1:24"` and `"9:59"` are all 31.5 px, pixel for pixel.
+**The duration text has no fixed width, and Inter's figures are proportional.** An earlier revision
+of this document claimed the opposite in bold — that every digit and the colon advance 1344/2048 em,
+so `"0:09"` and `"1:24"` were the same width. **That claim was wrong**, and it is recorded here
+rather than deleted, because it was wrong in the direction that would have removed a real cause from
+the diagnosis. It came from a hand-rolled `cmap` format-4 walk whose `idRangeOffset` arithmetic
+returned one constant glyph id for every character, so eleven lookups reported one glyph's advance
+eleven times. Read correctly — `packages/ui/assets/fonts/Inter-Regular.ttf`, the family named at
+`packages/ui/src/theme.rs:15` and installed at `packages/desktop/src/main.rs:334`, `unitsPerEm`
+2048, advances from `hmtx` through the best `cmap` — the figures are:
 
-What does vary is **glyph count**: `"9:59"` is 4 cells (31.5 px), `"10:00"` is 5 (39.375 px), and a
-two-hour mix at `"128:04"` is 6 (47.25 px). The duration is right-anchored by the row's edge, so
-that variation still lands on its **left** edge, which is exactly where the trailing control sits —
-the conclusion survives, the mechanism was misidentified. Drift between a `4:11` row and a `10:00`
-row is ~8 px, and between either and a `None` row is ~45 px. The 8 px case is invisible until it is
-pointed out; the 45 px case is a control the user misses.
+| glyph | `0` | `1` | `2` | `3` | `4` | `5` | `6` | `7` | `8` | `9` | `:` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| advance | 1292 | 833 | 1249 | 1265 | 1323 | 1215 | 1270 | 1159 | 1267 | 1270 | 590 |
+
+A span of 833 to 1323 — `1` is 63% the width of `4`. Inter does carry a `tnum` feature in `GSUB`,
+but it is opt-in and nothing in `packages/` requests it: `font_features`, `FontFeatures` and `tnum`
+all grep to nothing, so the proportional defaults are what render.
+
+So **both** original causes are real. At `TEXT_SMALL`'s 12 px (`theme.rs:85`) the strings measure
+`4:11` 20.97, `1:24` 23.41, `3:41` 23.50, `9:59` 25.46, `0:09` 26.04, `0:00` 26.17, `10:00` 31.05,
+`99:59` 32.90, `44:44` 34.47, `128:04` 38.40 — so **5.20 px of drift between two four-glyph
+durations** (`0:00` against `4:11`) before glyph count enters into it at all, and 13.50 px between
+`4:11` and `44:44`. The duration is right-anchored by the row's edge, so every one of those
+differences lands on its **left** edge, which is exactly where the trailing control sits. The
+few-pixel cases are invisible until pointed out; the durationless case is a control the user misses.
 
 ## What Changes
 
@@ -42,9 +53,10 @@ pointed out; the 45 px case is a control the user misses.
   told the row's height in advance so nothing may move it vertically, and the same argument says a
   control the user aims at may not move horizontally. The slot is rendered on **every** row,
   duration or not, so the trailing control's *x* is a constant within a list.
-- **The slot is a minimum, not a cap.** It reserves the full `mm:ss` range up to `99:59` and lets the
-  rare longer string widen it, rather than truncating a duration or clipping one. `design.md`
-  records why, with the alternatives that were rejected.
+- **The slot is a minimum, not a cap.** Forty px is the widest `mm:ss` the shipped font can draw
+  (`44:44`, 34.47 px) plus ~16% headroom, so it holds every duration the app renders; a string wider
+  than that widens its own row's slot rather than being truncated or clipped. `design.md` records
+  why, with the alternatives that were rejected.
 - **The reservation is keyed on the row, not on the trailing control.** `TrailingControl::Remove`
   rows get it too, because search history mixes duration-carrying track rows with durationless query
   rows in one list (`views/search.rs:390-420`) — the `x` drifts exactly as the heart does.
@@ -53,9 +65,10 @@ pointed out; the 45 px case is a control the user misses.
   (`track_row.rs:421`); a second constraint on it would be redundant, and saying so is the decision.
 - **Two tests pin the new constant** in `track_row.rs`'s existing `mod tests`
   (`track_row.rs:381-522`), in the shape of `the_declared_row_height_is_the_designed_geometry`
-  (`track_row.rs:398`) — one tying `DURATION_SLOT` to the glyph budget and the type scale it is
-  computed from, one pinning `format_duration`'s output length so the budget's premise cannot
-  silently change.
+  (`track_row.rs:398`) — one deriving the bound from the **shipped font's own advances** rather than
+  from a hard-coded width, so the constant cannot drift from the file it was measured against, and
+  one pinning `format_duration`'s output length so a change there fails beside the constant it would
+  invalidate.
 - **One headless test asserts the geometry rather than the constant.** `gpui::VisualTestContext`
   exposes `debug_bounds(selector)` (`gpui-0.2.2/src/app/test_context.rs:809`) fed by
   `InteractiveElement::debug_selector` (`gpui-0.2.2/src/elements/div.rs:704-711`, recorded during
@@ -109,10 +122,10 @@ untouched — no endpoint, no DTO, no audio path.
 - **`packages/desktop`** — `src/headless.rs` only: one new `#[gpui::test]`. `views/collection.rs`,
   `views/search.rs` and `features/player/player_view.rs` are read for the `None` audit and are not
   edited.
-- **Visible change, stated so it is not mistaken for a regression:** on rows whose duration is 4
-  glyphs (`4:11`) the trailing control moves **left** by up to 8 px, and on rows with no duration it
-  moves left by the full reservation plus one gap. That is the fix, not a side effect. Rows at
-  `10:00`–`99:59` are pixel-identical to today.
+- **Visible change, stated so it is not mistaken for a regression:** every trailing control moves
+  **left**, by 5.53 px on a `44:44` row up to 19.03 px on a `4:11` row, and by 54 px on a row with no
+  duration. The drift that was spread across the list is collected into one alignment; that is the
+  fix, not a side effect.
 - **Depends on** nothing unlanded. It modifies three shipped capabilities and adds none.
 - **Out of scope:** the row's vertical geometry, the like mutation, cover loading, virtualisation
   (`render-performance` owns it), and any new user-visible string — this change introduces none.

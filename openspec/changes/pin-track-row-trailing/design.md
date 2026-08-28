@@ -59,38 +59,72 @@ Constraints that shape everything below, all of them GPUI's rather than the desi
 
 ## Decisions
 
-### 1. The diagnosis is corrected: it is glyph count and a missing element, not proportional figures
+### 1. Both original causes are real: proportional figures **and** a missing element
 
-The original report named two causes; the measurement supports one and a half. Reading `hmtx`
-directly out of `packages/ui/assets/fonts/Inter-Regular.ttf` — the family `theme.rs:15` names and
-`packages/desktop/src/main.rs:334` installs — the advance of every digit `0`–`9` **and of the colon**
-is 1344 units against a 2048 `unitsPerEm` head, i.e. **7.875 px at `TEXT_SMALL`'s 12 px**
-(`theme.rs:85`). Inter ships tabular-width figures by default; no `font_features` call is needed, and
-`Styled` exposes one if it ever were (`gpui-0.2.2/src/styled.rs:635`).
+An earlier revision of this decision said the opposite, in bold: that Inter's figures are tabular,
+that every digit and the colon advance 1344/2048 em, and that the drift was therefore glyph count
+alone. **That was wrong.** It is corrected here rather than quietly replaced, because it is the kind
+of error that removes a cause from a diagnosis and then argues confidently from what is left. Its
+origin was a hand-written `cmap` format-4 walk with faulty `idRangeOffset` arithmetic: every
+character resolved to the same glyph id, so one advance was reported eleven times and looked like
+perfect uniformity. Re-read through a correct lookup — `unitsPerEm` 2048, advances from `hmtx` via
+the best `cmap` subtable of `packages/ui/assets/fonts/Inter-Regular.ttf`, the family `theme.rs:15`
+names and `packages/desktop/src/main.rs:334` installs:
 
-So `"0:09"`, `"1:24"` and `"9:59"` are **all 31.5 px** and cause no drift whatever. The two real
-causes are:
+| glyph | `0` | `1` | `2` | `3` | `4` | `5` | `6` | `7` | `8` | `9` | `:` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| units | 1292 | 833 | 1249 | 1265 | 1323 | 1215 | 1270 | 1159 | 1267 | 1270 | 590 |
+| px @ 12 | 7.57 | 4.88 | 7.32 | 7.41 | 7.75 | 7.12 | 7.44 | 6.79 | 7.42 | 7.44 | 3.46 |
 
-| string | cells | width |
-| --- | --- | --- |
-| `"9:59"` | 4 | 31.5 px |
-| `"10:00"` | 5 | 39.375 px |
-| `"128:04"` | 6 | 47.25 px |
-| absent | — | 0 px, **and one `SPACE_M` gap disappears with it** |
+The figures are **proportional**, spanning 833 to 1323 — `1` is 63% the width of `4`. Inter does
+carry `tnum` in `GSUB` (alongside `aalt calt case ccmp cv01–cv14 dlig dnom frac locl numr ordn pnum
+salt sinf ss01–ss08 subs sups zero`), but it is opt-in and nothing in `packages/` asks for it:
+`font_features`, `FontFeatures` and `tnum` all grep to nothing. The proportional defaults are what
+renders. So both causes the original report named are real:
 
-— a **glyph-count** difference of ~8 px between a sub-ten-minute track and a longer one, and a
-**~45 px** difference whenever `duration` is `None`, which `views/collection.rs:349`,
+| string | width @ 12 px |
+| --- | --- |
+| `4:11` | 20.97 |
+| `1:24` | 23.41 |
+| `3:41` | 23.50 |
+| `9:59` | 25.46 |
+| `0:09` | 26.04 |
+| `0:00` | 26.17 |
+| `10:00` | 31.05 |
+| `99:59` | 32.90 |
+| `44:44` | 34.47 |
+| `128:04` | 38.40 |
+| `444:44` | 42.22 |
+| absent | 0, **and one `SPACE_M` gap disappears with it** |
+
+— **5.20 px of drift between two four-glyph durations** (`0:00` against `4:11`), 13.50 px between
+`4:11` and `44:44`, and 35–48 px whenever `duration` is `None`, which `views/collection.rs:349`,
 `views/search.rs:412`, `views/search.rs:482` and `features/player/player_view.rs:737` all permit
-because `ymapi::TrackSummary::duration` is an `Option` (`packages/ymapi/src/track.rs:24`). The
-remedy is the same either way, so the correction changes no task — but a design that argued from
-proportional figures would be arguing from something false, and the shaping measurement is the thing
-that sets the slot's width in decision 3.
+because `ymapi::TrackSummary::duration` is an `Option` (`packages/ymapi/src/track.rs:24`).
+
+The remedy is unchanged by the correction — a slot whose left edge is fixed pins the control whatever
+the digits do — but the *width* of that slot is set by these numbers, so decision 3 now rests on the
+right ones.
 
 *Caveat on the measurement:* these are `hmtx` advances summed per glyph, not a CoreText shaping run,
-so they ignore kerning and any `liga`/`calt` substitution. Neither applies between tabular figures
-and a colon in Inter, and gpui `ceil()`s the shaped width anyway
-(`gpui-0.2.2/src/elements/text.rs:417`), so the numbers are the layout's to within a pixel. Task 1.1
-re-checks the premise against the running app rather than trusting arithmetic.
+so they ignore kerning and any `liga`/`calt` substitution, and gpui `ceil()`s the shaped width
+(`gpui-0.2.2/src/elements/text.rs:417`). Figure kerning in Inter is nil and none of the alternate
+features is on, so the numbers should be the layout's to within a pixel — but the whole reason this
+decision needed rewriting is that an unchecked measurement was believed, so task 1.1 re-derives them
+from the shipped font and task 1.2 confirms the consequence in the running app.
+
+*Considered and rejected: enabling `tnum`.* It is reachable — `FontFeatures` is a public tuple struct
+over `Arc<Vec<(String, u32)>>` (`gpui-0.2.2/src/text_system/font_features.rs:8`) and
+`Styled::text_style()` (`gpui-0.2.2/src/styled.rs:388`) exposes the `TextStyleRefinement` that
+`.font_features(..)` writes into (`.../src/styled.rs:635`). It is nevertheless **not** the fix for
+this defect and is not adopted. The complaint is that the *control* moves; the control's position is
+pinned by the slot's left edge, which is fixed the moment the slot has a declared width, whatever the
+digits inside it measure. Tabular figures would only steady glyph positions *within* the slot — a
+different and much smaller quality, worth having on a column of numbers the eye scans vertically, and
+worth proposing on its own evidence rather than smuggling in here. It also carries an unverified
+dependency: whether the macOS shaper honours the tag through this path has not been measured, and
+adopting a typographic change on an unmeasured assumption is exactly what produced the error at the
+top of this decision.
 
 ### 2. The reservation is a declared constant on the row, not a rule at each call site
 
@@ -105,29 +139,48 @@ enum rather than a free element slot (`track_row.rs:37-43`).
 The slot is rendered **unconditionally**; `when_some` chooses only what goes *inside* it. `None`
 therefore produces an empty box of declared width instead of no box at all.
 
-### 3. `DURATION_SLOT` is 40 px — five glyph cells, the whole `mm:ss` range
+### 3. `DURATION_SLOT` is 40 px, set by the widest `mm:ss` the app can render
 
-Five cells at 7.875 px is 39.375, ceil'd by gpui's own measurement to 40. Forty px covers every
-duration from `0:00` to `99:59`, which is every track in a music catalogue and then some. It is also,
-coincidentally and usefully, the same number as `COVER` (`track_row.rs:19`), so the row reads as a
-fixed 40 px box, an elastic middle and a fixed 40 px box — but the test pins it to the **glyph
-budget**, not to `COVER`, because the two numbers agreeing is a coincidence and a test that asserted
-the coincidence would fail for the wrong reason if the cover ever resized.
+With proportional figures there is no cell to multiply, so the bound is the widest **string**, and
+the widest string the app can put in this slot within the two-digit-minute range is **`44:44` at
+34.47 px** — `4` is Inter's widest figure at 7.752 px and that string spends four of them either side
+of the colon. Every duration from `0:00` to `99:59` is therefore at most 34.47 px wide, and most are
+far narrower (`4:11` is 20.97).
 
-*Alternatives rejected.* **Four cells (32 px)**, the shortest string that occurs: every track over
-ten minutes would then push the control, which is a large minority of the catalogue rather than a
-tail case. **Six cells (48 px)**, wide enough for `128:04`: 8 px of dead gutter on every row in the
-app to accommodate content the catalogue barely contains, and it still does not bound the problem —
-`format_duration` (`track_row.rs:195-198`) has no upper limit at all, it just keeps counting minutes.
-**Deriving the constant at runtime by shaping `"88:88"`**: `render` may not ask the text system to
-measure and then lay out against the answer, and a per-row shaping call is exactly the per-frame cost
-`render-performance` was opened over.
+**40 px** is that bound plus 5.53 px, about 16% headroom. The headroom is not padding for its own
+sake: it is what absorbs a font substitution if the embedded Inter ever fails to load
+(`packages/ui/src/assets.rs:48` treats that as a hard failure today, but a system fallback with
+wider figures is the realistic degradation), and it is what keeps `10:00`–`99:59` rows pixel-stable
+against the ~1 px of ceiling gpui applies to each shaped run
+(`gpui-0.2.2/src/elements/text.rs:417`). 40 is also the same number as `COVER`
+(`track_row.rs:19`), which reads well — a fixed 40 box, an elastic middle, a fixed 40 box — but the
+test pins the constant to the **font's own advances**, not to `COVER`, because the two agreeing is a
+coincidence and a test asserting the coincidence would fail for the wrong reason if the cover ever
+resized.
+
+*Alternatives rejected.* **34 px, the bound exactly**: no headroom for a substituted font, and every
+`44:44` row would sit flush against the control with no optical gap. **32 px**: narrower than
+`99:59` (32.90) and `44:44`, so ordinary long tracks would push the control — which is the defect,
+merely rarer. **48 px, wide enough for `444:44` (42.22)**: 13.5 px of dead gutter on every row in the
+app for content the catalogue does not contain, and it still bounds nothing, because
+`format_duration` (`track_row.rs:195-198`) has no upper limit at all — it just keeps counting
+minutes, so no finite reservation is a cap and pretending one is buys only gutter. **Deriving the
+constant at runtime by shaping `"44:44"`**: `render` may not ask the text system to measure and then
+lay out against the answer, and a per-row shaping call is exactly the per-frame cost
+`render-performance` was opened over — the measurement belongs in a test, which is where task 2.2
+puts it.
 
 ### 4. Past the reservation the slot **grows**; it does not truncate and does not clip
 
-The slot is `min_w(DURATION_SLOT)`, not `w(DURATION_SLOT)`. A `"128:04"` renders at its full 47.25 px
-and moves its own row's control 8 px left; every other row in the list is unaffected, because flex
-resolves each row independently.
+The slot is `min_w(DURATION_SLOT)`, not `w(DURATION_SLOT)`. The boundary is **not** `99:59` and not
+even three-digit minutes: it is simply 40 px of shaped text. `99:59` is 32.90, `128:04` is 38.40 and
+`100:00` is 38.62 — all inside the reservation, all pixel-stable. Growth begins only where a string
+exceeds 40 px, which needs three-digit minutes made of wide figures: `888:88` at 40.58 barely does,
+`444:44` at 42.22 clearly does. Such a row renders its duration in full and moves **its own** control
+2.22 px left; every other row in the list is unaffected, because flex resolves each row
+independently. In a music catalogue that boundary is effectively unreachable — a 7-hour-24-minute
+track — which is the point: the reservation is exact for everything the app renders and degrades by
+a couple of pixels for what it does not.
 
 *Alternatives rejected.* **Fixed `w` with `overflow_hidden()`** — a clipped duration reads as a
 different, wrong duration (`128:0`), which is worse than a moved heart and violates the row's own
@@ -140,8 +193,9 @@ per-list measurement passed down from the caller, which drags list state into a 
 same tracks disagree.
 
 The guarantee is therefore precisely stated, and the spec deltas state it that way: **every row whose
-duration fits the reservation, and every row with no duration, shares one trailing *x*.** A row
-over 99:59 is the only exception, it costs 8 px, and the reason for it is visible in the row itself.
+duration fits the reservation, and every row with no duration, shares one trailing *x*.** A duration
+wider than 40 px of shaped text is the only exception, it costs a couple of pixels on that row alone,
+and the reason for it is visible in the row itself.
 
 ### 5. Right alignment is `justify_end()`, because `text_right()` cannot work here
 
@@ -204,18 +258,20 @@ lines.
 
 ## Risks / Trade-offs
 
-- **Rows at `4:11` visibly move left by 8 px, and durationless rows by ~45 px.** → That is the fix.
-  It is recorded in `proposal.md` and in the observation tasks so it is not later reported as a
-  regression, and rows in `10:00`–`99:59` are pixel-identical to today.
+- **Every row with a duration moves left, by between 5.53 px (`44:44`) and 19.03 px (`4:11`), and a
+  durationless row by the reservation plus a gap, 54 px.** → That is the fix — the drift was
+  previously spread across rows and is now collected into one alignment. It is recorded in
+  `proposal.md` and in the observation tasks so it is not later reported as a regression.
 - **A history of only query rows shows an empty gutter.** → Accepted, decision 6.
-- **A duration over 99:59 still moves its own control.** → Accepted and bounded, decision 4. The
-  `format_duration` length test makes the boundary explicit rather than implicit, so if a podcast
-  surface ever lands, the failing assumption is named in a test rather than rediscovered by eye.
-- **The `hmtx` figure could stop being true** if the bundled Inter is replaced or if a fallback font
-  is substituted when the embedded family fails to load. → The unit test ties the constant to the
-  cell budget and the type scale, and task 1.1 re-checks the premise in the running app; a
-  substituted font with wider figures degrades to the same graceful growth decision 4 already
-  accepts.
+- **A duration wider than 40 px still moves its own control.** → Accepted and bounded, decision 4;
+  it takes three-digit minutes of wide figures (`444:44`, 42.22 px) to reach, and costs 2.22 px on
+  that row. Task 2.3 states the boundary as an assertion on the string rather than leaving it to be
+  rediscovered by eye if a podcast surface ever lands.
+- **The advances could stop being true** if the bundled Inter is replaced, or if a fallback font is
+  substituted when the embedded family fails to load. → Task 2.2 makes the unit test read the
+  *shipped* font's own `hmtx` rather than hard-coding a width, so replacing the file moves the
+  assertion with it; and a substituted system font with wider figures degrades to the same graceful
+  growth decision 4 already accepts, which is what the 16% headroom in decision 3 is for.
 - **`debug_selector` is a test-only affordance compiled into a production file.** → It is a no-op
   outside `cfg(any(test, feature = "test-support"))` (`gpui-0.2.2/src/elements/div.rs:713-721`), it
   is one line, and the alternative is a geometry test that cannot exist. `packages/ui` builds it as

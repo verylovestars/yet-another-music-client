@@ -1,19 +1,25 @@
 ## 1. Confirm the premise before changing anything
 
-The proposal corrects half the original diagnosis, so the corrected half is checked first; a
-reservation sized from a wrong measurement is worse than no reservation.
+A first pass at this measurement was wrong — see `design.md` decision 1 — and the error survived into
+a proposal and a design before an implementer's own gate caught it. So the premise is re-derived here
+before anything is written, with a tool rather than by hand, and a reservation sized from an
+unverified measurement is treated as worse than no reservation.
 
-- [ ] 1.1 Confirm the figures in `packages/ui/assets/fonts/Inter-Regular.ttf` are tabular: read
-      `unitsPerEm` from `head` and the advance of `0`–`9` and `:` from `hmtx`, and verify all eleven
-      advances are equal (expected 1344/2048 = 0.65625 em = 7.875 px at `TEXT_SMALL`'s 12 px,
-      `packages/ui/src/theme.rs:85`). Record the eleven numbers in this task. If they are **not**
-      equal, `design.md` decision 1 and decision 3's cell arithmetic are both wrong and must be
-      rewritten before task 2 starts.
-- [ ] 1.2 Confirm the same in the running app rather than only in the font file: in
-      `cargo run -p desktop`, find two Collection rows whose durations are the same glyph count but
-      different digits (`3:41` and `4:11`) and verify their durations occupy the same width, then two
-      of different counts (`9:59` and `10:00`) and verify they do not. Record what was observed. This
-      is what distinguishes "the digits are proportional" from "the strings are different lengths".
+- [ ] 1.1 Re-derive the figure advances in `packages/ui/assets/fonts/Inter-Regular.ttf` **with a
+      library, not a hand-written table walk**: `fontTools` (`TTFont`, `getBestCmap()`, `hmtx`) or the
+      `ttf-parser` already resolved in `Cargo.lock`. Read `unitsPerEm` and the advances of `0`–`9`
+      and `:`. Expected, from the corrected measurement: `unitsPerEm` 2048 and advances
+      `0`=1292, `1`=833, `2`=1249, `3`=1265, `4`=1323, `5`=1215, `6`=1270, `7`=1159, `8`=1267,
+      `9`=1270, `:`=590 — **proportional**, not uniform. Record all eleven. If they come back
+      uniform, the lookup is broken, not the font: that is precisely the failure that produced the
+      retracted claim. Then confirm `tnum` is opt-in and unrequested — `grep -rn 'font_features\|FontFeatures\|tnum' packages/`
+      returns nothing — so the proportional defaults are what render.
+- [ ] 1.2 Confirm the consequence in the running app rather than only in the font file: in
+      `cargo run -p desktop`, find two Collection rows whose durations have the same glyph count but
+      different digits (`0:00` and `4:11`, a predicted 5.20 px apart) and verify their durations are
+      **different** widths and their hearts are correspondingly misaligned, then two of different
+      counts (`9:59` and `10:00`) and verify the gap is larger again. Record what was observed. This
+      is the observation that would have caught the retracted claim in one minute.
 - [ ] 1.3 Confirm `None` is genuinely reachable and not a theoretical branch: verify
       `ymapi::TrackSummary::duration` is `Option<Duration>` (`packages/ymapi/src/track.rs:24`) and
       that all four call sites pass it through unfiltered — `views/collection.rs:349`,
@@ -31,24 +37,38 @@ reservation sized from a wrong measurement is worse than no reservation.
 
 - [ ] 2.1 Add `pub const DURATION_SLOT: gpui::Pixels = px(40.);` to `packages/ui/src/track_row.rs`
       beside `COVER` and `HEART` (`:19-20`), with a doc comment in the register of `ROW_HEIGHT`'s
-      (`:22-35`): it is a *declared* trailing width for the same reason the height is declared, five
-      tabular glyph cells at `TEXT_SMALL` covers `0:00`–`99:59`, and it is a **minimum** so a longer
-      string grows rather than being clipped. State it as a literal because `Pixels` arithmetic is not
+      (`:22-35`): it is a *declared* trailing width for the same reason the height is declared, 40 px
+      is the widest `mm:ss` the app can render (`44:44`, 34.47 px at `TEXT_SMALL`) plus ~16% headroom
+      for a substituted font, and it is a **minimum** so a wider string grows rather than being
+      clipped. State it as a literal because `Pixels` arithmetic is not
       `const`, exactly as `ROW_HEIGHT` does. Verify `cargo check -p ui`.
-- [ ] 2.2 Add `the_declared_duration_slot_is_the_designed_glyph_budget` to the existing `mod tests`
-      (`track_row.rs:381`), modelled on `the_declared_row_height_is_the_designed_geometry` (`:398`):
-      assert `DURATION_SLOT == px(40.)` as a literal, assert `theme::TEXT_SMALL.size == 12.` so the
-      budget's premise fails here if the type scale moves, and assert
-      `DURATION_SLOT >= px(5. * 0.65625 * theme::TEXT_SMALL.size)` with the 0.65625 named as Inter's
-      measured figure advance from task 1.1. Do **not** assert `DURATION_SLOT == COVER`; the two
-      numbers agree by coincidence and `design.md` decision 3 forbids pinning the coincidence.
-      Verify `cargo test -p ui`.
-- [ ] 2.3 Add `a_duration_under_a_hundred_minutes_fits_the_slot` asserting
-      `format_duration(..).chars().count() <= 5` for `0`, `9`, `84`, `251`, `599` and `5999` seconds
-      and `== 6` for `6000` and `7684` seconds (`128:04`). This makes decision 4's boundary an
-      assertion rather than a belief: the slot is exact up to `99:59` and grows past it. Verify
-      `cargo test -p ui`, and verify it fails if `format_duration` (`track_row.rs:195-198`) is changed
-      to zero-pad the minutes.
+- [ ] 2.2 Add `the_declared_duration_slot_holds_the_widest_duration_the_font_can_draw` to the existing
+      `mod tests` (`track_row.rs:381`), modelled on `the_declared_row_height_is_the_designed_geometry`
+      (`:398`). It must compute its bound from the **shipped font**, not from a hard-coded width, so
+      the constant cannot silently drift from the file: read `fonts/Inter-Regular.ttf` back through
+      `ui::Assets` (`packages/ui/src/assets.rs:48` already loads these bytes), parse it with
+      `ttf-parser` as a `[dev-dependencies]` entry on `packages/ui` — already resolved in
+      `Cargo.lock` at three versions, so this adds an edge to the graph and no package to it, the
+      same argument `packages/desktop/Cargo.toml` makes for `serde` — and assert:
+      `DURATION_SLOT >= (4 × the widest advance among '0'–'9' + the advance of ':') × TEXT_SMALL.size
+      / unitsPerEm`, i.e. the widest `mm:ss` the font can draw. Assert `DURATION_SLOT == px(40.)` as a
+      literal beside it, because that is the number the layout is given. Do **not** hard-code any
+      per-glyph advance, and do **not** assert `DURATION_SLOT == COVER`: the two numbers agree by
+      coincidence and `design.md` decision 3 forbids pinning the coincidence. Verify `cargo test -p ui`,
+      and verify the test fails if `DURATION_SLOT` is lowered to `px(32.)`.
+- [ ] 2.2a Verify the same test would catch a font swap rather than only a constant edit: temporarily
+      point the parse at `Inter-Bold.ttf` (wider figures) and confirm the assertion's computed bound
+      moves. Restore the path afterwards and record both bounds. This is what makes 2.2 a pin on the
+      font rather than a restatement of 40.
+- [ ] 2.3 Add `format_duration_stays_within_two_digit_minutes_for_any_track_length` asserting
+      `format_duration(..).chars().count() <= 5` for `0`, `9`, `84`, `251`, `599` and `5999` seconds,
+      and `== 6` at `6000` and `7684` (`128:04`). State in the test's doc comment what this does and
+      does **not** mean: it bounds the *string*, and the geometric boundary is not glyph count but
+      40 px of shaped text — `128:04` is six glyphs and still fits (38.40 px), while `444:44` at the
+      same count does not (42.22 px). It is here so a change to `format_duration`
+      (`track_row.rs:195-198`) that widens every string — zero-padding the minutes, adding hours —
+      fails loudly next to the constant it would invalidate. Verify `cargo test -p ui`, and verify it
+      fails if `format_duration` is changed to zero-pad the minutes.
 - [ ] 2.4 Verify the vertical geometry is untouched: `cargo test -p ui` still passes
       `the_declared_row_height_is_the_designed_geometry` and `the_cover_is_the_tallest_thing_in_the_row`
       (`track_row.rs:398`, `:442`) with no edit to either.
@@ -80,8 +100,8 @@ reservation sized from a wrong measurement is worse than no reservation.
 - [ ] 3.5 **Observed.** In `cargo run -p desktop`, open Collection `Треки` and verify the hearts of
       consecutive rows form a straight vertical line whatever their durations are — including a
       `9:59` next to a `10:00` — and that no duration is clipped. Record what was observed, and
-      record that rows at 4-glyph durations moved **left** by ~8 px from their pre-change position,
-      which is the fix and not a regression.
+      record that every duration-carrying row moved **left** — by 5.53 px at `44:44` up to 19.03 px
+      at `4:11` — from its pre-change position, which is the fix and not a regression.
 - [ ] 3.6 **Observed, the durationless case.** Open Search, commit a query so a `"Запрос"` history
       row exists, activate a track so a `"Трек"` history row exists beside it, and verify both rows'
       `x` controls share one *x*. Record what was observed. This is the list decision 6 exists for,
@@ -138,11 +158,12 @@ reservation sized from a wrong measurement is worse than no reservation.
       column-straight and that no duration is clipped or missing. Record what was observed per
       surface — the queue panel especially, because it is the surface no spec delta in this change
       covers.
-- [ ] 6.4 **Observed, the long-duration case.** Construct or find a track over 99:59, or temporarily
-      force one row's duration to `Duration::from_secs(7684)`, and verify it renders `128:04` in full
-      with its own control pushed ~8 px left while every other row in the list holds its position.
-      Record what was observed. This is decision 4's accepted trade-off, and seeing it once is what
-      makes the acceptance honest.
+- [ ] 6.4 **Observed, the overflow case.** Temporarily force one row's duration to
+      `Duration::from_secs(26684)` (`444:44`, 42.22 px — the boundary is 40 px of shaped text, not a
+      glyph count, so `128:04` at 38.40 px will *not* demonstrate this and must not be used). Verify
+      it renders in full, with its own control pushed ~2.2 px left, while every other row in the list
+      holds its position. Record what was observed. This is decision 4's accepted trade-off, and
+      seeing it once is what makes the acceptance honest.
 - [ ] 6.5 **Observed, both themes.** Repeat 6.3's Collection check in light and dark. Nothing here is
       theme-dependent, so the expected result is "identical"; record it, because an unexpected
       difference would mean the slot picked up a fill it should not have.
