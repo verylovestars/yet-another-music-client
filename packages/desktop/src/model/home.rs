@@ -387,6 +387,26 @@ mod tests {
             entries[0].subtitle.as_deref(),
             Some("Только новинки, подобранные по вашим предпочтениям")
         );
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry
+                    .cover_uri
+                    .as_deref()
+                    .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Card)))
+                .collect::<Vec<_>>(),
+            [
+                Some(
+                    "https://avatars.yandex.net/get-music-user-playlist/27701/sm9mbsY99OpXHv/400x400?1730453322475"
+                        .to_string()
+                ),
+                Some(
+                    "https://avatars.yandex.net/get-music-user-playlist/11300361/sm9iywbJziAOVn/400x400?1730448970240"
+                        .to_string()
+                ),
+            ]
+        );
     }
 
     #[test]

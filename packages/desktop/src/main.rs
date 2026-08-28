@@ -11,12 +11,15 @@ use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
 use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 
+use cover::{CoverCache, LiveCoverSource};
+
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{AppVm, CollectionVm, LiveBackend, PlayerVm, PreferencesVm, SessionVm, ThemeVm};
 use views::{Collection, Home, Settings};
 
 mod copy;
+mod cover;
 mod features;
 #[cfg(test)]
 mod headless;
@@ -88,6 +91,14 @@ struct AppLayout {
     settings: Entity<Settings>,
     player: Entity<Player>,
     theme: Entity<ThemeVm>,
+    /// The cover art cache, mounted on the shell's root so every `img()`
+    /// anywhere beneath it resolves through the same bounded store.
+    ///
+    /// **Not a ViewModel.** It is held here because the shell is what mounts it,
+    /// not because the shell observes it: nothing reads it in `render`, it is
+    /// not a global, and no view is subscribed to it. See `cover/mod.rs` for why
+    /// that is what makes mutating it during a frame legal.
+    covers: Entity<CoverCache>,
     /// Retained: dropping the handle silently stops delivery, and the app would
     /// then stay light on a system that had gone dark.
     _appearance: Subscription,
@@ -148,6 +159,13 @@ impl AppLayout {
         // previews the service grants it.
         player_vm.update(cx, |player, cx| player.watch_session(cx));
 
+        // One cache per run, injected rather than global, for the same reason
+        // the audio engine is: it is not observable state, and a global would
+        // make it reachable from surfaces that have no business fetching
+        // anything. The disk directory is pruned behind the first frame by the
+        // constructor, so launch pays nothing for it.
+        let covers = CoverCache::new(Arc::new(LiveCoverSource), cx);
+
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
             home: cx.new(|cx| Home::new(player_vm.clone(), window, cx)),
@@ -156,6 +174,7 @@ impl AppLayout {
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,
             theme,
+            covers,
             _appearance: appearance,
         }
     }
@@ -247,6 +266,15 @@ impl Render for AppLayout {
         let tokens = self.theme.read(cx).tokens();
 
         v_flex()
+            // The one cover-cache mount in the app. Every `img()` anywhere
+            // beneath the shell — every route, the player bar, every popover —
+            // resolves through it, so no call site carries cache knowledge and a
+            // future view inherits covers for free
+            // (`gpui-0.2.2/src/elements/img.rs:305-311`).
+            //
+            // This is a clone of a handle, not a read: it registers no
+            // subscription and the cache stays outside the observable graph.
+            .image_cache(self.covers.clone())
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(Self::focus_search))
             .size_full()

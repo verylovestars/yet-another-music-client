@@ -5,6 +5,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::v_flex;
 use ui::{BorderedButton, SEARCH_PLACEHOLDER, SearchField, TrackRow, TypeScaleExt as _, theme};
+use ymapi::CoverSize;
 
 use crate::copy::RETRY;
 use crate::model::SearchState;
@@ -132,6 +133,16 @@ impl SearchBar {
                             )
                             .artist(track.artists.clone())
                             .duration(track.duration)
+                            // The same widget, the same requested size and the
+                            // same resolved URL Collection uses, so a track
+                            // already seen there is a cache hit here rather
+                            // than a second fetch of the same artwork.
+                            .cover(
+                                track
+                                    .cover_uri
+                                    .as_deref()
+                                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                            )
                             // A guest's results are not a dead end: activation
                             // hands the track to the player, which then reads the
                             // real limit for this session and offers sign-in if

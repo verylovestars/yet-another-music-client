@@ -196,12 +196,28 @@ impl PlayerBackend for FakeBackend {
     }
 }
 
+/// A `cover_uri` of the shape the service hands back: a schemeless
+/// `avatars.yandex.net/get-music-content/…` path that a call site turns into a
+/// URL with `ymapi::cover_url`.
+///
+/// Already sized rather than carrying the service's size template, and that is
+/// the one respect in which it is not the service's own value. The template is
+/// allowed to appear in exactly one file in this workspace — `ymapi`'s cover
+/// module, which owns the substitution — and a grep enforces it. `cover_url`
+/// leaves a value carrying no template alone and prepends the scheme, so every
+/// step a call site actually performs still runs: read `cover_uri`, resolve it,
+/// hand the URL to the widget, which builds the `img`. The substitution itself
+/// is `ymapi`'s to test, and it does.
+fn fixture_cover_uri(id: &str) -> String {
+    format!("avatars.yandex.net/get-music-content/fixture/{id}/100x100")
+}
+
 fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
     TrackSummary {
         id: id.to_string(),
         title: format!("Трек {id}"),
         artists: "Исполнитель".to_string(),
-        cover_uri: None,
+        cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
     }
 }
@@ -905,7 +921,7 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        cover_uri: None,
+        cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
     }]
 }
@@ -1084,7 +1100,10 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        cover_uri: None,
+        // The bar's 52×52 square resolves this at `CoverSize::Bar`, so the
+        // tests that render `Player` with a loaded track lay out the image
+        // child rather than only the fill behind it.
+        cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
     }
 }
@@ -2431,12 +2450,17 @@ async fn requires_account_renders_as_placeholder_not_failure(cx: &mut TestAppCon
 /// four cards; it is never topped up to six from ours.
 #[gpui::test]
 async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestAppContext) {
+    // The two optional fields are crossed on purpose: one entity carries
+    // artwork and no subtitle, the other a subtitle and no artwork. A real
+    // landing block holds both kinds, and crossing them keeps both arms of
+    // Home's `cover_uri.as_deref().and_then(..)` reachable from a fixture
+    // rather than only the arm that happens to be written first.
     let entries = vec![
         ymapi::ShelfEntry {
             id: "a".to_string(),
             title: "Мой плейлист".to_string(),
             subtitle: None,
-            cover_uri: None,
+            cover_uri: Some(fixture_cover_uri("a")),
         },
         ymapi::ShelfEntry {
             id: "b".to_string(),
@@ -2782,13 +2806,22 @@ fn collection_vm(
 
 fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    // Collection is the only multi-row surface these tests actually render, so
+    // it is the only place where both arms of the row builder's
+    // `cover_uri.as_deref().and_then(..)` can be laid out in the same frame.
+    // Every row but the last therefore carries artwork and the last carries
+    // none — a track the service holds no cover for is a real condition, and a
+    // fixture where every row looks alike would leave the placeholder arm
+    // unexercised by anything that draws.
+    let last = ids.len().saturating_sub(1);
     let rows = ids
         .iter()
-        .map(|id| ymapi::TrackSummary {
+        .enumerate()
+        .map(|(index, id)| ymapi::TrackSummary {
             id: id.clone(),
             title: format!("Трек {id}"),
             artists: "Лауд".to_string(),
-            cover_uri: None,
+            cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
         })
         .collect();

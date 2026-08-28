@@ -439,7 +439,12 @@ impl std::fmt::Debug for YMApi {
 
 /// The client identification header the service expects, without any
 /// `Authorization`.
-fn client_headers() -> reqwest::header::HeaderMap {
+///
+/// `pub(crate)` so `cover.rs` builds its own process-wide client from the same
+/// identification: the cover host wants the same `X-Yandex-Music-Client` and no
+/// bearer token at all, and duplicating the header there would be a second place
+/// to change when the vendor's client id moves.
+pub(crate) fn client_headers() -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     let mut headers = HeaderMap::new();
@@ -608,6 +613,98 @@ mod tests {
                 }
             }
             Err(error) => println!("download-info: {error}"),
+        }
+    }
+
+    /// What the landing feed actually answers, and what this crate makes of it.
+    ///
+    /// Written to settle why Home drew no artwork while Collection, search and the
+    /// player bar all drew covers. It reports three things that a grey square
+    /// cannot distinguish between, in one run:
+    ///
+    /// 1. Whether the vendor's `Landing` model can deserialise the live body at
+    ///    all. It cannot, on two independent counts — see `shelf.rs` — and this is
+    ///    the line that proves it rather than asserting it.
+    /// 2. What [`shelf_entries`](YMApi::shelf_entries) yields through the model
+    ///    this crate owns: one line per entity with its id, title and *raw*
+    ///    `cover_uri`, so `None`, `Some("")` and a real path are three visibly
+    ///    different outcomes.
+    /// 3. Whether each resolved `400x400` URL actually serves. A URL that resolves
+    ///    and then 404s looks identical on screen to one that was never built.
+    ///
+    /// Lives here rather than in `shelf.rs` because both the vendor comparison and
+    /// the wrapper it is being compared against are reachable from this module.
+    ///
+    /// `cargo test -p ymapi probe_what_the_landing_feed_names_as_a_cover -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_landing_feed_names_as_a_cover() {
+        use crate::cover::{CoverSize, cover_url, fetch_cover};
+        // Only this probe still names the vendor's landing request; the wrapper it
+        // replaced no longer does, so the import is scoped here rather than left
+        // at the top of a module that does not use it.
+        use yandex_music::api::landing::get_landing::GetLandingOptions;
+
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+        let api = YMApi::authenticated(&token).expect("a token builds a client");
+
+        // The call this change replaced, still issued so its failure stays on the
+        // record. `Debug` on the vendor's error prints only the outermost layer,
+        // so the serde message is pulled out of the source chain by hand.
+        match api
+            .detached()
+            .get_landing(&GetLandingOptions::new([LandingType::PersonalPlaylists]))
+            .await
+        {
+            Ok(landing) => println!("vendor Landing -> ok, {} blocks", landing.blocks.len()),
+            Err(error) => {
+                print!("vendor Landing -> {error}");
+                let mut source = std::error::Error::source(&error);
+                while let Some(inner) = source {
+                    print!(" | {inner}");
+                    source = inner.source();
+                }
+                println!();
+            }
+        }
+
+        let entries = match api.shelf_entries().await {
+            Ok(entries) => entries,
+            Err(error) => {
+                println!("shelf_entries -> {error}");
+                return;
+            }
+        };
+        println!("shelf_entries -> {} entries", entries.len());
+
+        for entry in &entries {
+            // `{:?}` on the `Option`, not `unwrap_or_default`: the whole point is
+            // to see `Some("")` as something other than `None`.
+            println!(
+                "  {} {:?} subtitle={:?} cover_uri={:?}",
+                entry.id, entry.title, entry.subtitle, entry.cover_uri
+            );
+
+            let Some(uri) = entry.cover_uri.as_deref() else {
+                println!("    no cover named");
+                continue;
+            };
+            let Some(url) = cover_url(uri, CoverSize::Card) else {
+                println!("    {uri:?} resolves to nothing");
+                continue;
+            };
+
+            match fetch_cover(url.clone()).await {
+                Ok(bytes) => println!(
+                    "    {url} -> {} bytes, leading {:02X?}",
+                    bytes.len(),
+                    &bytes[..bytes.len().min(4)]
+                ),
+                Err(error) => println!("    {url} -> {error}"),
+            }
         }
     }
 

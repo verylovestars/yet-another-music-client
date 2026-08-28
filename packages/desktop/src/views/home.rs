@@ -8,6 +8,7 @@ use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{
     AppIcon, BorderedButton, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme,
 };
+use ymapi::CoverSize;
 
 use super::route_page;
 use crate::copy::RETRY;
@@ -313,6 +314,18 @@ fn shelf_section(
                 )
                 .subtitle(entry.subtitle.clone())
                 .width(SHELF_CARD_WIDTH)
+                // The size is a property of the slot, not of the entity: a
+                // 140 px card is 280 device px at 2×, so `Card` (400×400) is
+                // the smallest named size that is not soft. The service's size
+                // template is resolved by `ymapi::cover_url` and nowhere else —
+                // Home passes the entity's `cover_uri` through unmodified and
+                // chooses only the size.
+                .cover(
+                    entry
+                        .cover_uri
+                        .as_deref()
+                        .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                )
                 .into_any_element()
             })
             .collect(),
@@ -320,6 +333,9 @@ fn shelf_section(
         None => DESIGNED_CARDS
             .iter()
             .map(|card| {
+                // No cover, deliberately: these six stand for data that does
+                // not exist, so there is no `cover_uri` to resolve and no
+                // address to request. The tint *is* their artwork.
                 ShelfCard::new(SharedString::from(card.title), card.title)
                     .subtitle(Some(card.subtitle))
                     .width(SHELF_CARD_WIDTH)
@@ -396,14 +412,34 @@ fn shelf_section(
                         ),
                 ),
         )
-        // No CSS grid: six siblings in an `h_flex`, with the remainder absorbed
-        // by `space_between`.
+        // No CSS grid: the cards are siblings in an `h_flex` at the design's own
+        // gap of 20 (§4.2), laid out from the left.
+        //
+        // `justify_between` was here and is deliberately gone. It was chosen when
+        // the row always held exactly six cards, to absorb the 19 px of slack six
+        // 140 px cards leave in the ~959 px content card
+        // (`archive/2026-08-26-home-feed/design.md:175`). That reasoning does not
+        // survive a row whose length the service decides: the landing feed
+        // returned *two* entities for a real account, and `space_between` spread
+        // them to opposite edges with some 680 px of dead air between them. The
+        // spec already promises a short block renders short rather than being
+        // topped up with placeholders ("Landing returns fewer than six entities",
+        // `archive/2026-08-26-home-feed/specs/home-feed/spec.md:88-92`); two cards
+        // have to read as two cards for that promise to mean anything.
+        //
+        // Left-aligned is also strictly closer to §4.2's stated gap. Under
+        // `space_between` six cards sat at an effective ~23.8 px apart, never the
+        // 20 the design writes; now every gap is 20 and the slack collects at the
+        // end of the row. Nothing is lost on the narrow-window side either: the
+        // cards are `flex_none`, so `space_between` could not compress them, and
+        // once the row overflows `space_between` degenerates to flex-start — the
+        // behaviour that is now simply stated outright.
         .child(
             h_flex()
                 .w_full()
                 .items_start()
+                .justify_start()
                 .gap(px(20.))
-                .justify_between()
                 .children(cards),
         )
 }

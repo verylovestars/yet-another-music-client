@@ -3,8 +3,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
@@ -44,8 +45,21 @@ pub struct TrackRow {
     artist: SharedString,
     duration: Option<Duration>,
     liked: bool,
-    /// Flat tint standing in for the cover art. Remote image loading is not
-    /// owned by any change yet, so every cover is a tint.
+    /// Resolved address of this track's artwork, drawn inside the cover box.
+    ///
+    /// An address, not a decoded image: this crate is stateless and network
+    /// free, so a widget that took pixels would force its caller to ask a cache
+    /// for them during `render`, which is the mutation-in-render the layering
+    /// forbids. `None` is the ordinary case — a track the service gave no
+    /// `cover_uri` for — and it draws as the box's fill alone.
+    cover: Option<SharedString>,
+    /// Designed-placeholder fill for the cover box. Not a cover.
+    ///
+    /// Set by content that stands in for data which does not exist, so those
+    /// rows read as deliberate colour rather than as one uniform grey. A real
+    /// track's artwork arrives through `cover` instead, and a row may carry
+    /// both: the tint is then what shows while the image is still loading, or
+    /// if it never arrives.
     tint: Option<Hsla>,
     /// Whether this row stands in for content that does not exist yet.
     provisional: bool,
@@ -61,6 +75,7 @@ impl TrackRow {
             artist: SharedString::default(),
             duration: None,
             liked: false,
+            cover: None,
             tint: None,
             provisional: false,
             on_activate: None,
@@ -81,6 +96,18 @@ impl TrackRow {
 
     pub fn liked(mut self, liked: bool) -> Self {
         self.liked = liked;
+        self
+    }
+
+    /// This track's artwork, already resolved to an address by the caller
+    /// (`ymapi::cover_url`). `None`, empty and whitespace-only all mean "draw
+    /// the box's fill alone": an address made of blanks addresses nothing, and
+    /// filtering it here spares every call site from doing so — exactly as
+    /// `Avatar::src` filters an empty portrait (`avatar.rs:64-68`).
+    pub fn cover(mut self, cover: Option<impl Into<SharedString>>) -> Self {
+        self.cover = cover
+            .map(Into::into)
+            .filter(|cover| !cover.trim().is_empty());
         self
     }
 
@@ -163,14 +190,76 @@ impl RenderOnce for TrackRow {
                             .on_click(move |event, window, cx| handler(event, window, cx))
                     })
                     .child(
+                        // This box is the cover's loading state, its failed
+                        // state and its empty state, all three at once: it keeps
+                        // drawing its fill and merely gains a child once there is
+                        // an address. No spinner and no fade, because the app has
+                        // none — a cover is drawn or it is not.
                         div()
                             .flex_none()
                             .size(COVER)
                             .rounded(theme::RADIUS_S)
+                            // The crop. `ObjectFit::Cover` deliberately returns
+                            // bounds *larger* than the box on one axis for
+                            // non-square artwork (`gpui-0.2.2/src/style.rs:112-132`)
+                            // and `Img::paint` paints at exactly those bounds
+                            // (`.../elements/img.rs:467-483`), so without a clip
+                            // a tall cover is drawn straight over the title beside
+                            // it. A box's own `rounded()` shapes its quad and
+                            // clips nothing: GPUI installs a clip only through
+                            // `style.overflow_mask`, which is `None` while both
+                            // axes are the default `Overflow::Visible`
+                            // (`.../style.rs:559-563`), applied at
+                            // `.../elements/div.rs:1673-1674`.
+                            //
+                            // The mask is a plain rectangle — `ContentMask` is one
+                            // `Bounds` and nothing else (`.../window.rs:1283-1286`)
+                            // — so it stops the bleed and rounds nothing. The
+                            // radius on the image below is still what rounds the
+                            // corners, and it lands on the box's own corners
+                            // exactly when the fitted bounds equal the box, which
+                            // is every square cover: the service's `WxH` sizes are
+                            // all square. Genuinely non-square artwork keeps square
+                            // corners on the overflowing axis, because GPUI has no
+                            // rounded content mask to ask for.
+                            //
+                            // Layout is untouched: `flex_none` with an explicit
+                            // `size(COVER)` leaves nothing for the automatic
+                            // minimum size this property alters
+                            // (`.../style.rs:1155-1165`), so `ROW_HEIGHT` cannot move.
+                            .overflow_hidden()
                             .bg(self.tint.unwrap_or(tokens.cover_placeholder))
                             // Provisional content is dimmed rather than captioned;
                             // the section that holds the rows carries the wording.
-                            .when(self.provisional, |this| this.opacity(0.55)),
+                            .when(self.provisional, |this| this.opacity(0.55))
+                            .when_some(self.cover, |this, url| {
+                                // `size_full()` states *both* dimensions on
+                                // purpose. A loaded `Img` writes its own bitmap's
+                                // aspect ratio into `style.aspect_ratio` and then
+                                // resolves any `Length::Auto` dimension from that
+                                // bitmap (`gpui-0.2.2/src/elements/img.rs:335-364`),
+                                // so a single unstated dimension would let the
+                                // artwork resize this box — and a row that
+                                // disagreed with `ROW_HEIGHT` corrupts a windowed
+                                // list's scroll extent with no panic and no
+                                // warning.
+                                //
+                                // The radius is repeated on the image because the
+                                // parent's rounding does not clip it.
+                                //
+                                // No `with_loading`: it needs element state, and
+                                // there is no loading visual to show anyway. No
+                                // `with_fallback`: an errored `Img` paints
+                                // nothing, so the fill behind it already *is* the
+                                // fallback. Same shape `Avatar` already uses at
+                                // `avatar.rs:152-157`.
+                                this.child(
+                                    img(url)
+                                        .size_full()
+                                        .rounded(theme::RADIUS_S)
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                            }),
                     )
                     .child(
                         v_flex()
@@ -293,7 +382,47 @@ mod tests {
 
         assert!(!row.liked);
         assert!(row.tint.is_none());
+        assert!(row.cover.is_none());
         assert!(row.duration.is_none());
         assert!(!row.provisional);
+    }
+
+    /// A cover is a child of the row's fixed box, never something that sizes it:
+    /// the row's height is declared in advance to a windowed list, so artwork
+    /// arriving must not move it.
+    #[test]
+    fn a_cover_does_not_change_the_declared_row_height() {
+        let covered = TrackRow::new("t", "Хмурый").cover(Some("https://example.test/100x100"));
+
+        assert_eq!(
+            covered.cover.as_ref().map(SharedString::as_ref),
+            Some("https://example.test/100x100"),
+            "the builder did not store the cover it was given"
+        );
+        assert_eq!(ROW_HEIGHT, px(54.), "the declared row height moved");
+        assert_eq!(
+            ROW_HEIGHT,
+            COVER + theme::SPACE_XS + theme::SPACE_XS,
+            "a row carrying a cover no longer matches the designed geometry"
+        );
+    }
+
+    /// An address made only of blanks addresses nothing, so it must never reach
+    /// the image element — the same filtering `Avatar::src` applies.
+    #[test]
+    fn a_blank_cover_is_no_cover() {
+        assert!(TrackRow::new("t", "Хмурый").cover(Some("")).cover.is_none());
+        assert!(
+            TrackRow::new("t", "Хмурый")
+                .cover(Some("   "))
+                .cover
+                .is_none()
+        );
+        assert!(
+            TrackRow::new("t", "Хмурый")
+                .cover(None::<&str>)
+                .cover
+                .is_none()
+        );
     }
 }
