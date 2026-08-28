@@ -9,3 +9,12 @@ gpui-component = { workspace = true }
 
 anyhow = { workspace = true }
 rust-embed = { workspace = true }
+
+[dev-dependencies]
+# The duration slot's width is a claim about the shipped Inter, so the test that
+# pins it reads the shipped Inter rather than a number copied out of it. Already
+# resolved in `Cargo.lock` as a transitive dependency at this version, so naming
+# it adds an edge to the graph and no package to it — the same argument
+# `packages/desktop/Cargo.toml` makes for `serde`. A *dev* dependency because no
+# shipped code parses a font: GPUI's text system owns that at runtime.
+ttf-parser = "0.25.1"

@@ -19,6 +19,38 @@ const TRACK_ROW_GROUP: &str = "track-row";
 const COVER: gpui::Pixels = px(40.);
 const HEART: gpui::Pixels = px(16.);
 
+/// The width reserved for the duration, whether or not there is a duration.
+///
+/// Declared for the same reason [`ROW_HEIGHT`] is. A windowed list is told each
+/// item's height in advance so nothing may move it vertically; the same
+/// argument says a control the user aims at may not move horizontally. Today
+/// the trailing control's *x* is whatever flex has left over, and that differs
+/// from row to row: the duration element exists only when there is a duration,
+/// so a durationless row loses its width *and* one `SPACE_M` gap and pushes the
+/// control 35-48 px right, while Inter's figures are proportional -- `1`
+/// advances 833 units against `4`'s 1323 -- so even two four-glyph durations
+/// disagree by ~5 px. A heart that moves under the pointer is a heart the user
+/// misses.
+///
+/// 40 px is the widest `mm:ss` the app can draw plus headroom. `4` is Inter's
+/// widest figure, so `44:44` is the worst two-digit-minute case at 34.47 px at
+/// [`theme::TEXT_SMALL`]; 40 leaves ~16%, which absorbs the ~1 px gpui ceils
+/// onto each shaped run and a system fallback with wider figures if the
+/// embedded Inter ever fails to load.
+///
+/// A **minimum**, not a cap: the slot is `min_w`, so a string past 40 px --
+/// which needs three-digit minutes of wide figures, `444:44` at 42.22 px --
+/// renders in full and moves only its own row's control. Clipping instead would
+/// draw `128:0`, a different and wrong duration, which is worse than a moved
+/// control and breaks the row's own rule that what it draws is what it was
+/// given.
+///
+/// Stated as a literal because `Pixels` arithmetic is not `const`; the test
+/// `the_declared_duration_slot_holds_the_widest_duration_the_font_can_draw` is
+/// what ties it to the shipped font's own advances, and fails if either moves.
+/// It equals [`COVER`] by coincidence, and no test asserts that.
+pub const DURATION_SLOT: gpui::Pixels = px(40.);
+
 /// The row's height, fixed by its own geometry rather than by its text.
 ///
 /// The 40 px cover is the tallest thing in the row — the meta column's two
@@ -220,6 +252,10 @@ impl RenderOnce for TrackRow {
         };
         let activate_id = ElementId::Name(format!("{}-activate", self.id).into());
         let control_id = ElementId::Name(format!("{}-{control}", self.id).into());
+        // Derived from the row's own id so two rows in one window do not collide.
+        // Cloned rather than formatted here because the closure below is never
+        // called outside a test build, so the string is never built in the app.
+        let selector_id = self.id.clone();
 
         h_flex()
             .id(self.id)
@@ -361,26 +397,66 @@ impl RenderOnce for TrackRow {
                     .id(control_id)
                     .flex_none()
                     .cursor_pointer()
+                    // Test-only handle on this element's painted bounds. A no-op
+                    // outside `cfg(any(test, feature = "test-support"))`
+                    // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
+                    // never enables the feature, so the app compiles the empty
+                    // branch. It is here because the guarantee this row now makes
+                    // is about a painted *x*, and only a test with a window can
+                    // read one — `cargo test -p ui` has no window at all.
+                    .debug_selector(move || format!("{selector_id}-trailing"))
                     .child(svg().path(glyph.path()).size(HEART).text_color(glyph_color))
                     .when_some(self.on_trailing_click, |this, handler| {
                         this.on_click(move |event, window, cx| handler(event, window, cx))
                     }),
             )
-            .when_some(self.duration, |this, duration| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .type_scale(theme::TEXT_SMALL)
-                        .text_color(tokens.text_tertiary)
-                        .child(format_duration(duration)),
-                )
-            })
+            .child(
+                // The reservation, and the whole point of it: this box is drawn
+                // whether or not there is a duration, so the control beside it
+                // starts at the same *x* on every row of a list. Only its
+                // *contents* are conditional — a durationless row draws an empty
+                // box of declared width rather than no box, which is what stops
+                // the control sliding right by the duration's width plus one
+                // `SPACE_M`.
+                //
+                // `min_w`, not `w`: past the reservation the slot grows rather
+                // than clipping. A clipped duration would read as a different,
+                // wrong duration (`128:0`), and only that row's own control
+                // moves.
+                //
+                // `justify_end()` is what right-aligns the string, and
+                // `Styled::text_right()` is deliberately not used. It exists
+                // (`gpui-0.2.2/src/styled.rs:117-119`) but is inert for this
+                // shape: the paint path aligns within the *text element's own*
+                // bounds (`.../src/elements/text.rs:459-476`,
+                // `.../src/text_system/line.rs:569-590` computing
+                // `origin.x + align_width - line_width`), and a measured leaf's
+                // bounds equal its glyph run (`.../src/elements/text.rs:346-430`),
+                // so `align_width - line_width` is zero. Flex `justify-content`
+                // is a box-level decision Taffy makes instead, and it does not
+                // depend on how text alignment resolves.
+                h_flex()
+                    .flex_none()
+                    .min_w(DURATION_SLOT)
+                    .justify_end()
+                    .when_some(self.duration, |this, duration| {
+                        this.child(
+                            div()
+                                .type_scale(theme::TEXT_SMALL)
+                                .text_color(tokens.text_tertiary)
+                                .child(format_duration(duration)),
+                        )
+                    }),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::AssetSource as _;
+
     use super::*;
+    use crate::Assets;
 
     #[test]
     fn durations_render_as_minutes_and_padded_seconds() {
@@ -431,6 +507,93 @@ mod tests {
                 HEART < COVER,
                 "the {trailing:?} control ({HEART:?}) is now taller than the \
                  cover ({COVER:?}), so ROW_HEIGHT no longer describes the row"
+            );
+        }
+    }
+
+    /// The reserved duration slot must be at least as wide as the widest
+    /// duration the shipped font can draw, or the trailing control it exists to
+    /// pin would be pushed by an ordinary track and the reservation would be a
+    /// decoration rather than a guarantee.
+    ///
+    /// The bound is computed from `Inter-Regular.ttf` itself rather than from a
+    /// copied-out number, so the constant cannot drift from the file: replacing
+    /// the bundled font with one whose figures are wider fails here. That
+    /// matters more than usual, because an earlier draft of this widget's design
+    /// asserted a hand-measured advance that turned out to be wrong for every
+    /// glyph, and a test built on the same copied number would have agreed with
+    /// it.
+    ///
+    /// `4` is Inter's widest figure, so `44:44` is the worst case in the
+    /// two-digit-minute range every track in a music catalogue falls into.
+    #[test]
+    fn the_declared_duration_slot_holds_the_widest_duration_the_font_can_draw() {
+        let bytes = Assets
+            .load("fonts/Inter-Regular.ttf")
+            .expect("the bundled font is readable")
+            .expect("fonts/Inter-Regular.ttf is embedded");
+        let face = ttf_parser::Face::parse(&bytes, 0).expect("the bundled font parses");
+
+        let advance = |ch: char| {
+            let glyph = face
+                .glyph_index(ch)
+                .unwrap_or_else(|| panic!("the bundled font has no glyph for {ch:?}"));
+            f32::from(
+                face.glyph_hor_advance(glyph)
+                    .unwrap_or_else(|| panic!("{ch:?} has no horizontal advance")),
+            )
+        };
+
+        // Font units, so the ratio to `unitsPerEm` is what scales to a size.
+        let widest_digit = ('0'..='9').map(advance).fold(0., f32::max);
+        let em = f32::from(face.units_per_em());
+        // The widest `mm:ss`: four of the widest figure either side of a colon.
+        let widest_duration = theme::TEXT_SMALL.size * ((4. * widest_digit + advance(':')) / em);
+
+        assert!(
+            DURATION_SLOT >= widest_duration,
+            "the widest mm:ss the bundled font draws ({widest_duration:?}) no longer fits \
+             DURATION_SLOT ({DURATION_SLOT:?}), so an ordinary track moves the trailing control"
+        );
+        // Stated as a literal too: this is the number the layout is given, so it
+        // is worth failing on the value and not only on the bound that admits it.
+        assert_eq!(DURATION_SLOT, px(40.), "the declared duration slot moved");
+    }
+
+    /// `format_duration` must keep every ordinary track inside two-digit
+    /// minutes, so that a change widening every string in the app fails here,
+    /// next to the constant it would invalidate.
+    ///
+    /// What this does **not** mean: it is not the geometric boundary. The slot
+    /// holds 40 px of shaped text, not a glyph count, and Inter's figures are
+    /// proportional — `128:04` is six glyphs and still fits at 38.40 px, while
+    /// `444:44` at the same count does not at 42.22 px. So this test bounds the
+    /// *string* and
+    /// `the_declared_duration_slot_holds_the_widest_duration_the_font_can_draw`
+    /// bounds the *width*; neither substitutes for the other.
+    #[test]
+    fn format_duration_stays_within_two_digit_minutes_for_any_track_length() {
+        // Every length a music catalogue actually holds, up to `99:59`.
+        for secs in [0, 9, 84, 251, 599, 5999] {
+            let rendered = format_duration(Duration::from_secs(secs));
+
+            assert!(
+                rendered.chars().count() <= 5,
+                "format_duration({secs}) rendered {rendered:?}, wider than the \
+                 two-digit-minute form DURATION_SLOT is sized for"
+            );
+        }
+
+        // Past an hour and forty minutes the string grows a glyph. That is
+        // stated rather than prevented: the slot still holds both of these.
+        for secs in [6000, 7684] {
+            let rendered = format_duration(Duration::from_secs(secs));
+
+            assert_eq!(
+                rendered.chars().count(),
+                6,
+                "format_duration({secs}) rendered {rendered:?}, not the expected \
+                 three-digit-minute form"
             );
         }
     }
