@@ -4000,3 +4000,148 @@ async fn the_account_menu_renders_in_every_session_state(cx: &mut TestAppContext
         );
     });
 }
+
+/// The trailing control must sit at one *x* on every row of a list, whatever
+/// the row's duration is and whether it has one.
+///
+/// This is the claim `ui::DURATION_SLOT` exists to make, and it is asserted here
+/// rather than in `packages/ui` because it is a claim about a *painted* box:
+/// `cargo test -p ui` has no window, so it can pin the constant and its
+/// arithmetic but can never observe a laid-out `x`. The bounds come from
+/// `debug_selector` on the row's trailing control, read back through
+/// `VisualTestContext::debug_bounds` after `run_until_parked` alone.
+///
+/// The four rows span both halves of the defect. `no-duration` used to draw no
+/// duration element at all, so its control gained the duration's width *and* the
+/// `SPACE_M` gap that went with it — 35-48 px of drift, on the one list that
+/// mixes both kinds (search history, where the control deletes the row under the
+/// pointer). `just-under` and `just-over` are `9:59` and `10:00`, the glyph-count
+/// step; `with-duration` is `4:11`, which differs from `9:59` in width even at
+/// equal glyph count, because Inter's figures are proportional.
+///
+/// What this test cannot see, stated so it is not assumed: the headless platform
+/// installs `NoopTextSystem` (`gpui-0.2.2/src/platform.rs:594-603`), whose
+/// `advance` gives every glyph the same 0.6 em (`:53-55`, `layout_line` at
+/// `:73-101`). The stub font is therefore *monospaced*, so `4:11` and `9:59`
+/// measure identically here and the proportional-figure half of the defect is
+/// invisible to it. That half is pinned instead by
+/// `the_declared_duration_slot_holds_the_widest_duration_the_font_can_draw` in
+/// `packages/ui`, which reads the shipped Inter's real advances. What this test
+/// does catch is the structural claim, and it is the one that matters most: a
+/// slot of declared width fixes the control's `x` whatever its contents
+/// measure. Reverted to the conditional `when_some`, it fails by 43 px on the
+/// durationless row and 7 px on the glyph-count step.
+#[gpui::test]
+async fn the_trailing_control_does_not_move_when_a_row_has_no_duration(cx: &mut TestAppContext) {
+    let rows = vec![
+        ui::TrackRow::new("with-duration", "Хмурый").duration(Some(Duration::from_secs(251))),
+        ui::TrackRow::new("no-duration", "Кино").duration(None),
+        ui::TrackRow::new("just-under", "Пачка сигарет").duration(Some(Duration::from_secs(599))),
+        ui::TrackRow::new("just-over", "Звезда").duration(Some(Duration::from_secs(600))),
+    ];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<Vec<ui::TrackRow>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(rows))
+    });
+    cx.run_until_parked();
+
+    let measured: Vec<_> = [
+        "with-duration-trailing",
+        "no-duration-trailing",
+        "just-under-trailing",
+        "just-over-trailing",
+    ]
+    .into_iter()
+    .map(|selector| {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} painted no bounds"));
+        (selector, bounds)
+    })
+    .collect();
+
+    let (first_selector, first) = measured[0];
+    for (selector, bounds) in &measured[1..] {
+        assert_eq!(
+            bounds.origin.x, first.origin.x,
+            "{selector} draws its trailing control at {:?} but {first_selector} draws its at \
+             {:?}; the duration slot is no longer reserving a constant width, so the control \
+             moves between rows of one list",
+            bounds.origin.x, first.origin.x
+        );
+    }
+
+    // The control itself is a fixed 16 px glyph, so a shared left edge really is
+    // a shared box rather than two boxes that happen to start together.
+    for (selector, bounds) in &measured {
+        assert_eq!(
+            bounds.size.width,
+            gpui::px(16.),
+            "{selector}'s trailing control is no longer the declared 16 px glyph"
+        );
+    }
+}
+
+/// Past the reservation the slot **grows**: the duration is drawn in full and
+/// only that row's own control moves.
+///
+/// `design.md` decision 4 accepts this trade-off rather than clipping, because a
+/// clipped duration reads as a different, wrong duration. The task that would
+/// show it asks for a running app; this asserts the same property headlessly.
+///
+/// The boundary is 40 px of shaped text, not a glyph count. Under the headless
+/// `NoopTextSystem` every glyph is 0.6 em — 7.2 px at `TEXT_SMALL` — so the six
+/// glyphs of `444:44` measure 43.2 px and overflow the 40 px reservation here
+/// just as they do at 42.22 px in the real font. The numbers differ; which side
+/// of the reservation they fall on does not, which is what makes this a fair
+/// stand-in.
+#[gpui::test]
+async fn a_duration_wider_than_the_slot_moves_only_its_own_control(cx: &mut TestAppContext) {
+    let rows = vec![
+        ui::TrackRow::new("ordinary-a", "Хмурый").duration(Some(Duration::from_secs(251))),
+        // 444:44 — past the reservation in either font.
+        ui::TrackRow::new("overlong", "Кино").duration(Some(Duration::from_secs(26684))),
+        ui::TrackRow::new("ordinary-b", "Звезда").duration(Some(Duration::from_secs(600))),
+    ];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<Vec<ui::TrackRow>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(rows))
+    });
+    cx.run_until_parked();
+
+    let at = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} painted no bounds"))
+            .origin
+            .x
+    };
+    let first = at(cx, "ordinary-a-trailing");
+    let overlong = at(cx, "overlong-trailing");
+    let second = at(cx, "ordinary-b-trailing");
+
+    // Every row that fits still shares one x: one long row does not drag the
+    // list, because flex resolves each row independently.
+    assert_eq!(
+        first, second,
+        "a row wider than the slot moved a *different* row's control, so the \
+         reservation is not per-row after all"
+    );
+    // And the long row pays for itself, leftwards, rather than clipping.
+    assert!(
+        overlong < first,
+        "the overlong duration did not grow its slot ({overlong:?} against {first:?}), so it is \
+         being clipped instead — which would draw a different, wrong duration"
+    );
+}

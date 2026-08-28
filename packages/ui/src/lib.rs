@@ -37,7 +37,10 @@ mod shelf_card;
 pub use shelf_card::ShelfCard;
 
 mod track_row;
-pub use track_row::{ROW_HEIGHT as TRACK_ROW_HEIGHT, TrackRow, TrailingControl, format_duration};
+pub use track_row::{
+    DURATION_SLOT as TRACK_DURATION_SLOT, ROW_HEIGHT as TRACK_ROW_HEIGHT, TrackRow,
+    TrailingControl, format_duration,
+};
 
 /// The marking a surface carries when it stands in for content that does not
 /// exist yet.

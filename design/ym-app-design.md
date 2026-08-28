@@ -198,8 +198,16 @@ Designed rows: `Хмурый`/`Лауд` 1:24, `Кассета`/`Скрипто�
 
 **TrackRow** (component): `h_flex gap space-m 14, padding [space-xs 7, space-s 10], radius-m 8, items center, fill transparent`
 → Cover 40×40 radius-s → Meta `v_flex gap 1` (Title 13/500 `text-primary`, Artist 12/normal `text-tertiary`)
-→ Like icon `heart` 16 `text-tertiary` → Duration 12/normal `text-tertiary`.
+→ Like icon `heart` 16 `text-tertiary` → Duration slot 40, right-aligned, 12/normal
+`text-tertiary`.
 Row fill on hover: `hover-overlay`.
+
+The duration is a **reserved slot of 40, not a trailing text run**, and it is drawn on every row —
+including rows with no duration, where it is an empty box. The width is declared so the like icon
+beside it starts at the same x on every row of a list: a control the user aims at may not move.
+40 is the widest `mm:ss` the bundled Inter can draw (`44:44`, 34.47 at 12) plus headroom; Inter's
+figures are proportional, so even two four-glyph durations differ in width. It is a **minimum**, so
+a duration wider than 40 grows the slot rather than being clipped, and moves only its own row.
 
 ---
 
@@ -410,6 +418,12 @@ entry, whose title is the query text and which has no duration, or `"Трек"` 
 track, whose title is `"<artist> — <title>"` and which carries the stored duration. The `.pen`
 draws `2:58` beside a `"Запрос"` row; that is mock-up filler and the column is simply absent
 instead, because inventing a duration for a string is worse than omitting one.
+
+The column is nevertheless **reserved**: the §4.3 duration slot is drawn on a query row too, empty.
+This list is the one that mixes durationless query rows with duration-carrying track rows, so
+without the reservation the `x` control would sit at a different x on each kind — and here that
+control **deletes** the row under the pointer. A history of only query rows shows an empty gutter,
+which is accepted: it is the same gutter every other list in the app already draws.
 
 The section is **absent, not empty**, when there is no history.
 
