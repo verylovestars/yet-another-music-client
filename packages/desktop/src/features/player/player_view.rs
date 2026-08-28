@@ -5,8 +5,9 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render,
-    StatefulInteractiveElement, Styled, Window, canvas, div, px, relative, rgba, svg,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
+    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, relative, rgba,
+    svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
@@ -309,11 +310,21 @@ fn now_playing(
 ) -> impl IntoElement + use<> {
     // The states board's literals, not the `cover-placeholder` token: that token
     // is designed for cards on `bg-surface` and is themed, where this square sits
-    // on a bar that is dark in both themes.
-    let cover = match track {
+    // on a bar that is dark in both themes. This stays the square's fill whatever
+    // happens to the artwork: it is what shows while a cover loads, after a fetch
+    // or decode fails, and for a track the service has no cover for.
+    let cover_fill = match track {
         Some(_) => rgba(0xD8D4CCFF),
         None => rgba(0xFFFFFF14),
     };
+
+    // 52 px is 104 device px at 2×, so `Bar` (200×200) is the smallest named size
+    // that covers the square. The view constructs nothing and fetches nothing:
+    // `ymapi::cover_url` owns the service's size template and the cache mounted
+    // on the shell's root owns the request.
+    let cover_url = track
+        .and_then(|track| track.cover_uri.as_deref())
+        .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Bar));
 
     let (title, artist) = match track {
         Some(track) => (track.title.clone(), track.artists.clone()),
@@ -336,7 +347,50 @@ fn now_playing(
                 .flex_none()
                 .size(theme::COVER_SIZE)
                 .rounded(theme::RADIUS_S)
-                .bg(cover),
+                // The crop. `ObjectFit::Cover` deliberately returns bounds
+                // *larger* than the box on one axis for non-square artwork
+                // (`gpui-0.2.2/src/style.rs:112-132`) and `Img::paint` paints at
+                // exactly those bounds (`.../elements/img.rs:467-483`), so without
+                // a clip a tall cover is drawn straight over the title beside it.
+                // A box's own `rounded()` shapes its quad and clips nothing: GPUI
+                // installs a clip only through `style.overflow_mask`, which is
+                // `None` while both axes are the default `Overflow::Visible`
+                // (`.../style.rs:559-563`), applied at
+                // `.../elements/div.rs:1673-1674`.
+                //
+                // The mask is a plain rectangle — `ContentMask` is one `Bounds`
+                // and nothing else (`.../window.rs:1283-1286`) — so it stops the
+                // bleed and rounds nothing. The radius on the image below is
+                // still what rounds the corners, and it lands on the box's own
+                // corners exactly when the fitted bounds equal the box, which is
+                // every square cover: the service's `WxH` sizes are all square.
+                // Genuinely non-square artwork keeps square corners on the
+                // overflowing axis, because GPUI has no rounded content mask to
+                // ask for.
+                //
+                // Layout is untouched: `flex_none` with an explicit
+                // `size(COVER_SIZE)` leaves nothing for the automatic minimum
+                // size this property alters (`.../style.rs:1155-1165`).
+                .overflow_hidden()
+                .bg(cover_fill)
+                // A child, not a replacement: paint order is child order and GPUI
+                // has no z-index, so the image lands on top of the fill and the
+                // fill remains the fallback with no second branch to keep in sync.
+                // `size_full()` inside a `size(COVER_SIZE)` box gives both
+                // dimensions explicitly, because a loaded image otherwise sets
+                // `style.aspect_ratio` from its own pixels (`gpui-0.2.2`
+                // `src/elements/img.rs:335-336`) and would resize the square.
+                // The radius is repeated on the image because a box's corner
+                // radius shapes its own quad and clips nothing — the same
+                // reason `ui::Avatar` rounds both the box and the `img`.
+                .when_some(cover_url, |this, url| {
+                    this.child(
+                        img(url)
+                            .size_full()
+                            .rounded(theme::RADIUS_S)
+                            .object_fit(ObjectFit::Cover),
+                    )
+                }),
         )
         .child(
             v_flex()
@@ -662,6 +716,16 @@ fn queue_panel(
     vm: &Entity<PlayerVm>,
     scroll: &gpui::ScrollHandle,
 ) -> impl IntoElement + use<> {
+    // These rows are deliberately given no cover, and this is the one surface
+    // in the app that opts out. Every other cover call site is bounded by what
+    // is on screen — Collection windows its list, Home draws six cards, search
+    // about twenty rows — but this list is not windowed: it builds one row per
+    // queued track, so a play-all over the 1369-track liked collection would
+    // ask for 1369 covers in a single frame. The cap on in-flight fetches would
+    // hold the connection count down, but the frame would still allocate a
+    // cache entry and a task per row, which is the cost this change exists to
+    // bound. Covers land here in the change that windows this list, and not
+    // before.
     let rows: Vec<_> = queue
         .iter()
         .map(|track| {

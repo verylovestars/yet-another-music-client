@@ -172,8 +172,6 @@ impl Render for AccountMenu {
                 Avatar::new("account-avatar")
                     // Focus lands here, so the avatar owns the handle rather
                     // than a wrapper: what the requirement names is the avatar.
-                    // Focus lands here, so the avatar owns the handle rather
-                    // than a wrapper: what the requirement names is the avatar.
                     .when(self.focus_returning, |this| {
                         this.track_focus(&self.avatar_focus)
                     })

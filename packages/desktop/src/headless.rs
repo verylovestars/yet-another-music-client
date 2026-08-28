@@ -34,7 +34,9 @@ use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchVm,
     SessionVm, ThemeVm, UNLIKE_FAILED,
 };
-use crate::views::{AccountAction, Collection, QualityControl, account_row, quality_control};
+use crate::views::{
+    AccountAction, Collection, Home, QualityControl, account_row, quality_control,
+};
 
 /// What a [`Probe`] reads during `render`.
 type ProbeRead = Box<dyn Fn(&mut Context<Probe>)>;
@@ -194,12 +196,28 @@ impl PlayerBackend for FakeBackend {
     }
 }
 
+/// A `cover_uri` of the shape the service hands back: a schemeless
+/// `avatars.yandex.net/get-music-content/…` path that a call site turns into a
+/// URL with `ymapi::cover_url`.
+///
+/// Already sized rather than carrying the service's size template, and that is
+/// the one respect in which it is not the service's own value. The template is
+/// allowed to appear in exactly one file in this workspace — `ymapi`'s cover
+/// module, which owns the substitution — and a grep enforces it. `cover_url`
+/// leaves a value carrying no template alone and prepends the scheme, so every
+/// step a call site actually performs still runs: read `cover_uri`, resolve it,
+/// hand the URL to the widget, which builds the `img`. The substitution itself
+/// is `ymapi`'s to test, and it does.
+fn fixture_cover_uri(id: &str) -> String {
+    format!("avatars.yandex.net/get-music-content/fixture/{id}/100x100")
+}
+
 fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
     TrackSummary {
         id: id.to_string(),
         title: format!("Трек {id}"),
         artists: "Исполнитель".to_string(),
-        cover_uri: None,
+        cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
     }
 }
@@ -903,7 +921,7 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        cover_uri: None,
+        cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
     }]
 }
@@ -1082,7 +1100,10 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        cover_uri: None,
+        // The bar's 52×52 square resolves this at `CoverSize::Bar`, so the
+        // tests that render `Player` with a loaded track lay out the image
+        // child rather than only the fill behind it.
+        cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
     }
 }
@@ -2429,12 +2450,17 @@ async fn requires_account_renders_as_placeholder_not_failure(cx: &mut TestAppCon
 /// four cards; it is never topped up to six from ours.
 #[gpui::test]
 async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestAppContext) {
+    // The two optional fields are crossed on purpose: one entity carries
+    // artwork and no subtitle, the other a subtitle and no artwork. A real
+    // landing block holds both kinds, and crossing them keeps both arms of
+    // Home's `cover_uri.as_deref().and_then(..)` reachable from a fixture
+    // rather than only the arm that happens to be written first.
     let entries = vec![
         ymapi::ShelfEntry {
             id: "a".to_string(),
             title: "Мой плейлист".to_string(),
             subtitle: None,
-            cover_uri: None,
+            cover_uri: Some(fixture_cover_uri("a")),
         },
         ymapi::ShelfEntry {
             id: "b".to_string(),
@@ -2617,6 +2643,14 @@ async fn the_like_control_does_not_activate_the_row(cx: &mut TestAppContext) {
 
 /// Signing in while Home is open updates the feed with no re-navigation: the
 /// shelf command reads the session, so the next load takes the real path.
+///
+/// Asserts the *command*, and deliberately supplies the `load_shelf` call itself.
+/// That is why it passed for the whole time Home drew no artwork: the missing
+/// piece was the `Home` view asking again after the session settled, and a test
+/// that makes the call by hand can never see that nobody else does.
+/// `the_home_view_reloads_the_shelf_when_the_session_settles` below covers the
+/// wiring, and the two are kept apart on purpose — one can fail without the
+/// other.
 #[gpui::test]
 async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext) {
     let (home, session, _player) = home_vm(cx);
@@ -2638,6 +2672,108 @@ async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext)
         assert!(
             home.shelf().is_loading(),
             "signing in did not change which branch the shelf command takes"
+        );
+    });
+}
+
+/// The `Home` *view* asks for the shelf again once the session settles, with
+/// nobody calling the command by hand.
+///
+/// This is the wiring, and it is the half that was missing. `AppLayout::new`
+/// builds `Home` eagerly (`main.rs:171`), while `SessionVm::restore` reads the
+/// keychain on a spawned task because that read is blocking and may prompt, so
+/// "the main screen paints first and this settles behind it"
+/// (`session_vm.rs:112-113`). The load in `Home::new` therefore always runs
+/// anonymous on a cold launch and always resolves to the designed cards. With
+/// nothing observing the session, a signed-in user's own shelf never appeared at
+/// all — and because the anonymous rendering is six tinted squares with no
+/// artwork, the symptom read as "Home has no covers" rather than "Home never
+/// loaded".
+///
+/// The view is built here rather than a bare `HomeVm`, because the ViewModel is
+/// exactly the part that already worked. Nothing calls `load_shelf`: the only
+/// action is the session becoming authenticated, so `Loading` can only be the
+/// view's own doing. The request is left in flight and never awaited — dropping
+/// the test app cancels the task, which is what
+/// `signing_in_while_home_is_open_updates_the_feed` already relies on.
+#[gpui::test]
+async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestAppContext) {
+    let (session, player) = cx.update(|cx| {
+        // The route's header renders a real gpui-component input, which reads the
+        // widget library's theme — the same `init` the app runs at startup.
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (session, player)
+    });
+
+    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+    cx.run_until_parked();
+
+    // Anonymous at construction, which is every cold launch: the keychain has not
+    // been read yet.
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).shelf(), ShelfState::Placeholder),
+            "the shelf should start on the designed cards while the session is unknown"
+        );
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            home.vm().read(cx).shelf().is_loading(),
+            "the session settled and the view never asked for the shelf again, \
+             so a signed-in user keeps the designed cards forever"
+        );
+    });
+}
+
+/// Signing out drops the shelf back to the designed cards, in place.
+///
+/// The same observation runs in both directions, so this also pins that
+/// `load_shelf` needs no companion `clear` command: its anonymous branch already
+/// is the clear, and it drops the in-flight task so the previous account's
+/// entries cannot land after the session has gone.
+#[gpui::test]
+async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAppContext) {
+    let (session, player) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (session, player)
+    });
+
+    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    home.read_with(cx, |home, cx| {
+        assert!(home.vm().read(cx).shelf().is_loading());
+    });
+
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).shelf(), ShelfState::Placeholder),
+            "signing out left the previous account's shelf on screen"
         );
     });
 }
@@ -2670,13 +2806,22 @@ fn collection_vm(
 
 fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    // Collection is the only multi-row surface these tests actually render, so
+    // it is the only place where both arms of the row builder's
+    // `cover_uri.as_deref().and_then(..)` can be laid out in the same frame.
+    // Every row but the last therefore carries artwork and the last carries
+    // none — a track the service holds no cover for is a real condition, and a
+    // fixture where every row looks alike would leave the placeholder arm
+    // unexercised by anything that draws.
+    let last = ids.len().saturating_sub(1);
     let rows = ids
         .iter()
-        .map(|id| ymapi::TrackSummary {
+        .enumerate()
+        .map(|(index, id)| ymapi::TrackSummary {
             id: id.clone(),
             title: format!("Трек {id}"),
             artists: "Лауд".to_string(),
-            cover_uri: None,
+            cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
         })
         .collect();

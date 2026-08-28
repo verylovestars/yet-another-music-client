@@ -72,7 +72,7 @@ The hero SHALL show the title `"Моя волна"`, the subtitle `"Бескон
 
 ### Requirement: Shelf content follows a declared source precedence
 
-The shelf `"Собрано для вас"` SHALL show six cards. Its content SHALL be chosen by one precedence, in order: the account-bound landing blocks when the session is authenticated and the fetch succeeded; otherwise the six designed placeholder cards. The shelf SHALL always render six card slots regardless of which source supplied them.
+The shelf `"Собрано для вас"` SHALL choose its content by one precedence, in order: the account-bound landing blocks when the session is authenticated and the fetch succeeded; otherwise the six designed placeholder cards. The card count SHALL follow from the source rather than being fixed: when the designed placeholders supply the shelf it renders all six of them, and when the landing feed supplies it the shelf renders exactly as many cards as the feed returned. The two sources SHALL NOT be mixed, and a short block SHALL NOT be topped up to any count.
 
 #### Scenario: Authenticated session with landing blocks
 
@@ -91,14 +91,45 @@ The shelf `"Собрано для вас"` SHALL show six cards. Its content SHA
 #### Scenario: Landing returns fewer than six entities
 
 - **WHEN** an authenticated landing fetch returns fewer than six entities
-- **THEN** the shelf renders the entities it received
-- **AND** the remaining slots are not filled with designed placeholders as though they were real recommendations
+- **THEN** the shelf renders exactly the entities it received, and no more card slots than that
+- **AND** the remaining width is not filled with designed placeholders as though they were real recommendations
+- **AND** the shelf's layout does not distribute a short block as though it were six cards
 
 #### Scenario: The shelf header links onward
 
 - **WHEN** the shelf renders
 - **THEN** its header shows the title `"Собрано для вас"` and a trailing `"Все"`
 - **AND** `"Все"` is present in every session state
+
+### Requirement: Real shelf cards draw their own cover art
+
+A shelf card built from a landing entity SHALL draw that entity's cover art inside its cover square. The card SHALL request the cover through the `cover-art` capability rather than fetching anything itself, and SHALL pass the entity's `cover_uri` unmodified — Home SHALL NOT build a URL, substitute the service's size template, or choose a scheme. A card whose entity carries no `cover_uri`, and a card whose cover has not arrived or has failed, SHALL render the placeholder fill that every cover square renders today, at the same size and radius.
+
+#### Scenario: A card supplied by the API
+
+- **WHEN** a shelf card is built from a landing entity that carries a `cover_uri`
+- **THEN** that cover is requested and drawn inside the card's cover square
+- **AND** the image is cropped to fill the square and clipped to its radius
+- **AND** Home performs no URL construction of its own
+
+#### Scenario: A card whose cover has not arrived
+
+- **WHEN** a shelf card's cover is still loading, has failed, or was never supplied
+- **THEN** the square renders its placeholder fill at the designed size and radius
+- **AND** the card's height and the shelf's layout are unchanged
+
+#### Scenario: Designed placeholder cards keep their tints
+
+- **WHEN** the shelf shows the six designed placeholder cards
+- **THEN** each renders its designed tint
+- **AND** no cover request is issued for any of them
+
+#### Scenario: The hero art is still drawn by the app
+
+- **WHEN** the hero renders
+- **THEN** its art is a gradient drawn by the app with a single-colour glyph centred on it
+- **AND** the glyph is tinted by the element's own text colour, because an SVG rasterises to an alpha mask
+- **AND** no image is fetched for it
 
 ### Requirement: Recently played is designed placeholder content in this change
 
@@ -199,20 +230,4 @@ A failed content request SHALL be recorded as a state, never a panic. Home SHALL
 - **WHEN** a request is refused because it requires a bound account
 - **THEN** that is rendered as the anonymous form of the section, not as a failure
 - **AND** no retry is offered for something signing in would resolve
-
-### Requirement: Covers render as flat tints in this change
-
-Nothing in the app loads a remote image today. Home SHALL render every cover — shelf card covers, track row covers and the hero art — as a flat fill or gradient drawn by the app. It SHALL NOT fetch a remote image, and a `cover_uri` returned by the API SHALL be carried in the data without being resolved to a request.
-
-#### Scenario: A card supplied by the API
-
-- **WHEN** a shelf card is built from a landing entity that carries a `cover_uri`
-- **THEN** the card renders its cover as a flat fill
-- **AND** no image request is issued for that `cover_uri`
-
-#### Scenario: The hero art
-
-- **WHEN** the hero renders
-- **THEN** its art is a gradient drawn by the app with a single-colour glyph centred on it
-- **AND** the glyph is tinted by the element's own text colour, because an SVG rasterises to an alpha mask
 

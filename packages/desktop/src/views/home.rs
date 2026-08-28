@@ -1,19 +1,20 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    linear_color_stop, linear_gradient, px, rgb, rgba, svg,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, linear_color_stop, linear_gradient, px, rgb, rgba, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{
     AppIcon, BorderedButton, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme,
 };
+use ymapi::CoverSize;
 
 use super::route_page;
 use crate::copy::RETRY;
 use crate::features::SearchBar;
 use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
-use crate::viewmodel::{HomeVm, PlayerVm};
+use crate::viewmodel::{HomeVm, PlayerVm, SessionVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Главное";
@@ -56,26 +57,71 @@ pub struct Home {
     /// Render-local, and the reason the body's offset survives navigating away:
     /// GPUI drops the element state of an element it did not render last frame.
     scroll_handle: ScrollHandle,
+    /// Retained: dropping a `Subscription` unsubscribes it.
+    _session: Subscription,
 }
 
 impl Home {
     pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let vm = cx.new(|_| HomeVm::new(player.clone()));
+        let session = SessionVm::global(cx);
 
         // Started from a command, not from `render`: a redraw requested during
         // the draw phase is silently discarded.
         vm.update(cx, |vm, cx| vm.load_shelf(cx));
 
+        // The shelf is account-bound, and this view is built once during
+        // `AppLayout::new` (`main.rs:171`) — before `SessionVm::restore` has read
+        // the keychain, because that read is blocking and may prompt, so it is
+        // deliberately deferred so "the main screen paints first and this settles
+        // behind it" (`session_vm.rs:112-113`). The load above therefore always
+        // runs anonymous on a cold launch and always resolves to the designed
+        // cards. Without this observation nothing ever asked again, so a
+        // signed-in user's own shelf never appeared at all — and because the
+        // anonymous rendering is six tinted squares with no artwork, the symptom
+        // was "Home has no covers" rather than "Home never loaded".
+        //
+        // The same shape `Collection` already uses (`views/collection.rs:146-167`)
+        // and for the same reason: the session is the only thing that decides
+        // whether there is a shelf at all, so a change in it reloads in place,
+        // with no navigation. `load_shelf` covers both directions on its own — it
+        // returns to the placeholder state when there is no token — so there is no
+        // second command to branch to here.
+        //
+        // No scroll reset, unlike Collection's: this replaces six cards with a few
+        // cards in a row that does not scroll, and the page offset still describes
+        // the same page.
+        let _session = cx.observe(&session, {
+            let vm = vm.clone();
+            move |_this: &mut Self, _session, cx| {
+                vm.update(cx, |vm, cx| vm.load_shelf(cx));
+            }
+        });
+
         Self {
             vm,
             search: SearchBar::new(player, window, cx),
             scroll_handle: ScrollHandle::new(),
+            _session,
         }
     }
 
     /// Move keyboard focus into this route's search field.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.focus(window, cx);
+    }
+
+    /// The ViewModel this view built for itself.
+    ///
+    /// `#[cfg(test)]` and read-only. `Collection` is handed its ViewModel by the
+    /// shell, so its tests already hold one (`main.rs:172`); `Home` constructs its
+    /// own (`main.rs:171`), so there is no other way for a test to assert that
+    /// *the view* issued a command. Asserting on the ViewModel a test created
+    /// itself proves the command works and says nothing about the wiring, which is
+    /// the gap that let the missing session observation ship.
+    #[cfg(test)]
+    pub(crate) fn vm(&self) -> &Entity<HomeVm> {
+        &self.vm
     }
 }
 
@@ -268,6 +314,18 @@ fn shelf_section(
                 )
                 .subtitle(entry.subtitle.clone())
                 .width(SHELF_CARD_WIDTH)
+                // The size is a property of the slot, not of the entity: a
+                // 140 px card is 280 device px at 2×, so `Card` (400×400) is
+                // the smallest named size that is not soft. The service's size
+                // template is resolved by `ymapi::cover_url` and nowhere else —
+                // Home passes the entity's `cover_uri` through unmodified and
+                // chooses only the size.
+                .cover(
+                    entry
+                        .cover_uri
+                        .as_deref()
+                        .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                )
                 .into_any_element()
             })
             .collect(),
@@ -275,6 +333,9 @@ fn shelf_section(
         None => DESIGNED_CARDS
             .iter()
             .map(|card| {
+                // No cover, deliberately: these six stand for data that does
+                // not exist, so there is no `cover_uri` to resolve and no
+                // address to request. The tint *is* their artwork.
                 ShelfCard::new(SharedString::from(card.title), card.title)
                     .subtitle(Some(card.subtitle))
                     .width(SHELF_CARD_WIDTH)
@@ -351,14 +412,34 @@ fn shelf_section(
                         ),
                 ),
         )
-        // No CSS grid: six siblings in an `h_flex`, with the remainder absorbed
-        // by `space_between`.
+        // No CSS grid: the cards are siblings in an `h_flex` at the design's own
+        // gap of 20 (§4.2), laid out from the left.
+        //
+        // `justify_between` was here and is deliberately gone. It was chosen when
+        // the row always held exactly six cards, to absorb the 19 px of slack six
+        // 140 px cards leave in the ~959 px content card
+        // (`archive/2026-08-26-home-feed/design.md:175`). That reasoning does not
+        // survive a row whose length the service decides: the landing feed
+        // returned *two* entities for a real account, and `space_between` spread
+        // them to opposite edges with some 680 px of dead air between them. The
+        // spec already promises a short block renders short rather than being
+        // topped up with placeholders ("Landing returns fewer than six entities",
+        // `archive/2026-08-26-home-feed/specs/home-feed/spec.md:88-92`); two cards
+        // have to read as two cards for that promise to mean anything.
+        //
+        // Left-aligned is also strictly closer to §4.2's stated gap. Under
+        // `space_between` six cards sat at an effective ~23.8 px apart, never the
+        // 20 the design writes; now every gap is 20 and the slack collects at the
+        // end of the row. Nothing is lost on the narrow-window side either: the
+        // cards are `flex_none`, so `space_between` could not compress them, and
+        // once the row overflows `space_between` degenerates to flex-start — the
+        // behaviour that is now simply stated outright.
         .child(
             h_flex()
                 .w_full()
                 .items_start()
+                .justify_start()
                 .gap(px(20.))
-                .justify_between()
                 .children(cards),
         )
 }

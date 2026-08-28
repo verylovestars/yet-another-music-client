@@ -11,6 +11,7 @@ use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, TRACK_ROW_HEIGHT,
     TrackRow, TypeScaleExt as _, theme,
 };
+use ymapi::CoverSize;
 
 use super::{route_page, windowed_route_page};
 use crate::copy::RETRY;
@@ -362,6 +363,17 @@ fn item(
     )
     .artist(track.artists.clone())
     .duration(track.duration)
+    // `Row` (100×100) covers the 40 px box at 2×. Resolving here rather than in
+    // the model keeps one URL per slot size, so the row and the player bar do
+    // not share a cache entry and neither pays for the other's pixels. Only the
+    // rows the windowed list builds for the current range reach this line, so
+    // the request count follows the viewport, not the library.
+    .cover(
+        track
+            .cover_uri
+            .as_deref()
+            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+    )
     // Every row here is, by construction, a liked track.
     .liked(true)
     .on_activate(cx.listener(move |this, _, _, cx| {

@@ -11,6 +11,15 @@ pub struct TrackSummary {
     pub title: String,
     /// Artists joined for display. Empty when the service named none.
     pub artists: String,
+    /// The service's size-templated cover path, carried unresolved.
+    ///
+    /// Not fetchable as it stands: it holds the service's size template and no
+    /// scheme. [`crate::cover_url`] is the one resolver — the size belongs to the
+    /// slot that draws the track, and a row, the player bar and a card each want
+    /// a different one from the same summary.
+    ///
+    /// `None` when the service named no cover, which the caller answers by
+    /// drawing its placeholder rather than by requesting anything.
     pub cover_uri: Option<String>,
     pub duration: Option<Duration>,
 }

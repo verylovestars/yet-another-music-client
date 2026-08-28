@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use yandex_music::YandexMusicClient;
-use yandex_music::api::landing::get_landing::GetLandingOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
@@ -18,7 +17,7 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::error::ApiError;
 use crate::runtime::run;
-use crate::shelf::ShelfEntry;
+use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
 use crate::track::TrackSummary;
@@ -331,29 +330,50 @@ impl YMApi {
     /// Account-bound: `landing3` answers HTTP 400 for a token-less client, which
     /// is why Home has no anonymous shelf.
     ///
-    /// `PersonalPlaylists` rather than `NewReleases` or `Chart` for two reasons:
-    /// it is the block that means what "Собрано для вас" means, and
-    /// `EntityData::PersonalPlaylist` is the *first* arm of an untagged enum, so
-    /// it is the one arm no earlier arm can shadow. An entity this cannot reduce
-    /// is skipped rather than failing the whole call — one unexpected shape must
-    /// not empty the shelf.
+    /// `personal-playlists` rather than `new-releases` or `chart` because it is
+    /// the block that means what "Собрано для вас" means. The block name comes
+    /// from the vendor's own [`LandingType`] so the wire vocabulary is not copied
+    /// into this crate; note that its spelling omits the hyphen
+    /// (`yandex-music-0.7.0/src/model/landing/mod.rs:89`) and the service answers
+    /// to both forms, verified by
+    /// `tests::probe_what_the_landing_feed_names_as_a_cover`.
+    ///
+    /// This is the one endpoint that does **not** go through
+    /// `YandexMusicClient::get_landing`. That call cannot succeed against the live
+    /// service — two required-field mismatches in `yandex-music` 0.7.0 reject the
+    /// real body, and either one fails the whole `Landing`. The reasoning, the
+    /// exact failures and the alternatives rejected are written down once, beside
+    /// the model that replaces it, in `shelf.rs`. The endpoint's path and base URL
+    /// are still the vendor's, so nothing about the address is duplicated here.
+    ///
+    /// An entity the model cannot read is skipped rather than failing the call —
+    /// one unexpected shape must not empty the shelf.
     pub async fn shelf_entries(&self) -> Result<Vec<ShelfEntry>, ApiError> {
         self.require_account()?;
 
-        let client = self.detached();
+        let http = self.http();
+        let url = format!(
+            "{}landing3?blocks={}",
+            yandex_music::API_PATH,
+            LandingType::PersonalPlaylists
+        );
 
         run(async move {
-            let landing = client
-                .get_landing(&GetLandingOptions::new([LandingType::PersonalPlaylists]))
-                .await
-                .map_err(ApiError::from)?;
+            let response = http.get(url).send().await?;
+            // Captured before the body is consumed: a failing status whose body
+            // will not parse is the only case where the status is the best thing
+            // left to report.
+            let status = response.status();
 
-            Ok(landing
-                .blocks
-                .iter()
-                .flat_map(|block| &block.entities)
-                .filter_map(ShelfEntry::from_entity)
-                .collect())
+            match response.json::<LandingResponse>().await {
+                // The envelope carries the service's own error, so a 4xx with a
+                // `session-expired` body still reaches the caller as `Expired`
+                // rather than as an HTTP status. This is why the status is not
+                // checked before the body is read.
+                Ok(body) => body.into_entries(),
+                Err(_) if !status.is_success() => Err(ApiError::Service(status.to_string())),
+                Err(error) => Err(ApiError::from(error)),
+            }
         })
         .await?
     }
@@ -393,6 +413,18 @@ impl YMApi {
     fn detached(&self) -> YandexMusicClient {
         YandexMusicClient::from_client(self.inner.inner.clone())
     }
+
+    /// The same pool, without the vendor's request/response machinery around it.
+    ///
+    /// Used by the one endpoint this crate has to deserialise itself. The client
+    /// carries the `Authorization` and `X-Yandex-Music-Client` headers the vendor
+    /// builder installed (`yandex-music-0.7.0/src/client/builder.rs:54-66`), so a
+    /// request issued through it is authenticated and identified exactly as every
+    /// other request is — a second client built here would have to re-derive both
+    /// and would open a second connection pool.
+    fn http(&self) -> reqwest::Client {
+        self.inner.inner.clone()
+    }
 }
 
 impl std::fmt::Debug for YMApi {
@@ -407,7 +439,12 @@ impl std::fmt::Debug for YMApi {
 
 /// The client identification header the service expects, without any
 /// `Authorization`.
-fn client_headers() -> reqwest::header::HeaderMap {
+///
+/// `pub(crate)` so `cover.rs` builds its own process-wide client from the same
+/// identification: the cover host wants the same `X-Yandex-Music-Client` and no
+/// bearer token at all, and duplicating the header there would be a second place
+/// to change when the vendor's client id moves.
+pub(crate) fn client_headers() -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderValue};
 
     let mut headers = HeaderMap::new();
@@ -576,6 +613,98 @@ mod tests {
                 }
             }
             Err(error) => println!("download-info: {error}"),
+        }
+    }
+
+    /// What the landing feed actually answers, and what this crate makes of it.
+    ///
+    /// Written to settle why Home drew no artwork while Collection, search and the
+    /// player bar all drew covers. It reports three things that a grey square
+    /// cannot distinguish between, in one run:
+    ///
+    /// 1. Whether the vendor's `Landing` model can deserialise the live body at
+    ///    all. It cannot, on two independent counts — see `shelf.rs` — and this is
+    ///    the line that proves it rather than asserting it.
+    /// 2. What [`shelf_entries`](YMApi::shelf_entries) yields through the model
+    ///    this crate owns: one line per entity with its id, title and *raw*
+    ///    `cover_uri`, so `None`, `Some("")` and a real path are three visibly
+    ///    different outcomes.
+    /// 3. Whether each resolved `400x400` URL actually serves. A URL that resolves
+    ///    and then 404s looks identical on screen to one that was never built.
+    ///
+    /// Lives here rather than in `shelf.rs` because both the vendor comparison and
+    /// the wrapper it is being compared against are reachable from this module.
+    ///
+    /// `cargo test -p ymapi probe_what_the_landing_feed_names_as_a_cover -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_landing_feed_names_as_a_cover() {
+        use crate::cover::{CoverSize, cover_url, fetch_cover};
+        // Only this probe still names the vendor's landing request; the wrapper it
+        // replaced no longer does, so the import is scoped here rather than left
+        // at the top of a module that does not use it.
+        use yandex_music::api::landing::get_landing::GetLandingOptions;
+
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+        let api = YMApi::authenticated(&token).expect("a token builds a client");
+
+        // The call this change replaced, still issued so its failure stays on the
+        // record. `Debug` on the vendor's error prints only the outermost layer,
+        // so the serde message is pulled out of the source chain by hand.
+        match api
+            .detached()
+            .get_landing(&GetLandingOptions::new([LandingType::PersonalPlaylists]))
+            .await
+        {
+            Ok(landing) => println!("vendor Landing -> ok, {} blocks", landing.blocks.len()),
+            Err(error) => {
+                print!("vendor Landing -> {error}");
+                let mut source = std::error::Error::source(&error);
+                while let Some(inner) = source {
+                    print!(" | {inner}");
+                    source = inner.source();
+                }
+                println!();
+            }
+        }
+
+        let entries = match api.shelf_entries().await {
+            Ok(entries) => entries,
+            Err(error) => {
+                println!("shelf_entries -> {error}");
+                return;
+            }
+        };
+        println!("shelf_entries -> {} entries", entries.len());
+
+        for entry in &entries {
+            // `{:?}` on the `Option`, not `unwrap_or_default`: the whole point is
+            // to see `Some("")` as something other than `None`.
+            println!(
+                "  {} {:?} subtitle={:?} cover_uri={:?}",
+                entry.id, entry.title, entry.subtitle, entry.cover_uri
+            );
+
+            let Some(uri) = entry.cover_uri.as_deref() else {
+                println!("    no cover named");
+                continue;
+            };
+            let Some(url) = cover_url(uri, CoverSize::Card) else {
+                println!("    {uri:?} resolves to nothing");
+                continue;
+            };
+
+            match fetch_cover(url.clone()).await {
+                Ok(bytes) => println!(
+                    "    {url} -> {} bytes, leading {:02X?}",
+                    bytes.len(),
+                    &bytes[..bytes.len().min(4)]
+                ),
+                Err(error) => println!("    {url} -> {error}"),
+            }
         }
     }
 
