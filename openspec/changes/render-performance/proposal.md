@@ -129,5 +129,24 @@ Virtualisation and the queue-panel fix are **separable on purpose**. A reader ma
   - `viewmodel/collection_vm.rs`: caches the per-item size vector behind an `Rc` so it is not rebuilt per frame.
   - `model/library.rs`: unchanged by this change. `ids` and `rows` are already `Rc<[..]>`, and `queue_ids()` — the shared accessor the landed fix added — is what the row loop uses. **`library.clone()` in `render` is two refcount bumps and no task may propose changing it.**
   - `headless.rs`: new `#[gpui::test]` cases for the windowed lists' bounds and for the scroll-position contract.
-- **Depends on** nothing unlanded. It modifies five shipped capabilities and adds one.
+- **Its `search` delta was retired on 2026-08-28, when `search-screen` archived.** This change originally
+  carried `specs/search/spec.md`, a single `## MODIFIED Requirements` entry restating `### Requirement:
+  Results replace the page body while a query is active and the body is restored when it is cleared`
+  with the un-paged bound and the no-nested-scroll rule added. `search-screen` **removes** that
+  requirement — search became a route with a body of its own, so there is no other route's body to
+  replace — and a `MODIFIED` entry for a requirement that no longer exists fails at archive time with
+  `search MODIFIED failed for header "…" - not found`. `openspec validate --strict` does **not** catch
+  it, so the delta was deleted rather than left as a trap for whoever archives this change. Nothing is
+  lost, which is the union rule `search-screen`'s proposal wrote down for whichever change archived
+  second: both guarantees now live in `openspec/specs/search/spec.md`, `### Requirement: The route's
+  body is one scrolling column and the results list is neither paged nor windowed` — the results list
+  stays un-paged and un-windowed on the same ~20-track, ~180-node measurement, the route introduces no
+  scroll container of its own, the `"A larger page would change the decision"` scenario keeps the page
+  size as the trigger rather than the presence of a service call, and activating a row from any scroll
+  position still starts that row's track. The three scenarios that did not survive — `"Body is
+  replaced, not pushed down"`, `"Clearing restores the original body"` and `"Leaving the route discards
+  the search"` — are the ones `search-screen` deliberately retired, and its `## REMOVED Requirements`
+  entry records why. This change's other five deltas are untouched.
+- **Depends on** nothing unlanded. It modifies four shipped capabilities and adds one; a fifth,
+  `search`, was in that list until its delta was retired above.
 - **Out of scope:** remote image loading (still unowned), audio work, any redesign, any new feature, any new Russian copy. This change should introduce no user-visible string at all; `design.md` records that it introduces none, and a task verifies it.
