@@ -179,31 +179,67 @@ and the page as empty, which the termination rule reads as terminal. If `per_pag
 the page is treated as terminal rather than used as a divisor — there is no arithmetic on it anywhere,
 which is what makes that safe.
 
-## Decision 5 — Termination is a short page, and nothing else
+## Decision 5 — Termination is a short page, or the service's stated last page
 
-**Decision: a page returning fewer than `per_page` tracks is the last page. `Exhausted` is sticky.**
+**Decision: a page returning fewer than `per_page` tracks is the last page, and page 99 is the last
+page. `Exhausted` is sticky.**
 
-One rule, and it covers three distinct endings that the service expresses three different ways:
+Two conditions, and neither is an exception to the other. The first covers where a result set ends;
+the second covers where the *service* ends, which the first cannot see.
 
 | ending | what the service does | what the rule sees |
 | --- | --- | --- |
 | result set genuinely ends (`хмурый лауд`, 6 tracks) | page 0 returns 6, page 1 omits the section | 6 < 20 → terminal at page 0 |
 | query matched nothing | section absent at page 0 | 0 < 20 → terminal, and `Empty` as today |
-| service's hard cap | section absent from page 100 | 0 < 20 → terminal at page 99 |
+| service's hard cap (`кино`, 43,588 matches) | pages 98 and 99 return **20 each**; page 100 answers **HTTP 400**, `{"error":{"name":"validate","message":"100 must be less than 100"}}` | page == 99 → terminal at page 99 |
 
-**Page 100 is never hardcoded.** It is not a documented constant, it was measured on three queries on
-one day, and an unofficial API may move it. Deriving the stop from the observed short page means the
-app is correct whether the cap is 100, 50 or removed. This is the whole reason the rule is stated on
-`per_page` and not on a page number.
+### Why the short page alone is not enough, and this is a defect not a tidying
 
-Once `more` is `Exhausted` the `extend` command is a no-op and no request is ever issued for page
-N+1 — so a user parked at the true end costs nothing, however long they sit there or however many
-times the trigger fires. `Exhausted` is never cleared by an extension; only a new query or scope
-resets the whole state.
+The third row was originally recorded as *"section absent from page 100 → 0 < 20 → terminal at page
+99"*. **That was mis-measured.** Re-measured on 2026-08-28 against `type=track` and `type=all` alike:
+page 100 and page 101 both return HTTP 400 with the message above. The section is not absent — the
+request is refused.
 
-*Alternative considered — stop at `page * per_page >= total`.* Rejected on both measurements above,
-and it would additionally never fire for `любовь`, whose `total` implies 59,957 pages against 100
-reachable.
+The consequence is user-visible and specific. A query with more than 2000 matching tracks returns a
+**full** page at 99, which the short-page rule correctly reads as *not* terminal. The next extension
+would therefore issue page 100, receive the 400, and land in `MoreState::Failed` — so the user who
+scrolled to the end of a popular query would be shown `"Не удалось загрузить ещё"` and a
+`"Повторить"` control that fails every time it is pressed. The one thing paging most has to get
+right is reaching the end, and it would have reported a permanent failure there.
+
+So the stop is stated: `ymapi::LAST_SEARCH_PAGE = 99`, declared in the layer that already owns every
+other fact about this endpoint's shape, justified in its own doc comment by the observation above,
+and read — never re-derived — by `MoreState::after`.
+
+**Stated, never sniffed.** The rule deliberately does not match on the error text. `ApiError::Service`
+carries vendor prose that can be reworded without notice, and a paging rule resting on a substring is
+worse than a constant whose provenance is written down.
+
+**The trade-off, stated rather than hidden.** If the service ever *raises* its cap, the app
+under-fetches past 2000 tracks. That is an acceptable loss against a guaranteed error at the end of
+every large result set. If the service ever *lowers* it, the short-page rule still terminates
+correctly, because a page past a lower cap comes back empty and 0 is shorter than `per_page`. The
+constant is therefore a floor on correctness rather than a load-bearing assumption, and the two
+conditions are independent: a short page ends a small result set wherever it falls, and the cap ends
+a large one.
+
+**Terminality still has one home.** Both conditions are evaluated in `MoreState::after`, so the first
+page and the hundredth cannot disagree about what an ending is. Once `more` is `Exhausted` the
+`extend` command is a no-op and no request is ever issued for page N+1 — so a user parked at the true
+end costs nothing, however long they sit there or however many times the trigger fires. `Exhausted`
+is never cleared by an extension; only a new query or scope resets the whole state.
+
+*Alternative considered — keep only the short-page rule and let the 400 become a failed extension.*
+Rejected: it is exactly the defect above. The rows would survive, which is something, but the footer
+would offer a retry that cannot work and the app would issue one doomed request per attempt.
+
+*Alternative considered — detect the cap at runtime from the error.* Rejected on the substring
+argument above. It would also cost one guaranteed failed request per query that reaches the end, to
+learn a bound the service already states.
+
+*Alternative considered — stop at `page * per_page >= total`.* Rejected on both measurements in
+`proposal.md`, and it would additionally never fire for `любовь`, whose `total` implies 59,957 pages
+against 100 reachable.
 
 ## Decision 6 — Superseded requests: reuse the one task field, add nothing
 
@@ -315,9 +351,16 @@ All figures from anonymous `GET https://api.music.yandex.net/search/`, 2026-08-2
 
 - `tracks.perPage = 20` on every query and every page observed.
 - `tracks.total` for `кино` returned **43,588 / 43,460 / 43,152** across three requests in one minute.
-- Pages **0–99 return 20 tracks; page 100 and beyond omit the `tracks` section**, on `кино`
-  (total 43,588), `beatles` (30,514) and `любовь` (1,199,151). Reachable depth is **2000 tracks**,
-  independent of `total`.
+- Pages **0–99 return 20 tracks**, on `кино` (total 43,588), `beatles` (30,514) and `любовь`
+  (1,199,151). Reachable depth is **2000 tracks**, independent of `total`.
+- **Corrected on re-measurement, 2026-08-28.** Page 100 does *not* omit the `tracks` section, as this
+  document first recorded — it answers **HTTP 400**,
+  `{"error":{"name":"validate","message":"100 must be less than 100"}}`, on `type=track` and
+  `type=all` alike, and page 101 answers the same. Pages 98 and 99 still return 20 each, so the
+  reachable depth is unchanged and only the *shape of the ending* was wrong. Decision 5 records what
+  that cost and what replaced it.
+- `кино` re-measured at **43,470** at page 0 against **43,588** at page 1 in the same minute, which
+  re-confirms that `total` is an estimate.
 - `type=all` and `type=track` returned **identical track ids** for pages 0, 1 and 2 of `кино`.
 - Top-level `Search::page` / `Search::per_page` were **`null` for `type=all`** and **populated for
   `type=track`**; the per-section `SearchResult<Track>.perPage` was `20` in both.

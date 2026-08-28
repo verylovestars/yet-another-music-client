@@ -20,20 +20,40 @@ read from `Search::per_page` (`yandex-music-0.7.0/src/model/search/mod.rs:19-36`
 
 The answer SHALL NOT carry `total`. Measured against the live service on 2026-08-28, `total` is
 neither a bound on what is reachable nor stable between two requests for the same query: pages 0–99
-return 20 tracks and **page 100 and beyond omit the `tracks` section entirely** — 2000 tracks
-reachable — while `total` reported 43,588 for `кино`, 30,514 for `beatles` and 1,199,151 for
-`любовь`; and three requests for `кино` inside one minute returned 43,588, 43,460 and 43,152. A page
-count derived from it would be wrong by between 15× and 600× and would differ between two frames.
+return 20 tracks and **page 100 and beyond are refused with HTTP 400** — 2000 tracks reachable —
+while `total` reported 43,588 for `кино`, 30,514 for `beatles` and 1,199,151 for `любовь`; and three
+requests for `кино` inside one minute returned 43,588, 43,460 and 43,152. A page count derived from it
+would be wrong by between 15× and 600× and would differ between two frames.
 
-**Termination SHALL be decided by a short page and by nothing else.** A page returning fewer tracks
-than `per_page` SHALL be the last page. This one rule covers the three endings the service expresses
-three different ways — a result set that genuinely ends (`хмурый лауд` returns 6 tracks with
-`total = 6` at page 0 and no `tracks` section at page 1), a query that matched nothing (the section is
-absent at page 0), and the service's own depth cap (the section is absent from page 100). No page
-number SHALL be hardcoded: the cap is undocumented, was measured on one day, and the app stays correct
-whether it is 100, 50 or removed. Once a result set is known to be exhausted, no request SHALL be
-issued for any later page, however long the user remains at the end of the list and however many times
-the trigger fires.
+**Termination SHALL be decided by two stated conditions, evaluated in one place.**
+
+The first is the short page: a page returning fewer tracks than `per_page` SHALL be the last page.
+That covers a result set that genuinely ends (`хмурый лауд` returns 6 tracks with `total = 6` at page
+0 and no `tracks` section at page 1) and a query that matched nothing (the section is absent at page
+0), with no page number involved.
+
+The second is the service's own last page. A result set larger than the reachable depth returns a
+**full** page at the boundary, so the short-page rule reads it as *not* terminal; measured 2026-08-28,
+pages 98 and 99 of `кино` each return 20 tracks and page 100 answers **HTTP 400** with
+`{"error":{"name":"validate","message":"100 must be less than 100"}}`, on `type=track` and `type=all`
+alike. The last page the service will answer for SHALL therefore be a named constant in the wrapper
+layer, justified there by that observation, and a page at that index SHALL be terminal however many
+tracks it carries.
+
+**Reaching the deepest page the service will answer SHALL be an ordinary terminal state and SHALL
+NOT be a failure.** The refused page SHALL never be requested: the app SHALL stop before it rather
+than recover from its answer. A user who scrolls to the end of a large result set SHALL see the list
+simply stop, with no loading indicator left up and no retry control offered — a retry there could
+never succeed.
+
+The stop SHALL NOT be derived from the error's text. `ApiError::Service` carries vendor prose that
+can be reworded without notice, and a paging rule resting on a substring is less trustworthy than a
+constant whose provenance is recorded. If the service raises its cap the app under-fetches past the
+stated depth, which is accepted; if the service lowers it, the short-page rule still terminates
+correctly on the empty page that results.
+
+Once a result set is known to be exhausted, no request SHALL be issued for any later page, however
+long the user remains at the end of the list and however many times the trigger fires.
 
 Both wired scopes SHALL use one code path. Measured 2026-08-28, `type=all` and `type=track` returned
 identical track ids for pages 0, 1 and 2 of `кино`, so neither scope
@@ -69,11 +89,24 @@ identical track ids for pages 0, 1 and 2 of `кино`, so neither scope
 - **THEN** the page is an empty page rather than an error
 - **AND** an empty page 0 is the empty-result state, while an empty later page exhausts an existing result set without disturbing its rows
 
-#### Scenario: The service's depth cap needs no special case
+#### Scenario: Reaching the service's last page is a terminal state, not a failure
 
-- **WHEN** the user reaches the deepest page the service will answer
-- **THEN** the empty response that follows is read by the same short-page rule as any other ending
-- **AND** no page number appears as a constant in the source
+- **WHEN** the user scrolls to the end of a result set larger than the service will surface, so the last reachable page comes back full
+- **THEN** that page is terminal despite being full, and the list simply stops growing
+- **AND** the page the service refuses is never requested
+- **AND** no failure is reported, no loading indicator is left in place, and no retry control is offered
+
+#### Scenario: The stop is a stated bound, not a recovered error
+
+- **WHEN** the last reachable page is decided
+- **THEN** it is read from a named constant in the wrapper layer, justified there by the measured refusal
+- **AND** it is not derived from the text of any error the service returns
+
+#### Scenario: A result set shorter than the cap still ends on its own terms
+
+- **WHEN** a result set ends before the service's last page
+- **THEN** the short page that ends it is terminal wherever it falls
+- **AND** the stated cap changes nothing about that ending
 
 #### Scenario: Both wired scopes page identically
 

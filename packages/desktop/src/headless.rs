@@ -1717,6 +1717,16 @@ fn delayed_backend(
 
 /// A delay that outlasts a whole new query, so a page held under it comes due
 /// only after the query that superseded it has already drawn its results.
+///
+/// **This asymmetry is the test, not a detail of it.** The first version of the
+/// cancellation tests below held every answer for the same `SLOW`, which put the
+/// abandoned page in the queue *ahead* of the query that replaced it: it came
+/// due while the new query was still `Pending`, where `SearchState::extended`'s
+/// no-rows guard discards it whether or not the task was ever cancelled. Those
+/// tests passed against a deliberately broken ViewModel that spawned the page
+/// into a second field and cancelled nothing. Holding the page until after the
+/// new results are on screen is the only arrangement in which the assertion can
+/// fail — and it does fail, against that broken version.
 fn outlasts_a_new_query(page: u32) -> Duration {
     if page == 0 { SLOW } else { SLOW * 4 }
 }
@@ -1798,6 +1808,11 @@ async fn paging_appends_the_next_page_in_order(cx: &mut TestAppContext) {
 /// test passes with no sequence number and no generation counter anywhere in the
 /// source — and fails if the page task is moved into a second field, because
 /// then nothing drops it and the answer lands.
+///
+/// That last claim was checked rather than assumed, and checking it found a bug
+/// in *this test* rather than in the code: see [`outlasts_a_new_query`] for why
+/// the abandoned page has to be held until after the new query has drawn, and
+/// why a uniform delay proved nothing at all.
 #[gpui::test]
 async fn a_superseded_page_never_appends(cx: &mut TestAppContext) {
     let (backend, seen) = delayed_backend(cx.executor(), outlasts_a_new_query, |query, page| {
@@ -2026,6 +2041,92 @@ async fn a_failed_page_keeps_the_rows_and_retries_the_same_page(cx: &mut TestApp
         pages_seen(&seen),
         vec![0, 1, 1],
         "the retry skipped the page that failed"
+    );
+}
+
+/// **Reaching the true end is an ordinary terminal state, not a failure.**
+///
+/// The case the short-page rule cannot see, and the one paging most has to get
+/// right. A query with more matches than the service will surface returns a
+/// *full* page at `LAST_SEARCH_PAGE`, so length alone says there is more — and
+/// the page after it is the one the service answers `400` to. Before the cap was
+/// a stated condition, the user who scrolled to the end of a popular query was
+/// shown a failure and a `"Повторить"` control that could never succeed.
+///
+/// The backend here refuses any page past the cap exactly as the service does,
+/// and the assertion is that it is **never asked**: the guard has to stop the
+/// request rather than recover from its answer.
+#[gpui::test]
+async fn the_last_reachable_page_is_terminal_and_the_next_is_never_asked(cx: &mut TestAppContext) {
+    let (backend, seen) = paging_backend(|_, page| {
+        assert!(
+            page <= ymapi::LAST_SEARCH_PAGE,
+            "page {page} was requested; the service answers 400 for anything \
+             past {}",
+            ymapi::LAST_SEARCH_PAGE
+        );
+
+        // Every page full, which is what a result set larger than the reachable
+        // depth returns — so nothing here is terminal by length.
+        Ok(page_of(page, 20))
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    settle(cx);
+
+    // Scroll to the end, one page at a time. `extend` is a no-op once the state
+    // is terminal, so this loop cannot run past it however many times it turns.
+    for _ in 0..=ymapi::LAST_SEARCH_PAGE {
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+        cx.run_until_parked();
+    }
+
+    let pages = pages_seen(&seen);
+    assert_eq!(
+        pages.len() as u32,
+        ymapi::LAST_SEARCH_PAGE + 1,
+        "pages 0..={} should each have been asked for exactly once",
+        ymapi::LAST_SEARCH_PAGE
+    );
+    assert_eq!(pages.last(), Some(&ymapi::LAST_SEARCH_PAGE));
+    assert!(
+        !pages.contains(&(ymapi::LAST_SEARCH_PAGE + 1)),
+        "the page the service refuses was requested"
+    );
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.state().rows().len() as u32,
+            (ymapi::LAST_SEARCH_PAGE + 1) * 20,
+            "the full reachable depth was not fetched"
+        );
+        assert!(
+            matches!(vm.state().more(), Some(MoreState::Exhausted)),
+            "reaching the end left the list somewhere other than exhausted"
+        );
+
+        // The two states this must never be. `Failed` is what shipped before
+        // the cap was stated, and it came with a retry that could not work.
+        assert!(
+            !matches!(vm.state().more(), Some(MoreState::Failed(_))),
+            "reaching the end reported a failure"
+        );
+        assert!(
+            !matches!(vm.state().more(), Some(MoreState::Loading)),
+            "reaching the end left a loading footer up forever"
+        );
+    });
+
+    // Parked at the end: further triggers cost nothing at all.
+    for _ in 0..5 {
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        pages_seen(&seen).len(),
+        pages.len(),
+        "a user sitting at the end kept issuing requests"
     );
 }
 

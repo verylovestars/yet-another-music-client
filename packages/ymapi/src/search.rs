@@ -63,6 +63,38 @@ pub struct SearchPage {
     pub per_page: u32,
 }
 
+/// The last page the search endpoint will answer for. Zero-based, so pages
+/// `0..=99` exist and 100 does not.
+///
+/// **The bound is the service's, and the service states it.** Measured
+/// anonymously on 2026-08-28 and re-measured before this constant was added:
+/// `text=кино&type=track` returns 20 tracks at page 98 and 20 at page 99, and
+/// page 100 answers **HTTP 400** with
+/// `{"error":{"name":"validate","message":"100 must be less than 100"}}` — the
+/// same on `type=all`, and the same at page 101. Reachable depth is therefore
+/// 2000 tracks whatever `total` claims, which for `кино` was 43,588.
+///
+/// This exists because the short-page rule alone cannot see it. A query with
+/// more than 2000 matches returns a *full* page at 99, which that rule correctly
+/// reads as "not terminal" — so without this the next extension would issue page
+/// 100 and get the 400, and the user who scrolled to the end of a popular query
+/// would be shown a failure and a retry control that could never succeed. The
+/// one case paging most has to get right is reaching the end.
+///
+/// **Stated, never sniffed.** The rule deliberately does not match on the error
+/// text: `ApiError::Service` carries vendor prose that can be reworded without
+/// notice, and a paging rule resting on a substring is worse than a constant
+/// whose provenance is written down.
+///
+/// **The trade-off, honestly.** If the service ever raises its cap, the app
+/// under-fetches past 2000 tracks — an acceptable loss against a guaranteed
+/// error at the end of every large result set. If it ever lowers it, the
+/// short-page rule still terminates correctly, because a page past a lower cap
+/// comes back empty and 0 is shorter than `per_page`. So this is a floor on
+/// correctness rather than a load-bearing assumption, and it is a second
+/// terminal condition beside the short page rather than an exception to it.
+pub const LAST_SEARCH_PAGE: u32 = 99;
+
 /// The page size assumed when the service returns no `tracks` section at all.
 ///
 /// An absent section carries no `perPage` to read, and it is the shape the
@@ -196,6 +228,24 @@ mod tests {
         // Never a divisor anywhere, which is what makes assuming it safe.
         assert!(page.per_page > 0);
         assert_eq!(page.per_page, ASSUMED_PER_PAGE);
+    }
+
+    /// The declared last page is the one the service still answers for, and the
+    /// arithmetic the caller does on it cannot overflow or skip a page.
+    ///
+    /// Pages are zero-based, so `LAST_SEARCH_PAGE` pages *exist* above page 0
+    /// and the reachable depth is one more page than that, times the page size.
+    #[test]
+    fn the_declared_last_page_is_the_measured_reachable_depth() {
+        assert_eq!(LAST_SEARCH_PAGE, 99);
+
+        // 100 pages of 20 = the 2000 tracks the measurement reached.
+        assert_eq!((LAST_SEARCH_PAGE + 1) * ASSUMED_PER_PAGE, 2000);
+
+        // The page after the last one is the one that answers 400, and it is
+        // never requested — `page + 1` on the last page is out of range by
+        // exactly one, which is what the caller's guard tests against.
+        assert_eq!(LAST_SEARCH_PAGE + 1, 100);
     }
 
     /// A present section is projected, and its own `perPage` is what comes

@@ -45,18 +45,25 @@ both and no scope needs a special case.
 **`total` is not a bound on anything.** Two independent findings, and each on its own disqualifies it:
 
 1. **The service caps reachable depth at page 99 — 2000 tracks — regardless of `total`.** Pages 0–99
-   return 20 tracks; **page 100 and beyond omit the `tracks` section entirely**. Verified on all
-   three queries above, whose totals span 30,514 to 1,199,151. `total` overstates what is reachable
-   by 15× (`beatles`) to 600× (`любовь`).
+   return 20 tracks; **page 100 and beyond are refused with HTTP 400**,
+   `{"error":{"name":"validate","message":"100 must be less than 100"}}`, on `type=track` and
+   `type=all` alike. Verified on all three queries above, whose totals span 30,514 to 1,199,151.
+   `total` overstates what is reachable by 15× (`beatles`) to 600× (`любовь`).
 2. **`total` is not even stable for one query within one minute.** Repeated requests for `кино`
    returned 43,588, 43,460 and 43,152. It is an estimate, and arithmetic on it — "page
    `ceil(total / per_page)`" — would compute a different last page each time it was asked.
 
 **Termination is observable without it.** A query with few matches ends in a short page and then an
 absent section: `хмурый лауд` returns 6 tracks with `total = 6` at page 0, and no `tracks` section at
-page 1. A query with no matches omits the section at page 0. The service-imposed cap at page 100
-produces *the same absent section*, so one rule — a page shorter than `per_page` is the last page —
-covers the natural end, the empty result and the hard cap, with no special case and no hardcoded 100.
+page 1. A query with no matches omits the section at page 0. One rule — a page shorter than
+`per_page` is the last page — covers both, with no special case and no page number.
+
+The service's own cap is the one ending that rule cannot see, because a result set larger than the
+reachable depth returns a **full** page at 99 and then a refusal at 100. So it is a second stated
+condition beside the short page: `ymapi::LAST_SEARCH_PAGE`, declared where the rest of this
+endpoint's shape is declared and justified there by the 400 above. `design.md` Decision 5 records why
+it is a constant rather than a match on the error text, and what is traded away if the service ever
+moves the bound.
 
 ### The spec this supersedes predicted exactly this
 
@@ -88,12 +95,15 @@ falls under it.
   false page count or draw a false "20 of 43,588". `per_page` is read from the per-section
   `SearchResult<Track>` field, never from `Search::per_page`, which the measurement found `null` for
   `type=all` and populated only for `type=track`.
-- **Termination is a short page, never arithmetic on `total`.** A page returning fewer than
-  `per_page` tracks is the last page. An absent `tracks` section — which the wrapper already maps to
-  an empty vector through `unwrap_or_default()` — is a zero-length page and therefore terminal. This
-  one rule covers the natural end of a small result set, a query that matched nothing, and the
-  service's hard cap at page 100. No page number is hardcoded and no request is ever issued for a
-  page after a terminal one.
+- **Termination is a short page or the service's stated last page, never arithmetic on `total`.** A
+  page returning fewer than `per_page` tracks is the last page. An absent `tracks` section — which
+  the wrapper already maps to an empty vector through `unwrap_or_default()` — is a zero-length page
+  and therefore terminal. That covers the natural end of a small result set and a query that matched
+  nothing. It cannot cover the service's cap, because a large result set returns a full page at 99
+  and a 400 at 100, so `ymapi::LAST_SEARCH_PAGE` is a second terminal condition beside it. Both are
+  evaluated in one place, and **no request is ever issued for a page after a terminal one** — in
+  particular the refused page is never asked for, so reaching the true end is an ordinary terminal
+  state and never a failure.
 - **`SearchState::Results` accumulates and carries the state of the extension.** It becomes
   `Results { tracks: Rc<[TrackSummary]>, more: MoreState }` with `more` one of `Available`,
   `Loading`, `Exhausted` or `Failed(Rc<ApiError>)`. **Loading-more is a flag on `Results`, not a

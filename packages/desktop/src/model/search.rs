@@ -82,16 +82,32 @@ impl MoreState {
         matches!(self, Self::Available)
     }
 
-    /// Terminality, decided in one place from the one rule.
+    /// Terminality, decided in one place from two stated conditions.
     ///
-    /// A page carrying fewer tracks than the page size is the last page. That
-    /// covers the natural end of a small result set, a query that matched
-    /// nothing, and — where the service answers one — an empty page past its
-    /// cap, with no page number written down anywhere. Stated on `per_page` and
+    /// **A page carrying fewer tracks than the page size is the last page.**
+    /// That covers the natural end of a small result set and a query that
+    /// matched nothing, with no page number involved. Stated on `per_page` and
     /// never dividing by it, so a `per_page` of `0` reads as terminal rather
     /// than panicking.
+    ///
+    /// **And [`ymapi::LAST_SEARCH_PAGE`] is the last page.** The short-page rule
+    /// cannot see the service's own cap, because a result set larger than the
+    /// reachable depth returns a *full* page at the boundary — so the rule would
+    /// read it as "not terminal" and the next extension would ask for a page the
+    /// service answers `400` to. That would show the user who scrolled to the end
+    /// of a popular query a failure with a retry that could never succeed. The
+    /// bound is the service's and is documented where the rest of that endpoint's
+    /// shape is; here it is only read.
+    ///
+    /// The two are independent, and neither is an exception to the other: a
+    /// short page ends a small result set wherever it falls, and the cap ends a
+    /// large one. If the service ever lowers its cap, the first condition still
+    /// terminates correctly on the empty page that results.
     fn after(page: &SearchPage) -> Self {
-        if (page.tracks.len() as u32) < page.per_page {
+        let short = (page.tracks.len() as u32) < page.per_page;
+        let capped = page.page >= ymapi::LAST_SEARCH_PAGE;
+
+        if short || capped {
             Self::Exhausted
         } else {
             Self::Available
@@ -326,6 +342,31 @@ mod tests {
         let (tracks, more) = results(&empty);
         assert_eq!(tracks.len(), 20);
         assert!(matches!(more, MoreState::Exhausted));
+    }
+
+    /// **The service's last page is terminal even when it is full.**
+    ///
+    /// This is the case the short-page rule cannot see: a result set larger than
+    /// the reachable depth returns twenty tracks at the boundary, so length
+    /// alone says "there is more" — and the page after it is the one the service
+    /// refuses. Without this the app would ask for it and report a permanent
+    /// failure at the end of every large result set.
+    #[test]
+    fn the_services_last_page_is_terminal_even_when_it_is_full() {
+        let mut page = page(ymapi::LAST_SEARCH_PAGE, 20);
+        assert_eq!(page.tracks.len() as u32, page.per_page, "not a short page");
+
+        let state = SearchState::for_page(Ok(page.clone()));
+        assert!(
+            matches!(results(&state).1, MoreState::Exhausted),
+            "the last reachable page reported another one after it"
+        );
+
+        // And the page before it is still open, so the constant stops one page
+        // late rather than one page early.
+        page.page = ymapi::LAST_SEARCH_PAGE - 1;
+        let earlier = SearchState::for_page(Ok(page));
+        assert!(matches!(results(&earlier).1, MoreState::Available));
     }
 
     /// `Exhausted` is sticky: nothing an extension carries can re-open an

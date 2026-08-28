@@ -134,14 +134,13 @@
   **Not verified — no screen.** The paging itself is proved headlessly by
   `paging_appends_the_next_page_in_order`; that the *scroll* is what dispatches it is not, because
   the trigger fires from the windowed builder during prepaint and no headless assertion observes it.
-- [ ] 6.2 Keep scrolling to the service's end — 100 pages, 2000 tracks — and observe the list stops growing, the loading footer disappears, and no further requests are issued while parked there. Record the final row count; if it is not 2000, the cap has moved and task 1.8's observation is the record of what it moved to.
+- [ ] 6.2 Keep scrolling to the service's end — 100 pages, 2000 tracks — and observe the list stops growing, the loading footer disappears, and **no failure and no `"Повторить"` appear**. No further requests are issued while parked there, and in particular page 100 is never requested: it answers HTTP 400 and the app stops at page 99 by the stated `ymapi::LAST_SEARCH_PAGE` rather than by discovering the refusal. Record the final row count; if it is not 2000, the cap has moved and task 1.8's observation is the record of what it moved to.
 
-  **Not verified — no screen**, and the expected observation is wrong as written. Task 1.8 measured
-  the cap on the live service: page 100 answers **HTTP 400** (`"100 must be less than 100"`), it does
-  not return a `tracks` section-less 200. So a user who reaches the true end at 2000 rows will see
-  the footer become `"Не удалось загрузить ещё"` with `"Повторить"`, **not** a loading footer that
-  quietly disappears. Every row stays on screen and nothing crashes; retrying will keep failing.
-  `an_empty_page_is_terminal_without_becoming_empty` covers the ending the rule *does* handle.
+  **Not verified — no screen.** The whole of it apart from the eye is pinned by
+  `the_last_reachable_page_is_terminal_and_the_next_is_never_asked` (`headless.rs`), whose backend
+  panics if page 100 is ever requested: 2000 rows, `MoreState::Exhausted`, not `Failed` and not
+  `Loading`, exactly 100 requests, and five further triggers at the end costing nothing.
+
 - [ ] 6.3 Search `хмурый лауд` and observe 6 results with no loading footer at all — a result set shorter than one page is terminal on arrival and must never show a spinner. Record the observation.
 
   **Not verified — no screen.** `a_short_page_ends_the_paging` and the model test
@@ -181,3 +180,23 @@
 - [x] 7.5 Confirm the two stale claims in `openspec/changes/render-performance/proposal.md` — the bullet *"Search results are measured and deliberately left alone"* and the `search` entry under *Modified Capabilities* — are still present and still unedited. This change does **not** edit that file; the correction belongs to whoever archives it, and this task is the record that it is owed. Verify by grepping for `deliberately left alone` and finding the hit.
 - [x] 7.6 Confirm this change is not archived before `render-performance`. The requirement permitting a route body to frame a self-scrolling child lives in `openspec/changes/render-performance/specs/page-header/spec.md:10-16` and is absent from `openspec/specs/page-header/spec.md`; archiving in the wrong order leaves the main specs describing a page body that is always one scrolling column while the code has two. Verify by grepping the main `page-header` spec for `self-scrolling` and finding zero hits until that change archives.
 - [x] 7.7 Run `openspec validate paginate-search-results --strict` from the repo root and fix whatever it reports.
+
+## 8. The service's cap is a stated stop, not a recovered error
+
+Added after task 1.8's re-measurement found that page 100 is **refused with HTTP 400** rather than
+answered with an absent `tracks` section. A result set larger than the reachable depth returns a
+*full* page at 99, so the short-page rule reads it as non-terminal and the next extension would issue
+the doomed request — showing the user who reached the end of a popular query a permanent failure with
+a retry that could never work. `design.md` Decision 5 records the correction and the trade-off.
+
+- [x] 8.1 Add `pub const LAST_SEARCH_PAGE: u32 = 99` to `packages/ymapi/src/search.rs`, the layer that already owns every other fact about this endpoint's shape, and re-export it from `lib.rs`. Justify it in its doc comment with the measurement, quoting the service's own error message, and state there that it is read rather than sniffed and what is traded away if the bound moves. Verify `cargo check -p ymapi` and by reading the comment back.
+- [x] 8.2 Pin the constant's meaning offline: `(LAST_SEARCH_PAGE + 1) * 20 == 2000` is the measured reachable depth, and `LAST_SEARCH_PAGE + 1` is the page that answers 400. Verify `cargo test -p ymapi`.
+- [x] 8.3 Read the constant in `MoreState::after` (`model/search.rs`) beside the short-page test, so terminality keeps one home and the first page and the hundredth cannot disagree. Do **not** match on `ApiError::Service`'s text anywhere. Verify `cargo check -p desktop` and `grep` finds no error-string match in the paging path.
+- [x] 8.4 Unit test: the last reachable page is terminal **even when it is full**, and the page before it is still available — so the constant stops one page late rather than one page early. Verify `cargo test -p desktop`.
+- [x] 8.5 Headless: the extension at the last page issues **no** request and leaves the list `Exhausted`, not `Failed` and not `Loading`. The backend panics if asked for a page past the cap, so the guard has to stop the request rather than recover from its answer. Assert 2000 rows, exactly 100 requests, and that five further triggers at the end cost nothing. Verify `cargo test -p desktop`, and verify it **fails** against the short-page-only rule.
+
+  Confirmed both ways: with `capped` forced to `false` in `MoreState::after` the test fails with
+  *"page 100 was requested; the service answers 400 for anything past 99"*, and passes with the rule
+  in place.
+- [x] 8.6 Amend `design.md` Decision 5, `proposal.md` and the `search` delta so the cap is described as a second stated terminal condition and reaching the end is an ordinary terminal state, never a failure. Add spec scenarios for it. Verify `openspec validate paginate-search-results --strict`.
+- [x] 8.7 Record the 4.9 test defect in the test source rather than only in this file: `delayed_backend`'s per-page delay and the reason a uniform delay proved nothing belong where the next reader of the test will be. Verify by reading the doc comments back.
