@@ -27,11 +27,11 @@ pub use collection_vm::CollectionVm;
 #[cfg(test)]
 pub(crate) use collection_vm::UNLIKE_FAILED;
 pub use home_vm::HomeVm;
+pub use player_vm::{LiveBackend, PlayerVm};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveBackend`], so naming the trait outside tests would be noise.
 #[cfg(test)]
-pub(crate) use player_vm::PlayerBackend;
-pub use player_vm::{LiveBackend, PlayerVm};
+pub(crate) use player_vm::{PlayerBackend, QUEUE_PAGE};
 pub use preferences_vm::PreferencesVm;
 pub use search_vm::{SearchBackend, SearchVm};
 pub use session_vm::SessionVm;

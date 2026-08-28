@@ -96,6 +96,9 @@ struct FakeBackend {
     qualities: RefCell<Vec<StreamQuality>>,
     /// What `tracks` answers with.
     metadata: RefCell<Vec<TrackSummary>>,
+    /// The id list of every `tracks` call, in order. The queue panel pages its
+    /// fetch, so what it asked for is the thing under test.
+    metadata_requests: RefCell<Vec<Vec<String>>>,
 }
 
 impl FakeBackend {
@@ -141,6 +144,15 @@ impl FakeBackend {
     fn qualities(&self) -> Vec<StreamQuality> {
         self.qualities.borrow().clone()
     }
+
+    /// How many ids each `tracks` call carried.
+    fn metadata_request_sizes(&self) -> Vec<usize> {
+        self.metadata_requests
+            .borrow()
+            .iter()
+            .map(Vec::len)
+            .collect()
+    }
 }
 
 impl PlayerBackend for FakeBackend {
@@ -162,10 +174,22 @@ impl PlayerBackend for FakeBackend {
 
     fn tracks(
         &self,
-        _ids: Vec<String>,
+        ids: Vec<String>,
         _token: Option<AccessToken>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ymapi::ApiError>>>> {
-        let metadata = self.metadata.borrow().clone();
+        let wanted = ids.len();
+        self.metadata_requests.borrow_mut().push(ids);
+
+        // Answer for at most what was asked, the way the real batch wrapper
+        // does, so a paged request yields a paged answer.
+        let metadata: Vec<TrackSummary> = self
+            .metadata
+            .borrow()
+            .iter()
+            .take(wanted)
+            .cloned()
+            .collect();
+
         Box::pin(async move { Ok(metadata) })
     }
 }
@@ -449,6 +473,163 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
             "signing in with Collection open did not reload the library"
         );
     });
+}
+
+/// The windowed list builds a viewport's worth of rows, not a library's worth —
+/// and the number does not move when the library grows.
+///
+/// This is the whole point of the change, and it is the one property that
+/// nothing else can see: a list that built all 1369 rows would look identical,
+/// render identically and pass every other test, and differ only in costing
+/// 830 ms a frame instead of 13. The bound is asserted on the count the builder
+/// closure was asked for, because that count *is* the per-frame element budget.
+#[gpui::test]
+async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    // `Треки` is account-bound, so the windowed branch is only reachable signed
+    // in — anonymous renders the invitation on the scrolling column instead.
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let ids: Vec<String> = (0..1369).map(|n| n.to_string()).collect();
+    let rows: Vec<ymapi::TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    let windowed = collection.read_with(cx, |view, _| view.built_rows());
+
+    assert!(
+        windowed > 0,
+        "the builder was never asked for a row, so this test is measuring nothing"
+    );
+    assert!(
+        windowed < 60,
+        "the list built {windowed} rows for a viewport that can show about a \
+         dozen — the window bound is gone"
+    );
+
+    // Growing the library must not grow the frame. This is the assertion that
+    // fails if someone reverts to a plain `v_flex` of every row: the count would
+    // track the library instead of the viewport.
+    let more_ids: Vec<String> = (0..5000).map(|n| n.to_string()).collect();
+    let more_rows: Vec<ymapi::TrackSummary> = more_ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(more_ids, more_rows, cx));
+    });
+    cx.run_until_parked();
+
+    let grown = collection.read_with(cx, |view, _| view.built_rows());
+
+    assert_eq!(
+        windowed, grown,
+        "the library grew from 1369 to 5000 rows and the per-frame row count \
+         went from {windowed} to {grown} — the cost is still a function of the \
+         data rather than of the viewport"
+    );
+}
+
+/// A session change reloads the list, so the offset must return to the top.
+///
+/// `collection-library` requires this — "Reloading the list returns to the top",
+/// after a retry, a sign-in or a sign-out. It used to be automatic: the offset
+/// lived in element state, and GPUI dropped that along with the shrinking list.
+/// Moving to a windowed list moved the offset onto a handle the **view** owns,
+/// which survives the list going away — so signing out and back in would have
+/// landed the user mid-library on a freshly loaded list. Pinned because the
+/// mechanism that used to guarantee it is gone.
+#[gpui::test]
+async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let (ids, rows) = liked(&["1", "2", "3", "4", "5"]);
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    // Scroll away from the top, the way a user reading their library would.
+    cx.update(|_, cx| {
+        collection.update(cx, |view, _| {
+            view.scroll_to_for_test(gpui::point(gpui::px(0.), gpui::px(-400.)));
+        });
+    });
+
+    assert_ne!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        gpui::Point::default(),
+        "the test failed to move the offset, so it is not testing anything"
+    );
+
+    // Signing out clears the library; signing back in loads a different one.
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        gpui::Point::default(),
+        "the list kept its old offset across a session change, so a reload can \
+         land the user mid-library on a list they have never seen"
+    );
 }
 
 // --- Session commands ------------------------------------------------------
@@ -1905,6 +2086,165 @@ async fn the_queue_panel_tells_empty_apart_from_still_loading(cx: &mut TestAppCo
 
     player.read_with(cx, |player, _| {
         assert_eq!(player.queue().len(), 2, "the panel filled in its rows");
+    });
+}
+
+/// Opening the panel buys one page of titles, not a library's worth.
+///
+/// The panel is a few rows tall and the queue is whatever started it — a
+/// play-all over the test account is 1369 upcoming ids. Asking for all of them
+/// to fill a surface that shows a handful is a request nobody reads.
+#[gpui::test]
+async fn the_queue_fetch_is_capped(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("0", PlaybackLimit::Full);
+
+    let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
+    *backend.metadata.borrow_mut() = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(200)))
+        .collect();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            1369,
+            "the queue itself must still hold every id"
+        );
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    let sizes = backend.metadata_request_sizes();
+    assert_eq!(
+        sizes.len(),
+        1,
+        "opening the panel made more than one request"
+    );
+    assert_eq!(
+        sizes[0],
+        crate::viewmodel::QUEUE_PAGE,
+        "opening the panel asked for more than one page"
+    );
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue().len(),
+            crate::viewmodel::QUEUE_PAGE,
+            "the panel built more rows than it fetched"
+        );
+    });
+}
+
+/// Reaching the end of the fetched rows buys the next page, and only one.
+#[gpui::test]
+async fn scrolling_the_queue_panel_buys_the_next_page(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("0", PlaybackLimit::Full);
+
+    let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
+    *backend.metadata.borrow_mut() = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(200)))
+        .collect();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.extend_queue(cx)));
+    cx.run_until_parked();
+
+    let sizes = backend.metadata_request_sizes();
+    assert_eq!(sizes.len(), 2, "extending did not make exactly one request");
+    assert_eq!(sizes[1], crate::viewmodel::QUEUE_PAGE * 2);
+
+    // A wheel burst is many events; the guard makes all but the first a no-op.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.extend_queue(cx);
+            player.extend_queue(cx);
+        })
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.metadata_request_sizes().len(),
+        3,
+        "a repeated extend asked twice for the same page"
+    );
+}
+
+/// A queue shortened by the page bound is not an empty queue, and the panel must
+/// not say it is.
+#[gpui::test]
+async fn a_capped_queue_is_not_an_empty_queue(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("0", PlaybackLimit::Full);
+
+    let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
+    *backend.metadata.borrow_mut() = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(200)))
+        .collect();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        // The empty line is keyed off `upcoming_count`, not off the rows, which
+        // is what keeps a paged queue from reading as an empty one.
+        assert_ne!(player.upcoming_count(), 0, "a paged queue reported empty");
+        assert!(!player.queue().is_empty(), "the panel has rows to show");
+        assert!(
+            player.queue().len() < player.upcoming_count(),
+            "this test is meaningless unless the fetch is actually bounded"
+        );
+    });
+}
+
+/// Advancing the queue re-pages from the new position rather than showing the
+/// track that just started as still upcoming.
+#[gpui::test]
+async fn advancing_the_queue_repages_the_panel(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    for id in ["a", "b", "c"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+    *backend.metadata.borrow_mut() = vec![
+        track_with_id("b", Duration::from_secs(180)),
+        track_with_id("c", Duration::from_secs(200)),
+    ];
+
+    let ids: Vec<String> = ["a", "b", "c"].iter().map(ToString::to_string).collect();
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.upcoming_count(), 2);
+        assert_eq!(player.queue().len(), 2);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            1,
+            "one track follows the second entry"
+        );
+        assert_eq!(
+            player.queue().len(),
+            1,
+            "the panel still described the previous position"
+        );
     });
 }
 

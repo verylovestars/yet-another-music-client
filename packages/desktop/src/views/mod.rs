@@ -1,5 +1,5 @@
 mod page;
-pub use page::route_page;
+pub use page::{route_page, windowed_route_page};
 
 mod home;
 pub use home::Home;

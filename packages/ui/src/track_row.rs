@@ -18,6 +18,21 @@ const TRACK_ROW_GROUP: &str = "track-row";
 const COVER: gpui::Pixels = px(40.);
 const HEART: gpui::Pixels = px(16.);
 
+/// The row's height, fixed by its own geometry rather than by its text.
+///
+/// The 40 px cover is the tallest thing in the row — the meta column's two
+/// lines come to about 35 — so the height is the cover plus the row's vertical
+/// padding. It is stated rather than left to fall out of layout because a
+/// windowed list is told each item's height in advance: a row that disagreed
+/// with its declared size would be squeezed or gapped and the scroll extent
+/// would drift, with no panic and no warning. The title and artist lines
+/// truncate for the same reason — a title long enough to wrap would make one
+/// row taller than every other.
+/// Stated as a literal because `Pixels` arithmetic is not `const`; the test
+/// `the_declared_row_height_is_the_designed_geometry` is what ties it to
+/// `COVER` and `SPACE_XS`, and fails if either moves.
+pub const ROW_HEIGHT: gpui::Pixels = px(54.);
+
 /// One track: cover, title, artist, a like control and a duration (design §4.3).
 ///
 /// Two callbacks rather than one, because a single callback would make the heart
@@ -120,6 +135,11 @@ impl RenderOnce for TrackRow {
             .id(self.id)
             .group(TRACK_ROW_GROUP)
             .w_full()
+            // Declared, not derived: a windowed list is told this height in
+            // advance. The value is what the row already measured, so nothing
+            // moves.
+            .h(ROW_HEIGHT)
+            .flex_none()
             .items_center()
             .gap(theme::SPACE_M)
             .px(theme::SPACE_S)
@@ -162,12 +182,22 @@ impl RenderOnce for TrackRow {
                             .overflow_hidden()
                             .child(
                                 div()
+                                    .w_full()
+                                    // One line, ellipsised. Wrapping would make
+                                    // this row taller than its neighbours, which
+                                    // a windowed list cannot represent — and the
+                                    // column already clipped a wrapped second
+                                    // line mid-glyph, so this replaces an
+                                    // accidental clip with an intentional one.
+                                    .truncate()
                                     .type_scale(theme::TEXT_BODY_MEDIUM)
                                     .text_color(tokens.text_primary)
                                     .child(self.title),
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .truncate()
                                     .type_scale(theme::TEXT_SMALL)
                                     .text_color(tokens.text_tertiary)
                                     .child(self.artist),
@@ -218,6 +248,43 @@ mod tests {
         assert_eq!(format_duration(Duration::from_secs(84)), "1:24");
         assert_eq!(format_duration(Duration::from_secs(251)), "4:11");
         assert_eq!(format_duration(Duration::from_secs(600)), "10:00");
+    }
+
+    /// The declared height must equal the geometry the design specifies, so that
+    /// a future change to the cover size or the row padding fails here rather
+    /// than silently corrupting a windowed list's scroll extent.
+    #[test]
+    fn the_declared_row_height_is_the_designed_geometry() {
+        // Design §4.3: a 40 px cover with padding [7,10]. The cover is the
+        // tallest child, so the row is the cover plus 7 above and 7 below.
+        assert_eq!(COVER, px(40.), "the design's cover size changed");
+        assert_eq!(
+            theme::SPACE_XS,
+            px(7.),
+            "the row's vertical padding changed"
+        );
+        assert_eq!(
+            ROW_HEIGHT,
+            COVER + theme::SPACE_XS + theme::SPACE_XS,
+            "the declared height no longer matches the row's own geometry"
+        );
+    }
+
+    /// The meta column's two lines must stay shorter than the cover, or the
+    /// cover would stop being what sets the row's height and `ROW_HEIGHT` would
+    /// be wrong.
+    #[test]
+    fn the_cover_is_the_tallest_thing_in_the_row() {
+        let title = theme::TEXT_BODY_MEDIUM.size * theme::TEXT_BODY_MEDIUM.line_height;
+        let artist = theme::TEXT_SMALL.size * theme::TEXT_SMALL.line_height;
+        // Plus the meta column's own 1 px gap.
+        let meta = title + artist + px(1.);
+
+        assert!(
+            meta < COVER,
+            "the meta column ({meta:?}) is now taller than the cover ({COVER:?}), \
+             so ROW_HEIGHT no longer describes the row"
+        );
     }
 
     #[test]

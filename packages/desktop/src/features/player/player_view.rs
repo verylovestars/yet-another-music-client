@@ -40,6 +40,17 @@ const VOLUME_WIDTH: Pixels = px(72.);
 
 const PLAY_BUTTON: Pixels = px(38.);
 const QUEUE_PANEL_WIDTH: Pixels = px(300.);
+/// How tall the queue panel's row area may grow before it scrolls.
+///
+/// The panel floats above the bar, so it cannot simply fill the window: an
+/// unbounded one laid out a row per queued track and clipped all but the first
+/// few, which drew work nobody could reach. Six rows plus a little is as much
+/// as it can show above the bar on the smallest window this app opens.
+const QUEUE_ROWS_MAX_HEIGHT: Pixels = px(320.);
+/// How near the end of the fetched rows a scroll gets before the next page is
+/// asked for. One row's worth, so the next page is in flight before the user
+/// reaches the gap.
+const QUEUE_EXTEND_MARGIN: Pixels = px(60.);
 
 /// The transport bar pinned to the bottom of the window.
 ///
@@ -54,6 +65,9 @@ pub struct Player {
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether a volume drag is in progress. Render-local interaction state.
     dragging_volume: Rc<Cell<bool>>,
+    /// The queue panel's scroll position. Render-local, like every other scroll
+    /// handle in the app: it is meaningless once the panel is gone.
+    queue_scroll: gpui::ScrollHandle,
 }
 
 impl Player {
@@ -63,6 +77,7 @@ impl Player {
             progress_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_volume: Rc::new(Cell::new(false)),
+            queue_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -276,7 +291,13 @@ impl Render for Player {
             // Last child of this view, and the bar's own overlay: GPUI has no
             // z-index, so paint order is the only mechanism.
             .when(queue_visible, |this| {
-                this.child(queue_panel(&queue, upcoming, &tokens, &self.vm))
+                this.child(queue_panel(
+                    &queue,
+                    upcoming,
+                    &tokens,
+                    &self.vm,
+                    &self.queue_scroll,
+                ))
             })
     }
 }
@@ -629,13 +650,18 @@ fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
 
 /// The queue panel. An extension beyond the design, which draws the button but
 /// no surface — recorded in this change's `design.md`.
+///
+/// The row area is bounded and scrolls. It used to lay out one row per queued
+/// track inside `overflow_hidden()` with no scroller, so a play-all over a
+/// liked library drew well over a thousand rows and clipped all but the first
+/// few — work nobody could reach, because clipping is not scrolling.
 fn queue_panel(
     queue: &[ymapi::TrackSummary],
     upcoming: usize,
     tokens: &theme::Tokens,
     vm: &Entity<PlayerVm>,
+    scroll: &gpui::ScrollHandle,
 ) -> impl IntoElement + use<> {
-    let vm = vm.clone();
     let rows: Vec<_> = queue
         .iter()
         .map(|track| {
@@ -655,6 +681,30 @@ fn queue_panel(
     let empty = upcoming == 0;
     let waiting = rows.is_empty() && !empty;
 
+    // Titles arrive a page at a time, so reaching the end of what is fetched
+    // asks for the next page rather than showing a gap.
+    let extend = {
+        let vm = vm.clone();
+        let scroll = scroll.clone();
+        move |_: &gpui::ScrollWheelEvent, _: &mut Window, cx: &mut gpui::App| {
+            let reach = -scroll.offset().y;
+            let end = scroll.max_offset().height - QUEUE_EXTEND_MARGIN;
+
+            if reach >= end {
+                // A no-op once the page is in flight, so a wheel burst costs one
+                // request rather than one per notch.
+                vm.update(cx, |vm, cx| vm.extend_queue(cx));
+            }
+        }
+    };
+
+    let dismiss = {
+        let vm = vm.clone();
+        move |_: &MouseDownEvent, _: &mut Window, cx: &mut gpui::App| {
+            vm.update(cx, |vm, cx| vm.close_queue(cx));
+        }
+    };
+
     div()
         .absolute()
         .bottom(theme::PLAYER_BAR_HEIGHT)
@@ -672,6 +722,13 @@ fn queue_panel(
                 .border_1()
                 .border_color(tokens.border_hairline)
                 .overflow_hidden()
+                // The panel is a floating overlay over whatever route is
+                // showing, and GPUI's scroll listener is bubble-phase with no
+                // `stop_propagation`: without this, one wheel notch over the
+                // panel scrolled the panel *and* the list behind it. `occlude`
+                // sets `HitboxBehavior::BlockMouse`, which makes every hitbox
+                // behind this one report `should_handle_scroll() == false`.
+                .occlude()
                 .child(
                     div()
                         .type_scale(theme::TEXT_SECTION_TITLE)
@@ -696,10 +753,19 @@ fn queue_panel(
                             .child(QUEUE_LOADING),
                     )
                 })
-                .children(rows)
+                .child(
+                    // The bound and the scroller are the whole fix: every row
+                    // built here is reachable, and the title above stays put.
+                    v_flex()
+                        .id("queue-rows")
+                        .w_full()
+                        .max_h(QUEUE_ROWS_MAX_HEIGHT)
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .on_scroll_wheel(extend)
+                        .children(rows),
+                )
                 // Dismiss on an outside click, matching the account popover.
-                .on_mouse_down_out(move |_, _, cx| {
-                    vm.update(cx, |vm, cx| vm.close_queue(cx));
-                }),
+                .on_mouse_down_out(dismiss),
         )
 }

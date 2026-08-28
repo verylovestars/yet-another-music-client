@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -7,7 +8,19 @@ use gpui_component::{h_flex, v_flex};
 use crate::{TypeScaleExt as _, theme};
 
 /// Gap between the scroll area's children (design §4).
-const BODY_GAP: gpui::Pixels = px(19.);
+///
+/// Public because a body that owns its own scrolling carries this itself: a
+/// windowed list has no flex `gap` to set, so the spacing goes into the item
+/// sizes it declares.
+pub const BODY_GAP: gpui::Pixels = px(19.);
+
+/// The scroll area's padding, `[0, 21, 21, 21]` (design §4).
+///
+/// Public for the same reason as [`BODY_GAP`]: in the framing form the padding
+/// belongs to the self-scrolling child, so that the child's scrollbar sits at
+/// the edge of the card rather than inside the inset.
+pub const BODY_PADDING_X: gpui::Pixels = theme::SPACE_L;
+pub const BODY_PADDING_BOTTOM: gpui::Pixels = theme::SPACE_L;
 
 /// A route's root element: the fixed header row above the scrolling body.
 ///
@@ -103,29 +116,70 @@ impl RenderOnce for PageHeader {
     }
 }
 
-/// The scrolling body of a page, below [`PageHeader`].
+/// The body of a page, below [`PageHeader`].
 ///
 /// Takes the route's own element id, so two routes cannot share one scroll
-/// position, and the route's own `ScrollHandle`, so the position survives
-/// navigating away and back: GPUI drops the element state of an element it did
-/// not render last frame, and the handle is where the offset lives instead.
+/// position, and — in the scrolling form — the route's own `ScrollHandle`, so
+/// the position survives navigating away and back: GPUI drops the element state
+/// of an element it did not render last frame, and the handle is where the
+/// offset lives instead.
 ///
 /// The handle is *only* that. Nothing derives a visual state from the offset —
-/// the header is a sibling of this scroller, so there is no sticky mode to feed.
+/// the header is a sibling of this body, so there is no sticky mode to feed.
+///
+/// # Two forms
+///
+/// [`PageContent::new`] is the **scrolling column**: the body scrolls and every
+/// child is built each frame. This is right for a route whose content length
+/// the design fixes.
+///
+/// [`PageContent::framed`] is a **frame around one self-scrolling child**, for a
+/// route whose content length a service response decides and which therefore
+/// windows its rows. The two must never be nested: GPUI's scroll listener is
+/// bubble-phase and does not stop propagation (`div.rs`
+/// `paint_scroll_listener`), so a self-scrolling list inside a scrolling
+/// ancestor receives one wheel event and applies its delta twice.
+///
+/// Both forms owe the same contract — filling the remaining height, clipping to
+/// their own bounds, one scroll position per route. What differs is only where
+/// the spacing and the scrolling live: in the framing form the child carries
+/// [`BODY_GAP`], [`BODY_PADDING_X`] and [`BODY_PADDING_BOTTOM`] itself.
 #[derive(IntoElement)]
 pub struct PageContent {
     id: ElementId,
-    scroll_handle: ScrollHandle,
+    /// `None` in the framing form, where the child owns the scrolling. The
+    /// absence *is* the mode: there is no second flag to keep in step with it.
+    scroll_handle: Option<ScrollHandle>,
     children: Vec<AnyElement>,
 }
 
 impl PageContent {
+    /// The scrolling column.
     pub fn new(id: impl Into<ElementId>, scroll_handle: &ScrollHandle) -> Self {
         Self {
             id: id.into(),
-            scroll_handle: scroll_handle.clone(),
+            scroll_handle: Some(scroll_handle.clone()),
             children: Vec::new(),
         }
+    }
+
+    /// A frame around one self-scrolling child.
+    ///
+    /// Takes no handle: the child owns its scroll position, and handing one here
+    /// would install a second scroll listener over the same bounds.
+    pub fn framed(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            scroll_handle: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// Whether this body scrolls itself. Lets a test assert the framing form
+    /// installs no scrolling of its own.
+    #[must_use]
+    pub fn scrolls_itself(&self) -> bool {
+        self.scroll_handle.is_some()
     }
 }
 
@@ -142,12 +196,46 @@ impl RenderOnce for PageContent {
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .gap(BODY_GAP)
-            // No top padding: the header's own bottom padding is the whole gap.
-            .px(theme::SPACE_L)
-            .pb(theme::SPACE_L)
+            .when_some(self.scroll_handle, |this, handle| {
+                this.overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .gap(BODY_GAP)
+                    // No top padding: the header's own bottom padding is the
+                    // whole gap.
+                    .px(BODY_PADDING_X)
+                    .pb(BODY_PADDING_BOTTOM)
+            })
             .children(self.children)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A self-scrolling body must never sit inside a scrolling one. GPUI's
+    /// scroll listener is bubble-phase and never stops propagation, so both
+    /// would apply the same wheel delta and one notch would move two.
+    ///
+    /// Pinned on the constructor rather than on a rendered tree: an element's
+    /// computed overflow is consumed during layout and never exposed, so the
+    /// checkable form of the invariant is that the framing constructor installs
+    /// no scrolling of its own.
+    #[test]
+    fn only_the_scrolling_form_scrolls_itself() {
+        let handle = ScrollHandle::new();
+
+        assert!(PageContent::new("route", &handle).scrolls_itself());
+        assert!(!PageContent::framed("route").scrolls_itself());
+    }
+
+    /// The spacing the `page-header` capability requires. Public so a body that
+    /// owns its own scrolling can carry them, which is the only way the contract
+    /// survives the framing form.
+    #[test]
+    fn the_body_spacing_is_the_designed_spacing() {
+        assert_eq!(BODY_GAP, px(19.));
+        assert_eq!(BODY_PADDING_X, px(21.));
+        assert_eq!(BODY_PADDING_BOTTOM, px(21.));
     }
 }

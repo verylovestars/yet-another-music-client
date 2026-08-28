@@ -21,6 +21,13 @@ const DEFAULT_VOLUME: f32 = 0.64;
 /// repaint the window tree sixty times a second to move a label four times.
 const TICK: Duration = Duration::from_millis(250);
 
+/// How many upcoming titles one queue-panel fetch asks for.
+///
+/// The panel is a few rows tall; the queue is whatever started it, which after
+/// a play-all over a liked library is well over a thousand ids. One page fills
+/// the panel and a little beyond it, and scrolling buys the next.
+pub(crate) const QUEUE_PAGE: usize = 50;
+
 type ActivationFuture = Pin<Box<dyn Future<Output = Result<Activation, ApiError>>>>;
 type TracksFuture = Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ApiError>>>>;
 
@@ -107,6 +114,12 @@ pub struct PlayerVm {
     /// Metadata for the upcoming ids, fetched only when the panel is opened —
     /// an activation must not pay for a surface nobody has looked at.
     queue_tracks: Rc<[TrackSummary]>,
+    /// How many upcoming ids the panel has asked the service about.
+    ///
+    /// Tracked separately from `queue_tracks.len()` because the service may
+    /// answer for fewer ids than were requested, and a page that came back
+    /// short must not be re-requested forever.
+    queue_requested: usize,
     queue_visible: bool,
     /// The last failure, cleared by the next activation that works.
     fault: Option<PlaybackFault>,
@@ -140,6 +153,7 @@ impl PlayerVm {
             repeat: RepeatMode::default(),
             queue: Queue::default(),
             queue_tracks: Rc::from([]),
+            queue_requested: 0,
             queue_visible: false,
             fault: None,
             task: None,
@@ -303,6 +317,7 @@ impl PlayerVm {
     pub fn load_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
         self.queue = Queue::single(track_id.to_string());
         self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
         self.activate(track_id, cx);
     }
 
@@ -354,6 +369,7 @@ impl PlayerVm {
 
         self.queue = queue;
         self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
         self.activate(&id, cx);
     }
 
@@ -437,6 +453,19 @@ impl PlayerVm {
         }
     }
 
+    /// Command: ask for the next page of upcoming titles.
+    ///
+    /// Called when the panel is scrolled near the end of what it has. The panel
+    /// is a few rows tall and the queue can be a whole library, so opening it
+    /// buys one page and scrolling buys the rest.
+    pub fn extend_queue(&mut self, cx: &mut Context<Self>) {
+        if !self.queue_visible {
+            return;
+        }
+
+        self.fetch_queue_metadata(self.queue_requested.saturating_add(QUEUE_PAGE), cx);
+    }
+
     /// Command: hide the queue panel. Separate from the toggle so an outside
     /// click or Escape cannot accidentally reopen it.
     pub fn close_queue(&mut self, cx: &mut Context<Self>) {
@@ -488,7 +517,21 @@ impl PlayerVm {
             return;
         };
 
+        // Advancing changes what "upcoming" means, so the panel's rows and the
+        // count of ids it has asked about both describe the previous position.
+        // Dropping them re-pages from the new one; keeping them would show the
+        // track that just started as still upcoming.
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+
         self.activate(&id, cx);
+
+        // Only refill if someone is looking. `fetch_queue_metadata` is a no-op
+        // for a closed panel because `extend_queue` guards on visibility, so the
+        // refill is explicit here.
+        if self.queue_visible {
+            self.load_queue_metadata(cx);
+        }
     }
 
     /// Resolve a track and start playing it.
@@ -651,16 +694,32 @@ impl PlayerVm {
         }
     }
 
-    /// Fetch metadata for the ids queued after the current one.
+    /// Fetch the first page of upcoming titles.
     ///
     /// One batch request, in request order, dropping ids the service did not
     /// answer for — `YMApi::tracks` already guarantees both.
     fn load_queue_metadata(&mut self, cx: &mut Context<Self>) {
-        let upcoming: Vec<String> = self.queue.upcoming().to_vec();
+        self.fetch_queue_metadata(QUEUE_PAGE, cx);
+    }
 
-        if upcoming.is_empty() || self.queue_tracks.len() == upcoming.len() {
+    /// Ask the service about the first `want` upcoming ids.
+    ///
+    /// Bounded rather than whole-queue: a play-all over a large library makes
+    /// `upcoming` thousands of ids, and the panel can show a handful. Asking for
+    /// all of them to fill a surface that clips at eight rows is a request
+    /// nobody reads.
+    fn fetch_queue_metadata(&mut self, want: usize, cx: &mut Context<Self>) {
+        let total = self.queue.upcoming().len();
+        let want = want.min(total);
+
+        // Nothing queued, or this page is already asked for. `>=` rather than
+        // `==` because a short answer must not re-request forever.
+        if want == 0 || self.queue_requested >= want {
             return;
         }
+
+        let upcoming: Vec<String> = self.queue.upcoming()[..want].to_vec();
+        self.queue_requested = want;
 
         let token = SessionVm::global(cx).read(cx).account_token();
         let backend = self.backend.clone();
@@ -668,7 +727,10 @@ impl PlayerVm {
         self.queue_task = Some(cx.spawn(async move |this, cx| {
             let Ok(tracks) = backend.tracks(upcoming, token).await else {
                 // The panel keeps saying the queue is loading rather than
-                // reporting a failure the user cannot act on.
+                // reporting a failure the user cannot act on. The request count
+                // is rolled back so scrolling can try the page again.
+                this.update(cx, |this, _| this.queue_requested = this.queue_tracks.len())
+                    .ok();
                 return;
             };
 
