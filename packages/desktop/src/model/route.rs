@@ -6,6 +6,9 @@
 pub enum Route {
     #[default]
     Home,
+    /// Its own destination rather than a field in every other header: the view
+    /// is root-owned, so the query survives leaving and re-entering.
+    Search,
     Collection,
     /// Reachable both from the rail and from the account menu; both entry
     /// points set this same value, so both light the same rail item.
@@ -13,8 +16,10 @@ pub enum Route {
 }
 
 impl Route {
-    /// The routes the rail offers, in order — Главное, Коллекция, Настройки.
-    pub const IN_NAVBAR: &'static [Self] = &[Self::Home, Self::Collection, Self::Settings];
+    /// The routes the rail offers, in order — Главное, Поиск, Коллекция,
+    /// Настройки.
+    pub const IN_NAVBAR: &'static [Self] =
+        &[Self::Home, Self::Search, Self::Collection, Self::Settings];
 }
 
 #[cfg(test)]
@@ -28,13 +33,20 @@ mod tests {
         assert_ne!(Route::Home, Route::Collection);
     }
 
-    /// Settings is a rail destination, third and last. The order is pinned
-    /// because the rail draws it and the design fixes it.
+    /// Search and Settings are rail destinations, second and fourth. The order
+    /// is pinned because the rail draws it and the design fixes it — a test that
+    /// stopped checking the order to accommodate a new item would be worth
+    /// nothing.
     #[test]
-    fn the_rail_offers_three_destinations_in_the_designed_order() {
+    fn the_rail_offers_four_destinations_in_the_designed_order() {
         assert_eq!(
             Route::IN_NAVBAR,
-            &[Route::Home, Route::Collection, Route::Settings]
+            &[
+                Route::Home,
+                Route::Search,
+                Route::Collection,
+                Route::Settings
+            ]
         );
     }
 }

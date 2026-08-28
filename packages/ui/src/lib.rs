@@ -18,6 +18,9 @@ pub use avatar::Avatar;
 mod bordered_button;
 pub use bordered_button::BorderedButton;
 
+mod filter_chip;
+pub use filter_chip::FilterChip;
+
 mod navbar;
 pub use navbar::{NavRailItem, Navbar};
 
@@ -28,13 +31,13 @@ mod page;
 pub use page::*;
 
 mod search_field;
-pub use search_field::{SEARCH_PLACEHOLDER, SearchField};
+pub use search_field::{SEARCH_PLACEHOLDER, SearchField, shortcut_hint};
 
 mod shelf_card;
 pub use shelf_card::ShelfCard;
 
 mod track_row;
-pub use track_row::{ROW_HEIGHT as TRACK_ROW_HEIGHT, TrackRow, format_duration};
+pub use track_row::{ROW_HEIGHT as TRACK_ROW_HEIGHT, TrackRow, TrailingControl, format_duration};
 
 /// The marking a surface carries when it stands in for content that does not
 /// exist yet.

@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use audio::{AudioEngine, RodioEngine};
 use gpui::{
-    AppContext, Application, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Render, Styled, Subscription, Window, WindowAppearance, WindowBounds,
-    WindowOptions, actions, div, px, size,
+    AppContext, Application, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Render, Styled, Subscription, Window, WindowAppearance,
+    WindowBounds, WindowOptions, actions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
@@ -15,8 +15,10 @@ use cover::{CoverCache, LiveCoverSource};
 
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
-use viewmodel::{AppVm, CollectionVm, LiveBackend, PlayerVm, PreferencesVm, SessionVm, ThemeVm};
-use views::{Collection, Home, Settings};
+use viewmodel::{
+    AppVm, CollectionVm, LiveBackend, PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
+};
+use views::{Collection, Home, Search, Settings};
 
 mod copy;
 mod cover;
@@ -33,8 +35,8 @@ const KEY_CONTEXT: &str = "Music";
 actions!(
     music,
     [
-        /// Move keyboard focus into the showing route's search field.
-        FocusSearch
+        /// Open the Search route and focus its field.
+        OpenSearch
     ]
 );
 
@@ -53,13 +55,12 @@ fn main() {
             .add_fonts(fonts)
             .expect("the bundled fonts loaded");
 
-        // `gpui_component::input` binds the same chords to its own `Search`
-        // action inside the `Input` context, which sees them first once focus is
-        // already in a field — which is the only time this binding is not
-        // wanted anyway.
+        // `gpui-component-0.5.1` installs no binding on any `-k` chord in any
+        // context, so nothing shadows this inside `Input` the way its own
+        // `Search` action shadowed the `cmd-f` this replaces.
         cx.bind_keys([
-            KeyBinding::new("cmd-f", FocusSearch, Some(KEY_CONTEXT)),
-            KeyBinding::new("ctrl-f", FocusSearch, Some(KEY_CONTEXT)),
+            KeyBinding::new("cmd-k", OpenSearch, Some(KEY_CONTEXT)),
+            KeyBinding::new("ctrl-k", OpenSearch, Some(KEY_CONTEXT)),
         ]);
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
@@ -88,6 +89,7 @@ struct AppLayout {
     account: Entity<AccountMenu>,
     home: Entity<Home>,
     collection: Entity<Collection>,
+    search: Entity<Search>,
     settings: Entity<Settings>,
     player: Entity<Player>,
     theme: Entity<ThemeVm>,
@@ -99,9 +101,21 @@ struct AppLayout {
     /// not a global, and no view is subscribed to it. See `cover/mod.rs` for why
     /// that is what makes mutating it during a frame legal.
     covers: Entity<CoverCache>,
+    /// The shell's own focus, and the reason `cmd-k` fires at all.
+    ///
+    /// GPUI resolves a key binding along the path from the focused element to
+    /// the root, so a context declared on an element that is not on that path
+    /// is never consulted. With nothing focused the path does not reach
+    /// [`KEY_CONTEXT`] — which is what made the binding dead on Home,
+    /// Collection and Settings, none of which contains a focusable element.
+    /// Tracking focus here puts the shell on the path in every state.
+    focus_handle: FocusHandle,
     /// Retained: dropping the handle silently stops delivery, and the app would
     /// then stay light on a system that had gone dark.
     _appearance: Subscription,
+    /// Retained for the same reason: this is what moves focus into the search
+    /// field on arrival, for every navigation path there is.
+    _route: Subscription,
 }
 
 impl AppLayout {
@@ -166,16 +180,51 @@ impl AppLayout {
         // constructor, so launch pays nothing for it.
         let covers = CoverCache::new(Arc::new(LiveCoverSource), cx);
 
+        // Focus on arrival, driven by the route change itself rather than by one
+        // caller's path. `AppLayout::navigate` is not the only way the route
+        // moves — the account menu's rows call `AppVm::navigate` directly
+        // (`features/account/account_menu.rs:213`, `:228`, `:241`) — so hanging
+        // the focus off the shell's method would quietly miss them and anything
+        // written later. `subscribe_in` is the window-carrying form, which is
+        // what makes a focus request legal here: this runs while an event is
+        // being handled, never during the draw phase, where it would be
+        // discarded.
+        let route_changed = cx.subscribe_in(
+            &app_vm,
+            window,
+            |this, _, RouteChanged(route), window, cx| {
+                if *route == Route::Search {
+                    this.search
+                        .update(cx, |search, cx| search.focus(window, cx));
+                } else {
+                    // Leaving Search unmounts the field, and GPUI drops the
+                    // focus of an element it did not render. Taking it back on
+                    // the shell keeps `KEY_CONTEXT` on the dispatch path, which
+                    // is what lets `cmd-k` fire from a route with nothing
+                    // focusable on it.
+                    window.focus(&this.focus_handle);
+                }
+            },
+        );
+
+        // Owned before the first frame, so the binding works on launch rather
+        // than only after the user has clicked something.
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
-            home: cx.new(|cx| Home::new(player_vm.clone(), window, cx)),
-            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), window, cx)),
-            settings: cx.new(|cx| Settings::new(player_vm.clone(), window, cx)),
+            home: cx.new(|cx| Home::new(player_vm.clone(), cx)),
+            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), cx)),
+            search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
+            settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,
             theme,
             covers,
+            focus_handle,
             _appearance: appearance,
+            _route: route_changed,
         }
     }
 
@@ -186,18 +235,8 @@ impl AppLayout {
     /// Dispatched from the shell rather than from the page, because an action
     /// travels from the focused element up to the root: bound here it fires
     /// wherever focus happens to be.
-    fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        match self.app.read(cx).route() {
-            Route::Home => self
-                .home
-                .update(cx, |view, cx| view.focus_search(window, cx)),
-            Route::Collection => self
-                .collection
-                .update(cx, |view, cx| view.focus_search(window, cx)),
-            Route::Settings => self
-                .settings
-                .update(cx, |view, cx| view.focus_search(window, cx)),
-        }
+    fn open_search(&mut self, _: &OpenSearch, _window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Search, cx);
     }
 
     fn navbar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement {
@@ -215,6 +254,7 @@ impl AppLayout {
     fn route_outlet(&self, route: Route, tokens: &theme::Tokens) -> impl IntoElement {
         let view = match route {
             Route::Home => self.home.clone().into_any_element(),
+            Route::Search => self.search.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
             Route::Settings => self.settings.clone().into_any_element(),
         };
@@ -238,6 +278,7 @@ impl AppLayout {
 fn navbar_id(route: Route) -> &'static str {
     match route {
         Route::Home => "home",
+        Route::Search => "search",
         Route::Collection => "collection",
         Route::Settings => "settings",
     }
@@ -247,6 +288,7 @@ fn navbar_id(route: Route) -> &'static str {
 fn navbar_icon(route: Route) -> AppIcon {
     match route {
         Route::Home => AppIcon::House,
+        Route::Search => AppIcon::Search,
         Route::Collection => AppIcon::Heart,
         Route::Settings => AppIcon::Settings,
     }
@@ -275,8 +317,13 @@ impl Render for AppLayout {
             // This is a clone of a handle, not a read: it registers no
             // subscription and the cache stays outside the observable graph.
             .image_cache(self.covers.clone())
+            // Focus and the key context on the same element: a binding is only
+            // consulted if its context sits on the path from the focused
+            // element to the root, so declaring one without the other leaves
+            // `cmd-k` dead whenever nothing inside the shell has focus.
+            .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::open_search))
             .size_full()
             .gap(theme::SPACE_S)
             .pt(theme::SPACE_S)

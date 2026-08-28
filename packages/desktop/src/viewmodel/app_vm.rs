@@ -1,4 +1,4 @@
-use gpui::Context;
+use gpui::{Context, EventEmitter};
 
 use crate::model::Route;
 
@@ -10,6 +10,19 @@ use crate::model::Route;
 pub struct AppVm {
     route: Route,
 }
+
+/// Emitted when the visible route actually changes.
+///
+/// A typed event rather than an observation because the reaction is a one-shot
+/// side effect — moving keyboard focus — not a repaint, and because it has to
+/// carry which route was arrived at. Emitting it here rather than focusing on
+/// one caller's path is what makes the guarantee structural: every navigation
+/// goes through [`AppVm::navigate`], including the account menu's rows and any
+/// caller not yet written.
+#[derive(Debug, Clone, Copy)]
+pub struct RouteChanged(pub Route);
+
+impl EventEmitter<RouteChanged> for AppVm {}
 
 impl AppVm {
     pub fn new() -> Self {
@@ -31,5 +44,6 @@ impl AppVm {
 
         self.route = route;
         cx.notify();
+        cx.emit(RouteChanged(route));
     }
 }

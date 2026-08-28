@@ -8,9 +8,6 @@ pub(crate) use player::{
 mod account;
 pub use account::AccountMenu;
 
-mod search;
-pub use search::SearchBar;
-
 /// Every string the account popover renders, for a test that asserts they are
 /// Russian.
 #[cfg(test)]

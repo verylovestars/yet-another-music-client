@@ -15,6 +15,8 @@ mod queue;
 mod repeat;
 mod route;
 mod search;
+mod search_history;
+mod search_scope;
 mod session;
 mod theme;
 mod track_count;
@@ -29,6 +31,13 @@ pub use queue::Queue;
 pub use repeat::RepeatMode;
 pub use route::Route;
 pub use search::{SearchState, is_query};
+/// The two kind labels a history row renders. Re-exported only for the copy
+/// audit, which lists every Russian string the Search view draws; the view
+/// itself reads them through [`SearchHistoryEntry::subtitle`].
+#[cfg(test)]
+pub use search_history::{QUERY_SUBTITLE, TRACK_SUBTITLE};
+pub use search_history::{SearchHistory, SearchHistoryEntry, SearchHistoryStore};
+pub use search_scope::SearchScope;
 pub use session::{Account, Identity, Session, SignIn};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;

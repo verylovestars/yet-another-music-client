@@ -23,6 +23,13 @@ use super::ThemeMode;
 /// One file holds every preference. Two files would mean two load paths, two
 /// corruption stories, and a user who changes the theme from one surface and a
 /// playback preference from another ending up with two files that disagree.
+///
+/// `search-history.json` next door is not the case that warns against, and the
+/// qualification belongs here rather than only in the other file: the two share
+/// no field, so nothing between them can disagree; the history grows and is
+/// rewritten on every committed query where these are four scalars; and a
+/// truncated history write must cost the user their history and not their
+/// theme.
 const FILE_NAME: &str = "preferences.json";
 
 /// The app's directory inside `dirs::config_dir()`.
@@ -31,7 +38,7 @@ const FILE_NAME: &str = "preferences.json";
 /// (`ymapi::storage`), minus the vendor segment: the configuration directory
 /// belongs to the application, not to one service it talks to. On macOS this
 /// resolves to `~/Library/Application Support/dev.lovestars.music`.
-const APP_DIR: &str = "dev.lovestars.music";
+pub(super) const APP_DIR: &str = "dev.lovestars.music";
 
 /// Everything the app remembers between launches that is not a credential.
 ///

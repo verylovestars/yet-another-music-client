@@ -34,6 +34,11 @@ SPRITE_ICONS = {
     "volume_xs": "volume-2",
     "playQueue_xs": "list-music",
     "arrowDown_xs": "chevron-down",
+    # The sprite's three close symbols are not interchangeable: `close_xs` is
+    # 24x24 and `close_xxs` carries a `<clipPath>` the extractor has to pull
+    # back in. `close_xxxs` is a single evenodd path at 18x18 with no clip, so
+    # it flattens to a file with nothing else attached.
+    "close_xxxs": "x",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined

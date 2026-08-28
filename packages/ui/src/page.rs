@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::v_flex;
 
 use crate::{TypeScaleExt as _, theme};
 
@@ -60,30 +60,53 @@ impl RenderOnce for PageContainer {
     }
 }
 
-/// The fixed header row inside the content card: page title, then a trailing
-/// slot for the search field.
+/// Gap between the header's title and the slot beneath it (design §11).
 ///
-/// Its height is whatever its padding plus its tallest child produce. The design
-/// measures 64 px on Home and Collection and 54 on Settings, but every header
-/// frame carries identical padding, gap and alignment — height is a consequence,
-/// not a property, so there is no header height constant to keep in sync.
+/// A literal, because 12 is not on the design's spacing scale: the tokens are
+/// `SPACE_XS` 7, `SPACE_S` 10, `SPACE_M` 14, `SPACE_L` 21 and `SPACE_XL` 28
+/// (`theme.rs:24-28`). Do **not** reach for `theme::RADIUS_L` because it
+/// happens to equal `px(12.)` — that is a corner radius, and borrowing it would
+/// tie this spacing to a constant that moves for an unrelated reason.
+const HEADER_GAP: gpui::Pixels = px(12.);
+
+/// The fixed header inside the content card: the page title, then an optional
+/// slot stacked beneath it.
+///
+/// A column, not a row, and unconditionally so. The design draws two header
+/// shapes and neither is horizontal: five screens hold a `Page Title` alone
+/// (`CKst2`, `kqt1d`, `S1y4l`, `y1PH9`, `nabzi`) and `Screen - Search`
+/// (`G847ny`) holds the title with its field on the next line. A title-only
+/// header renders identically under either axis — a gap separates siblings and
+/// there is one child — so the axis is fixed rather than a second geometry or a
+/// branch on whether the slot is filled. A variant would be the dead weight
+/// this change's `design.md` decision 9 rejected for `SearchField`.
+///
+/// Its height is whatever its padding, its children and the gaps between them
+/// produce. Height is a consequence, not a property, so there is no header
+/// height constant to keep in sync.
 #[derive(IntoElement)]
 pub struct PageHeader {
     title: SharedString,
-    trailing: Option<AnyElement>,
+    below: Option<AnyElement>,
 }
 
 impl PageHeader {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
-            trailing: None,
+            below: None,
         }
     }
 
-    /// The end-aligned slot. The search field goes here.
-    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
-        self.trailing = Some(trailing.into_any_element());
+    /// The slot under the title, optional. Exactly one route fills it: Search
+    /// puts its field here. Every other route's header is its title alone.
+    ///
+    /// Named for where it draws. `trailing` was a main-axis word from when the
+    /// header was a row, and it made `PageHeader::new(TITLE).trailing(field)`
+    /// read as a field to the *right* of the title, which is no longer where it
+    /// goes.
+    pub fn below(mut self, below: impl IntoElement) -> Self {
+        self.below = Some(below.into_any_element());
         self
     }
 }
@@ -92,27 +115,31 @@ impl RenderOnce for PageHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
 
-        h_flex()
+        v_flex()
             .flex_none()
             .w_full()
-            .gap(theme::SPACE_L)
+            .gap(HEADER_GAP)
             .px(theme::SPACE_L)
             .py(px(16.))
-            .items_center()
-            .justify_between()
+            // No `items_center` and no `justify_between`, matching the design,
+            // which leaves `alignItems` and `justifyContent` unset on `g60Hz`.
+            // On a column the first would centre the title horizontally, and
+            // the second has nothing to do: an auto-height column has no free
+            // space to distribute.
+            //
             // No background of its own: nothing passes underneath, so there is
             // nothing to conceal, and the content card's surface shows through.
             .child(
                 div()
-                    // The title is the child that yields, so a long one shrinks
-                    // instead of pushing the field off the row.
-                    .flex_1()
-                    .min_w_0()
+                    // Full width rather than `flex_1`, which on a column would
+                    // mean vertical growth. The title no longer shares a row
+                    // with anything, so there is nothing for it to yield to.
+                    .w_full()
                     .type_scale(theme::TEXT_PAGE_TITLE)
                     .text_color(tokens.text_primary)
                     .child(self.title),
             )
-            .children(self.trailing)
+            .children(self.below)
     }
 }
 
@@ -237,5 +264,36 @@ mod tests {
         assert_eq!(BODY_GAP, px(19.));
         assert_eq!(BODY_PADDING_X, px(21.));
         assert_eq!(BODY_PADDING_BOTTOM, px(21.));
+    }
+
+    /// The header gap is 12, which is deliberately *not* a spacing token.
+    ///
+    /// Pinned because `theme::RADIUS_L` also equals `px(12.)`, and reaching for
+    /// it here would read as correct while tying the header's spacing to a
+    /// corner radius. The chip row already made this class of mistake once by
+    /// borrowing `SPACE_XS` for a value that only happened to match.
+    #[test]
+    fn the_header_gap_is_not_a_spacing_token() {
+        assert_eq!(HEADER_GAP, px(12.));
+
+        for token in [
+            theme::SPACE_XS,
+            theme::SPACE_S,
+            theme::SPACE_M,
+            theme::SPACE_L,
+            theme::SPACE_XL,
+        ] {
+            assert_ne!(
+                HEADER_GAP, token,
+                "the header gap matches a spacing token, so use the token"
+            );
+        }
+
+        assert_eq!(
+            HEADER_GAP,
+            theme::RADIUS_L,
+            "12 is also RADIUS_L; this assert exists so that coincidence stays \
+             visible here rather than becoming a borrowed constant above"
+        );
     }
 }

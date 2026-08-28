@@ -12,7 +12,6 @@ use ymapi::CoverSize;
 
 use super::route_page;
 use crate::copy::RETRY;
-use crate::features::SearchBar;
 use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
 use crate::viewmodel::{HomeVm, PlayerVm, SessionVm};
 
@@ -53,7 +52,6 @@ const PILL_RADIUS: gpui::Pixels = px(20.);
 
 pub struct Home {
     vm: Entity<HomeVm>,
-    search: SearchBar,
     /// Render-local, and the reason the body's offset survives navigating away:
     /// GPUI drops the element state of an element it did not render last frame.
     scroll_handle: ScrollHandle,
@@ -62,7 +60,7 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(player: Entity<PlayerVm>, cx: &mut Context<Self>) -> Self {
         let vm = cx.new(|_| HomeVm::new(player.clone()));
         let session = SessionVm::global(cx);
 
@@ -100,15 +98,9 @@ impl Home {
 
         Self {
             vm,
-            search: SearchBar::new(player, window, cx),
             scroll_handle: ScrollHandle::new(),
             _session,
         }
-    }
-
-    /// Move keyboard focus into this route's search field.
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.focus(window, cx);
     }
 
     /// The ViewModel this view built for itself.
@@ -127,26 +119,19 @@ impl Home {
 
 impl Render for Home {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        route_page(
-            "home-body",
-            TITLE,
-            &self.search,
-            &self.scroll_handle,
-            cx,
-            |cx| {
-                // Reading the ViewModel here is the subscription: a command's
-                // notify repaints the feed. Both states are cheap to clone.
-                let vm = self.vm.read(cx);
-                let shelf = vm.shelf().clone();
-                let wave = vm.wave().clone();
+        route_page("home-body", TITLE, &self.scroll_handle, cx, |cx| {
+            // Reading the ViewModel here is the subscription: a command's
+            // notify repaints the feed. Both states are cheap to clone.
+            let vm = self.vm.read(cx);
+            let shelf = vm.shelf().clone();
+            let wave = vm.wave().clone();
 
-                vec![
-                    hero(&wave, &self.vm, cx).into_any_element(),
-                    shelf_section(&shelf, &self.vm, cx).into_any_element(),
-                    recent_section(cx).into_any_element(),
-                ]
-            },
-        )
+            vec![
+                hero(&wave, &self.vm, cx).into_any_element(),
+                shelf_section(&shelf, &self.vm, cx).into_any_element(),
+                recent_section(cx).into_any_element(),
+            ]
+        })
     }
 }
 

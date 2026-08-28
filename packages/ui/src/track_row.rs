@@ -34,17 +34,48 @@ const HEART: gpui::Pixels = px(16.);
 /// `COVER` and `SPACE_XS`, and fails if either moves.
 pub const ROW_HEIGHT: gpui::Pixels = px(54.);
 
-/// One track: cover, title, artist, a like control and a duration (design §4.3).
+/// Which 16 px control the row draws at its trailing edge.
 ///
-/// Two callbacks rather than one, because a single callback would make the heart
-/// impossible to click without also starting the track.
+/// Two named controls rather than a free-form `trailing(AnyElement)` slot: a
+/// windowed list is told [`ROW_HEIGHT`] in advance, and a free slot would let a
+/// caller put something taller than the row into it — the scroll extent would
+/// then drift with no panic and no warning. Neither of these can, because
+/// neither is taller than the 40 px cover beside it.
+///
+/// ```
+/// use ui::{TrackRow, TrailingControl};
+///
+/// // One row type, two controls: a search-history row carries `x`, and
+/// // `liked(..)` is the same field seen through the default heart, so the two
+/// // knobs cannot disagree.
+/// let rows = vec![
+///     TrackRow::new("history-0", "кино").trailing(TrailingControl::Remove),
+///     TrackRow::new("track-0", "Хмурый").liked(true),
+/// ];
+///
+/// assert_eq!(rows.len(), 2);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailingControl {
+    /// The design's default: a heart, filled with `accent` when liked.
+    Like { liked: bool },
+    /// An `x`, for a row the user removes from a list rather than likes — the
+    /// search-history rows (design §11).
+    Remove,
+}
+
+/// One track: cover, title, artist, a trailing control and a duration
+/// (design §4.3).
+///
+/// Two callbacks rather than one, because a single callback would make the
+/// trailing control impossible to click without also starting the track.
 #[derive(IntoElement)]
 pub struct TrackRow {
     id: ElementId,
     title: SharedString,
     artist: SharedString,
     duration: Option<Duration>,
-    liked: bool,
+    trailing: TrailingControl,
     /// Resolved address of this track's artwork, drawn inside the cover box.
     ///
     /// An address, not a decoded image: this crate is stateless and network
@@ -64,7 +95,7 @@ pub struct TrackRow {
     /// Whether this row stands in for content that does not exist yet.
     provisional: bool,
     on_activate: Option<ClickHandler>,
-    on_toggle_like: Option<ClickHandler>,
+    on_trailing_click: Option<ClickHandler>,
 }
 
 impl TrackRow {
@@ -74,12 +105,12 @@ impl TrackRow {
             title: title.into(),
             artist: SharedString::default(),
             duration: None,
-            liked: false,
+            trailing: TrailingControl::Like { liked: false },
             cover: None,
             tint: None,
             provisional: false,
             on_activate: None,
-            on_toggle_like: None,
+            on_trailing_click: None,
         }
     }
 
@@ -94,8 +125,18 @@ impl TrackRow {
         self
     }
 
+    /// Whether the like control is filled. A thin setter over
+    /// [`TrailingControl::Like`], so the row's many like-carrying call sites
+    /// stay a one-word change and the two knobs cannot disagree.
     pub fn liked(mut self, liked: bool) -> Self {
-        self.liked = liked;
+        self.trailing = TrailingControl::Like { liked };
+        self
+    }
+
+    /// Which control the trailing edge draws. `Like { liked: false }` unless
+    /// set, which is what the design draws on every row but a history row.
+    pub fn trailing(mut self, trailing: TrailingControl) -> Self {
+        self.trailing = trailing;
         self
     }
 
@@ -131,11 +172,16 @@ impl TrackRow {
         self
     }
 
-    pub fn on_toggle_like(
+    /// The trailing control's click, whatever that control is: the heart
+    /// toggles a like, the `x` removes the row. One callback, named for the
+    /// slot rather than for either control — a removal fired through something
+    /// called `on_toggle_like` is exactly the kind of lie this row's own
+    /// trailing choice exists to remove.
+    pub fn on_trailing_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_toggle_like = Some(Rc::new(handler));
+        self.on_trailing_click = Some(Rc::new(handler));
         self
     }
 }
@@ -154,9 +200,26 @@ pub fn format_duration(duration: Duration) -> String {
 impl RenderOnce for TrackRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        let liked = self.liked;
+        // Both controls are one 16 px glyph, and each sets its own colour:
+        // `svg()` rasterises to an alpha mask tinted by the element's own
+        // computed text colour and inherits none, so a glyph that names no
+        // colour paints nothing at all.
+        let (glyph, glyph_color, control) = match self.trailing {
+            // The design gives no filled heart, so a liked track is the accent
+            // colour on the same glyph.
+            TrailingControl::Like { liked } => (
+                AppIcon::Heart,
+                if liked {
+                    tokens.accent
+                } else {
+                    tokens.text_tertiary
+                },
+                "like",
+            ),
+            TrailingControl::Remove => (AppIcon::X, tokens.text_tertiary, "remove"),
+        };
         let activate_id = ElementId::Name(format!("{}-activate", self.id).into());
-        let like_id = ElementId::Name(format!("{}-like", self.id).into());
+        let control_id = ElementId::Name(format!("{}-{control}", self.id).into());
 
         h_flex()
             .id(self.id)
@@ -295,22 +358,11 @@ impl RenderOnce for TrackRow {
             )
             .child(
                 h_flex()
-                    .id(like_id)
+                    .id(control_id)
                     .flex_none()
                     .cursor_pointer()
-                    .child(
-                        svg()
-                            .path(AppIcon::Heart.path())
-                            .size(HEART)
-                            // The design gives no filled heart, so a liked track
-                            // is the accent colour on the same glyph.
-                            .text_color(if liked {
-                                tokens.accent
-                            } else {
-                                tokens.text_tertiary
-                            }),
-                    )
-                    .when_some(self.on_toggle_like, |this, handler| {
+                    .child(svg().path(glyph.path()).size(HEART).text_color(glyph_color))
+                    .when_some(self.on_trailing_click, |this, handler| {
                         this.on_click(move |event, window, cx| handler(event, window, cx))
                     }),
             )
@@ -357,6 +409,30 @@ mod tests {
             COVER + theme::SPACE_XS + theme::SPACE_XS,
             "the declared height no longer matches the row's own geometry"
         );
+        // Stated as a literal too: this is the number a windowed list is given
+        // in advance, so it is worth failing on the value and not only on the
+        // sum that produces it.
+        assert_eq!(ROW_HEIGHT, px(54.), "the declared row height moved");
+
+        // And no choice of trailing control may move it. Both are one 16 px
+        // glyph, well inside the cover that sets the height — which is the
+        // whole reason the slot is two named controls rather than a free-form
+        // element a caller could make taller than the row.
+        assert_eq!(HEART, px(16.), "the trailing glyph size changed");
+        for trailing in [
+            TrailingControl::Like { liked: false },
+            TrailingControl::Like { liked: true },
+            TrailingControl::Remove,
+        ] {
+            let row = TrackRow::new("t", "Хмурый").trailing(trailing);
+
+            assert_eq!(row.trailing, trailing, "the builder dropped the control");
+            assert!(
+                HEART < COVER,
+                "the {trailing:?} control ({HEART:?}) is now taller than the \
+                 cover ({COVER:?}), so ROW_HEIGHT no longer describes the row"
+            );
+        }
     }
 
     /// The meta column's two lines must stay shorter than the cover, or the
@@ -380,11 +456,29 @@ mod tests {
     fn a_row_starts_unliked_untinted_and_real() {
         let row = TrackRow::new("t", "Хмурый");
 
-        assert!(!row.liked);
+        assert_eq!(row.trailing, TrailingControl::Like { liked: false });
         assert!(row.tint.is_none());
         assert!(row.cover.is_none());
         assert!(row.duration.is_none());
         assert!(!row.provisional);
+    }
+
+    /// `liked(..)` must stay a view of the same field the trailing control
+    /// lives in, or a row could carry a like flag the control never reads.
+    #[test]
+    fn liked_is_a_thin_setter_over_the_like_control() {
+        assert_eq!(
+            TrackRow::new("t", "Хмурый").liked(true).trailing,
+            TrailingControl::Like { liked: true }
+        );
+        assert_eq!(
+            TrackRow::new("t", "Хмурый")
+                .trailing(TrailingControl::Remove)
+                .liked(false)
+                .trailing,
+            TrailingControl::Like { liked: false },
+            "liked(..) must replace the control, not sit beside it"
+        );
     }
 
     /// A cover is a child of the row's fixed box, never something that sizes it:

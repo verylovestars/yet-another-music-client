@@ -20,7 +20,7 @@ const RAIL_BOTTOM_INSET: gpui::Pixels = px(14.);
 ///
 /// Two groups distributed by `justify_between`: the logo and the destinations at
 /// the top, the account control at the bottom. There is no scroll container —
-/// the rail holds every route the app has, three items of 38 px with two 6 px
+/// the rail holds every route the app has, four items of 38 px with three 6 px
 /// gaps, inside a rail that is never shorter than about 364 px.
 #[derive(IntoElement)]
 pub struct Navbar {

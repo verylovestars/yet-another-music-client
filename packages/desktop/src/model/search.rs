@@ -4,8 +4,9 @@ use ymapi::{ApiError, TrackSummary};
 
 /// What the search surface has to show.
 ///
-/// Four visible outcomes, and they are deliberately distinct: a search that
-/// matched nothing is not a failure, and neither is one that is still running.
+/// Five visible outcomes, and they are deliberately distinct: a search that
+/// matched nothing is not a failure, one that is still running is neither, and
+/// a filter the wrapper cannot answer for is none of the three.
 ///
 /// `Rc` on both payloads so a view can take a cheap snapshot in `render` — a
 /// clone per frame of a result list would be an allocation per frame.
@@ -28,12 +29,21 @@ pub enum SearchState {
     Failed(
         #[cfg_attr(not(test), expect(dead_code, reason = "kept for a future split"))] Rc<ApiError>,
     ),
+    /// A chip is selected that the wrapper cannot answer for, so no request was
+    /// issued. Not a failure and not an empty result — nothing was asked.
+    Provisional,
 }
 
 impl SearchState {
-    /// Whether the search surface replaces the route's own body.
+    /// Whether the route draws a query body rather than its discovery body.
+    ///
+    /// "Replaces the route's own body" is what this used to mean and stopped
+    /// being true: there is no other body to replace. `views/search.rs` matches
+    /// the state exhaustively rather than branching on this, so the predicate's
+    /// only callers are the tests that assert the distinction directly.
+    #[cfg(test)]
     #[must_use]
-    pub fn is_active(&self) -> bool {
+    pub fn has_query_body(&self) -> bool {
         !matches!(self, Self::Idle)
     }
 
@@ -68,11 +78,11 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_leaves_the_route_body_showing() {
-        assert!(!SearchState::Idle.is_active());
-        assert!(SearchState::Pending.is_active());
-        assert!(SearchState::Empty.is_active());
-        assert!(SearchState::Results(Rc::from(vec![])).is_active());
+    fn only_idle_draws_the_discovery_body() {
+        assert!(!SearchState::Idle.has_query_body());
+        assert!(SearchState::Pending.has_query_body());
+        assert!(SearchState::Empty.has_query_body());
+        assert!(SearchState::Results(Rc::from(vec![])).has_query_body());
     }
 
     /// An empty success is its own state, not a failure and not "no results yet".

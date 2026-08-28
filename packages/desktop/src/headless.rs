@@ -27,15 +27,16 @@ use crate::features::{
     AccountMenu, EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE,
 };
 use crate::model::{
-    Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState, PreferencesStore,
-    RepeatMode, SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
+    self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState,
+    PreferencesStore, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState, Session,
+    ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
-    AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchVm,
-    SessionVm, ThemeVm, UNLIKE_FAILED,
+    AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend,
+    SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
-    AccountAction, Collection, Home, QualityControl, account_row, quality_control,
+    AccountAction, Collection, Home, QualityControl, Search, account_row, quality_control,
 };
 
 /// What a [`Probe`] reads during `render`.
@@ -460,7 +461,7 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
     let (_, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |_, cx| Collection::new(collection_vm, player_vm, cx)
     });
     cx.run_until_parked();
 
@@ -521,7 +522,7 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |_, cx| Collection::new(collection_vm, player_vm, cx)
     });
 
     // `Треки` is account-bound, so the windowed branch is only reachable signed
@@ -609,7 +610,7 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |_, cx| Collection::new(collection_vm, player_vm, cx)
     });
 
     cx.update(|_, cx| {
@@ -790,6 +791,89 @@ async fn the_account_menu_route_lights_the_settings_rail_item(cx: &mut TestAppCo
     );
 }
 
+/// Search is a rail destination and navigating to it repaints the shell, so its
+/// pill lights — the same property the Settings test above pins.
+#[gpui::test]
+async fn the_search_route_lights_its_own_rail_item(cx: &mut TestAppContext) {
+    use crate::model::Route;
+
+    let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+    let (renders, cx) = probe_window(cx, {
+        let app = app.clone();
+        move |cx| {
+            let _ = app.read(cx).route();
+        }
+    });
+
+    let before = renders.get();
+
+    cx.update(|_, cx| app.update(cx, |app, cx| app.navigate(Route::Search, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(app.read_with(cx, |app, _| app.route()), Route::Search);
+    assert!(
+        renders.get() > before,
+        "the shell did not repaint, so the rail item would not light"
+    );
+    assert!(
+        Route::IN_NAVBAR.contains(&Route::Search),
+        "Search is not a rail destination, so no pill could light"
+    );
+}
+
+/// The hint the field draws and the chord the shell binds cannot drift apart.
+///
+/// Without this the chip can advertise a combination nobody installed, which is
+/// worse than no hint at all.
+#[gpui::test]
+async fn the_shortcut_hint_names_the_chord_this_binary_binds(_cx: &mut TestAppContext) {
+    // `main.rs` binds `cmd-k` under `cfg!(target_os = "macos")` and `ctrl-k`
+    // otherwise; the field's chip is derived from the same predicate.
+    if cfg!(target_os = "macos") {
+        assert_eq!(ui::shortcut_hint(), "⌘K");
+    } else {
+        assert_eq!(ui::shortcut_hint(), "Ctrl+K");
+    }
+}
+
+/// Focus on arrival hangs off the route change itself, not off one caller's
+/// method, so every navigation path gets it — including the account menu's
+/// rows, which call `AppVm::navigate` directly and bypass `AppLayout::navigate`
+/// entirely (`features/account/account_menu.rs:213`, `:228`, `:241`).
+#[gpui::test]
+async fn every_navigation_announces_the_route_it_arrived_at(cx: &mut TestAppContext) {
+    use crate::model::Route;
+    use crate::viewmodel::RouteChanged;
+
+    let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+    let seen: Rc<RefCell<Vec<Route>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // Retained: a dropped subscription stops delivery silently, which would
+    // make this test pass for the wrong reason.
+    let _events = cx.update(|cx| {
+        let seen = seen.clone();
+        cx.subscribe(&app, move |_, event: &RouteChanged, _| {
+            seen.borrow_mut().push(event.0);
+        })
+    });
+
+    // The account menu's own call shape: straight at the ViewModel.
+    cx.update(|cx| app.update(cx, |app, cx| app.navigate(Route::Search, cx)));
+    cx.run_until_parked();
+    assert_eq!(&*seen.borrow(), &[Route::Search]);
+
+    // Navigating to the route already showing announces nothing, so arriving
+    // cannot be reported twice.
+    cx.update(|cx| app.update(cx, |app, cx| app.navigate(Route::Search, cx)));
+    cx.run_until_parked();
+    assert_eq!(&*seen.borrow(), &[Route::Search]);
+
+    cx.update(|cx| app.update(cx, |app, cx| app.navigate(Route::Settings, cx)));
+    cx.run_until_parked();
+    assert_eq!(&*seen.borrow(), &[Route::Search, Route::Settings]);
+}
+
 // --- The theme -------------------------------------------------------------
 
 /// Each mode resolves to the appearance the design says it does, and
@@ -896,24 +980,36 @@ async fn a_mode_change_publishes_the_palette_and_repaints(cx: &mut TestAppContex
 
 // --- Search ----------------------------------------------------------------
 
-/// A backend that records what it was asked for and answers with whatever the
-/// test set. No network: the debounce, the cancellation and the failure path are
-/// all reachable without one.
+/// What a [`recording_backend`] saw: the query and the scope it went out under.
+type SeenRequests = Rc<RefCell<Vec<(String, ymapi::SearchScope)>>>;
+
+/// A backend that records what it was asked for — the query *and* the scope,
+/// since the chip is part of the request — and answers with whatever the test
+/// set. No network: the debounce, the cancellation, the chip and the failure
+/// path are all reachable without one.
 fn recording_backend(
     answer: impl Fn(String) -> Result<Vec<ymapi::TrackSummary>, ymapi::ApiError> + 'static,
-) -> (SearchBackend, Rc<RefCell<Vec<String>>>) {
+) -> (SearchBackend, SeenRequests) {
     let seen = Rc::new(RefCell::new(Vec::new()));
 
     let backend = SearchBackend::new({
         let seen = seen.clone();
-        move |query| {
-            seen.borrow_mut().push(query.clone());
+        move |query, scope| {
+            seen.borrow_mut().push((query.clone(), scope));
             let result = answer(query);
             Box::pin(async move { result })
         }
     });
 
     (backend, seen)
+}
+
+/// The queries a [`recording_backend`] was asked for, without their scopes.
+fn queries_seen(seen: &SeenRequests) -> Vec<String> {
+    seen.borrow()
+        .iter()
+        .map(|(query, _)| query.clone())
+        .collect()
 }
 
 fn found(title: &str) -> Vec<ymapi::TrackSummary> {
@@ -972,8 +1068,8 @@ async fn typing_debounces_into_a_single_request(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert_eq!(
-        &*seen.borrow(),
-        &["хмур".to_string()],
+        queries_seen(&seen),
+        vec!["хмур".to_string()],
         "the burst did not collapse into one request for the final query"
     );
     vm.read_with(cx, |vm, _| {
@@ -1003,8 +1099,8 @@ async fn a_superseded_search_result_never_renders(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert_eq!(
-        &*seen.borrow(),
-        &["хмурый".to_string()],
+        queries_seen(&seen),
+        vec!["хмурый".to_string()],
         "the superseded query was still issued"
     );
     vm.read_with(cx, |vm, _| {
@@ -1037,9 +1133,10 @@ async fn a_failed_search_is_a_state_not_a_panic(cx: &mut TestAppContext) {
 }
 
 /// Emptying the query — by deletion or by Escape, which travels the same
-/// `Change` path — restores the route's body and issues nothing.
+/// `Change` path — returns the route to its own discovery body and issues
+/// nothing. There is no other route's content to come back to any more.
 #[gpui::test]
-async fn clearing_the_query_restores_the_page_body(cx: &mut TestAppContext) {
+async fn clearing_the_query_returns_the_route_to_its_idle_body(cx: &mut TestAppContext) {
     let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
     let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
 
@@ -1048,7 +1145,7 @@ async fn clearing_the_query_restores_the_page_body(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     vm.read_with(cx, |vm, _| {
-        assert!(vm.state().is_active(), "results did not replace the body");
+        assert!(vm.state().has_query_body(), "the query body did not appear");
     });
 
     cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed(String::new(), cx)));
@@ -1056,8 +1153,8 @@ async fn clearing_the_query_restores_the_page_body(cx: &mut TestAppContext) {
 
     vm.read_with(cx, |vm, _| {
         assert!(
-            !vm.state().is_active(),
-            "clearing the query left the search surface up"
+            !vm.state().has_query_body(),
+            "clearing the query left a query body up instead of the discovery body"
         );
         assert_eq!(vm.query(), "");
     });
@@ -1078,7 +1175,7 @@ async fn a_query_change_repaints_the_reading_view(cx: &mut TestAppContext) {
     let (renders, cx) = probe_window(cx, {
         let vm = vm.clone();
         move |cx| {
-            let _ = vm.read(cx).state().is_active();
+            let _ = vm.read(cx).state().has_query_body();
         }
     });
 
@@ -1090,6 +1187,424 @@ async fn a_query_change_repaints_the_reading_view(cx: &mut TestAppContext) {
     assert!(
         renders.get() > before,
         "the query command did not repaint a view reading the state"
+    );
+}
+
+/// A commit is not a submit: `committed_query` says what to record and issues
+/// nothing, so Enter cannot cost a second request.
+#[gpui::test]
+async fn a_commit_names_the_trimmed_query_or_nothing(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Кино")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    vm.read_with(cx, |vm, _| assert_eq!(vm.committed_query(), None));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("   ".to_string(), cx)));
+    vm.read_with(cx, |vm, _| assert_eq!(vm.committed_query(), None));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("  кино  ".to_string(), cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.committed_query(), Some("кино"));
+    });
+
+    // Reading it did not issue anything of its own; only the debounce did.
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(queries_seen(&seen), vec!["кино".to_string()]);
+}
+
+/// Enter records history and issues no second request: the debounced search for
+/// that exact text has already run.
+#[gpui::test]
+async fn pressing_enter_records_history_without_searching_again(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Кино")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+    let history = cx.update(|cx| cx.new(|_| SearchHistoryVm::new(SearchHistoryStore::nowhere())));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("кино".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    let committed = vm.read_with(cx, |vm, _| {
+        vm.committed_query().map(str::to_string).expect("a query")
+    });
+    cx.update(|cx| {
+        history.update(cx, |history, cx| {
+            history.record(SearchHistoryEntry::Query { text: committed }, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        queries_seen(&seen),
+        vec!["кино".to_string()],
+        "Enter searched again"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Results(_)),
+            "the commit disturbed the results"
+        );
+    });
+    history.read_with(cx, |history, _| {
+        assert_eq!(history.history().entries().len(), 1);
+    });
+}
+
+/// The chip is part of the request, so changing it re-issues through the same
+/// 250 ms debounce rather than a path of its own.
+#[gpui::test]
+async fn a_scope_change_re_issues_through_the_same_debounce(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().len(), 1);
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Tracks, cx)
+        })
+    });
+    // Well inside the debounce: the chip does not skip the wait.
+    cx.executor().advance_clock(Duration::from_millis(40));
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "the chip issued before the debounce"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.state(), SearchState::Pending));
+    });
+
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        &*seen.borrow(),
+        &[
+            ("хмурый".to_string(), ymapi::SearchScope::All),
+            ("хмурый".to_string(), ymapi::SearchScope::Tracks),
+        ],
+        "the chip did not reach the request exactly once"
+    );
+}
+
+/// A chip the wrapper cannot answer for asks nothing. Not disabled, not hidden —
+/// selectable, and honest about what it produced.
+#[gpui::test]
+async fn an_unwired_chip_issues_no_request(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    let before = seen.borrow().len();
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Playlists, cx)
+        })
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(matches!(vm.state(), SearchState::Provisional));
+        assert!(!vm.has_task(), "an unwired chip left work in flight");
+        assert_eq!(vm.scope(), model::SearchScope::Playlists, "the chip is lit");
+    });
+    assert_eq!(
+        seen.borrow().len(),
+        before,
+        "an unwired chip issued a request"
+    );
+}
+
+// --- Search history --------------------------------------------------------
+
+/// Two commits in a row leave one write in flight, not two: reassigning the save
+/// task cancels the previous one, which is correct for a whole-file save because
+/// the later write carries the earlier one's list.
+#[gpui::test]
+async fn two_records_leave_one_save_in_flight(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!("music-history-vm-saves-{}", std::process::id()));
+    std::fs::remove_file(&path).ok();
+
+    let vm = cx.update(|cx| cx.new(|_| SearchHistoryVm::new(SearchHistoryStore::at(&path))));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.record(
+                SearchHistoryEntry::Query {
+                    text: "кино".to_string(),
+                },
+                cx,
+            );
+            vm.record(
+                SearchHistoryEntry::Query {
+                    text: "сплин".to_string(),
+                },
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+
+    // The surviving write carries both entries, so cancelling the first lost
+    // nothing.
+    let written = SearchHistoryStore::at(&path).load();
+    assert_eq!(written.entries().len(), 2);
+
+    std::fs::remove_file(&path).ok();
+}
+
+/// `"Очистить"` rewrites the file. A clear that survives only until the next
+/// launch is not a clear.
+#[gpui::test]
+async fn clearing_the_history_rewrites_the_file(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!("music-history-vm-clear-{}", std::process::id()));
+    std::fs::remove_file(&path).ok();
+
+    let vm = cx.update(|cx| cx.new(|_| SearchHistoryVm::new(SearchHistoryStore::at(&path))));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.record(
+                SearchHistoryEntry::Query {
+                    text: "кино".to_string(),
+                },
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(SearchHistoryStore::at(&path).load().entries().len(), 1);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+    cx.run_until_parked();
+
+    assert!(
+        SearchHistoryStore::at(&path).load().entries().is_empty(),
+        "the clear left the entries in the file"
+    );
+
+    std::fs::remove_file(&path).ok();
+}
+
+/// A store with nowhere to write still moves the visible list, so a platform
+/// that names no configuration directory loses persistence and nothing else.
+#[gpui::test]
+async fn a_store_with_nowhere_to_write_still_moves_the_list(cx: &mut TestAppContext) {
+    let vm = cx.update(|cx| cx.new(|_| SearchHistoryVm::new(SearchHistoryStore::nowhere())));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.record(
+                SearchHistoryEntry::Query {
+                    text: "кино".to_string(),
+                },
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.history().entries().len(), 1);
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.remove(0, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.history().entries().is_empty());
+    });
+}
+
+// --- The Search route ------------------------------------------------------
+
+/// Activating a history query row writes the text into the field and lets the
+/// ordinary `Change` path run the search. One code path for "the query became
+/// X", whatever caused it — there is no second search command for history.
+#[gpui::test]
+async fn activating_a_query_row_runs_the_ordinary_change_path(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, seen) = recording_backend(|_| Ok(found("Кино")));
+
+    // `InputState` reads the library's theme, which is a global its own `init`
+    // installs.
+    cx.update(gpui_component::init);
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+
+    let (vm, history, input) = cx.update(|_, cx| {
+        let search = search.read(cx);
+        (
+            search.vm().clone(),
+            search.history().clone(),
+            search.input().clone(),
+        )
+    });
+
+    cx.update(|_, cx| {
+        history.update(cx, |history, cx| {
+            history.record(
+                SearchHistoryEntry::Query {
+                    text: "кино".to_string(),
+                },
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        seen.borrow().is_empty(),
+        "recording history issued a search"
+    );
+
+    let activate = cx
+        .update(|_, cx| search.read(cx).history_activation_at(0, cx))
+        .expect("the row that was just recorded");
+    cx.update(|window, cx| activate(&gpui::ClickEvent::default(), window, cx));
+    cx.run_until_parked();
+
+    input.read_with(cx, |input, _| {
+        assert_eq!(
+            input.value(),
+            "кино",
+            "the row did not write into the field"
+        );
+    });
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.query(),
+            "кино",
+            "the change path did not reach the query"
+        );
+        assert!(
+            matches!(vm.state(), SearchState::Pending),
+            "the ordinary debounced search was not scheduled"
+        );
+    });
+
+    // And it is the ordinary debounced request, not an immediate one.
+    assert!(seen.borrow().is_empty(), "the row skipped the debounce");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(queries_seen(&seen), vec!["кино".to_string()]);
+}
+
+/// Each unwired chip puts the route in the provisional state and names *itself*
+/// in the detail, rather than apologising in general.
+#[gpui::test]
+async fn each_unwired_chip_names_itself_in_the_provisional_body(cx: &mut TestAppContext) {
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    let before = seen.borrow().len();
+
+    let unwired = [
+        model::SearchScope::Artists,
+        model::SearchScope::Albums,
+        model::SearchScope::Playlists,
+        model::SearchScope::Podcasts,
+    ];
+
+    let mut details = Vec::with_capacity(unwired.len());
+
+    for scope in unwired {
+        cx.update(|cx| vm.update(cx, |vm, cx| vm.scope_changed(scope, cx)));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+
+        vm.read_with(cx, |vm, _| {
+            assert!(
+                matches!(vm.state(), SearchState::Provisional),
+                "{} did not reach the provisional body",
+                scope.label()
+            );
+        });
+
+        let detail = crate::views::provisional_detail(scope);
+        assert!(
+            detail.contains(scope.label()),
+            "{detail:?} does not name {:?}",
+            scope.label()
+        );
+        details.push(detail);
+    }
+
+    details.sort();
+    details.dedup();
+    assert_eq!(details.len(), unwired.len(), "two chips share a detail");
+    assert_eq!(
+        seen.borrow().len(),
+        before,
+        "an unwired chip issued a request"
+    );
+}
+
+/// The property root ownership exists for: `AppLayout` builds the Search view
+/// once, so navigating away and back finds the query, the chip and the results
+/// where they were. A lazily built view dropped on leave would discard them.
+#[gpui::test]
+async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppContext) {
+    use crate::model::Route;
+
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
+    cx.update(gpui_component::init);
+
+    let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+    // Held the way `AppLayout` holds it: built once, for the life of the shell.
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Tracks, cx);
+            vm.query_changed("хмурый".to_string(), cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    let issued = seen.borrow().len();
+    assert_eq!(issued, 1);
+
+    cx.update(|_, cx| app.update(cx, |app, cx| app.navigate(Route::Home, cx)));
+    cx.update(|_, cx| app.update(cx, |app, cx| app.navigate(Route::Search, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.query(), "хмурый", "the query did not survive");
+        assert_eq!(
+            vm.scope(),
+            model::SearchScope::Tracks,
+            "the chip did not survive"
+        );
+        assert!(
+            matches!(vm.state(), SearchState::Results(_)),
+            "the results did not survive"
+        );
+    });
+    assert_eq!(
+        seen.borrow().len(),
+        issued,
+        "returning to the route issued a request of its own"
     );
 }
 
@@ -2618,7 +3133,7 @@ async fn the_like_control_does_not_activate_the_row(cx: &mut TestAppContext) {
 
         ui::TrackRow::new("row", "Хмурый")
             .on_activate(move |_, _, _| activated.set(activated.get() + 1))
-            .on_toggle_like(move |_, _, _| liked.set(liked.get() + 1))
+            .on_trailing_click(move |_, _, _| liked.set(liked.get() + 1))
     };
 
     // The widget builds the two handlers into *separate* elements — the activate
@@ -2711,7 +3226,7 @@ async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestA
         (session, player)
     });
 
-    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(player, cx));
     cx.run_until_parked();
 
     // Anonymous at construction, which is every cold launch: the keychain has not
@@ -2757,7 +3272,7 @@ async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAp
         (session, player)
     });
 
-    let (home, cx) = cx.add_window_view(move |window, cx| Home::new(player, window, cx));
+    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(player, cx));
 
     cx.update(|_, cx| {
         session.update(cx, |session, cx| {
@@ -3362,6 +3877,52 @@ fn every_account_menu_string_is_russian() {
             .filter(char::is_ascii_alphabetic)
             .collect();
         assert!(latin.is_empty(), "{copy:?} still holds Latin: {latin:?}");
+    }
+}
+
+/// Every string the Search route renders is Russian.
+///
+/// Two exclusions, both deliberate and both written here rather than left
+/// implicit. `"Aigel"` is a band's own Latin name, the same carve-out `OAuth`
+/// gets above. `ui::shortcut_hint()`'s `"Ctrl+K"` is a key name rather than
+/// prose — it must stay Latin on a keyboard that has a `Ctrl` key — so it is
+/// not a member of `search_copy()` at all.
+#[test]
+fn every_search_string_is_russian() {
+    for copy in crate::views::search_copy() {
+        // A band's own Latin name is not prose and is not translatable.
+        if *copy == "Aigel" {
+            continue;
+        }
+
+        assert!(
+            copy.chars().any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')),
+            "{copy:?} is not Russian"
+        );
+
+        let latin: String = copy.chars().filter(char::is_ascii_alphabetic).collect();
+        assert!(latin.is_empty(), "{copy:?} still holds Latin: {latin:?}");
+    }
+
+    // The two kind labels a history row renders come from the model, so the
+    // audit and the rows cannot list different strings.
+    for entry in [
+        SearchHistoryEntry::Query {
+            text: String::new(),
+        },
+        SearchHistoryEntry::Track {
+            id: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            cover_uri: None,
+            duration_ms: None,
+        },
+    ] {
+        assert!(
+            crate::views::search_copy().contains(&entry.subtitle()),
+            "{:?} is rendered but not audited",
+            entry.subtitle()
+        );
     }
 }
 
