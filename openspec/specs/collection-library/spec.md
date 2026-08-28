@@ -160,7 +160,7 @@ The count in the actions cluster SHALL be derived from the number of liked track
 
 ### Requirement: Tracks render as full-width TrackRows identical to Home's
 
-Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding [7,10], radius 8, items center`, fill `transparent`, holding a 40×40 cover at radius 6, a meta column `v_flex gap 1` with the title 13/500 `text-primary` above the artist 12/normal `text-tertiary`, then a `heart` icon at 16 `text-tertiary` and the duration 12/normal `text-tertiary`. The row SHALL fill `hover-overlay` on hover. The cover treatment SHALL be identical to the treatment the same widget uses on Home; Collection SHALL NOT render covers differently from Home.
+Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding [7,10], radius 8, items center`, fill `transparent`, holding a 40×40 cover at radius 6, a meta column `v_flex gap 1` with the title 13/500 `text-primary` above the artist 12/normal `text-tertiary`, then a `heart` icon at 16 `text-tertiary` and the duration 12/normal `text-tertiary`. The row SHALL fill `hover-overlay` on hover. The 40×40 cover SHALL draw the track's own artwork, requested through the `cover-art` capability from the `cover_uri` the row's `TrackSummary` already carries, and SHALL render the placeholder fill at the same size and radius while that artwork is loading, has failed, or was never supplied. Collection SHALL NOT construct a cover URL, choose a cover size, or fetch anything itself. The cover treatment SHALL be identical to the treatment the same widget uses on Home — same widget, same requested size, same fallback; Collection SHALL NOT render covers differently from Home. Covers SHALL NOT change the row's height: `TRACK_ROW_HEIGHT` remains a declared constant and a windowed list is still told each row's size in advance.
 
 #### Scenario: Row anatomy
 
@@ -180,8 +180,27 @@ Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding
 #### Scenario: Covers do not diverge from Home
 
 - **WHEN** the same track renders in a Home TrackRow and in a Collection TrackRow
-- **THEN** the cover is rendered the same way in both
-- **AND** neither screen loads a cover image that the other does not
+- **THEN** the cover is rendered the same way in both, by the same widget, at the same requested size
+- **AND** neither screen resolves, sizes or fetches a cover that the other does not
+- **AND** the second screen to draw it is served from the cache rather than issuing a second request
+
+#### Scenario: The cover draws the track's own artwork
+
+- **WHEN** a loaded track carries a `cover_uri`
+- **THEN** that artwork is requested and drawn inside the 40×40 box, cropped to fill it and clipped to radius 6
+- **AND** Collection passes the `cover_uri` through unmodified
+
+#### Scenario: A row whose cover is absent, loading or failed
+
+- **WHEN** a row has no `cover_uri`, or its cover has not arrived, or its fetch or decode failed
+- **THEN** the 40×40 box renders the placeholder fill
+- **AND** the row's height is `TRACK_ROW_HEIGHT`, the same as every other row
+
+#### Scenario: Only the visible window requests covers
+
+- **WHEN** a collection of many tracks is scrolled
+- **THEN** only the rows the windowed list builds for the current range request covers
+- **AND** the number of covers requested does not grow with the size of the collection
 
 ### Requirement: Row activation and "Слушать всё" set player state from the current list order
 
