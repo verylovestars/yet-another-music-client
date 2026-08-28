@@ -1483,6 +1483,7 @@ name = "desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "audio",
  "dirs 5.0.1",
  "gpui",
  "gpui-component",

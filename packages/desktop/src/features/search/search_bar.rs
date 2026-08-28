@@ -140,18 +140,15 @@ impl SearchBar {
                                 let player = player.clone();
                                 let track = handed_over.clone();
                                 move |_, _, cx| {
-                                    // The player resolves the track's limit from
-                                    // response fields and hands it to the session,
-                                    // so its notice describes this track rather
-                                    // than the session in general — and one
-                                    // activation costs one fetch, not two.
+                                    // One command: the metadata the row already
+                                    // has goes up immediately, and the same call
+                                    // resolves the limit and the stream behind
+                                    // it. The limit reaches the session from
+                                    // there, so its notice describes this track
+                                    // rather than the session in general — and
+                                    // one activation costs one fetch, not two.
                                     let track = track.clone();
-                                    player.update(cx, |player, cx| {
-                                        player.set_track(track, None, cx);
-                                    });
-
-                                    let id = handed_over.id.clone();
-                                    player.update(cx, |player, cx| player.load_track(&id, cx));
+                                    player.update(cx, |player, cx| player.play_track(track, cx));
                                 }
                             })
                         }))

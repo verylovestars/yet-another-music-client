@@ -100,8 +100,14 @@ impl HomeVm {
             duration: Some(row.duration()),
         };
 
+        // `show_track`, not a play command: these four rows are the design's
+        // placeholder copy, not catalogue tracks, so there is no stream to
+        // resolve and no id the service would recognise. The bar names what was
+        // activated and stays paused — starting a request for `designed:0` would
+        // produce a fault that describes our placeholder rather than anything the
+        // user did.
         self.player
-            .update(cx, |player, cx| player.set_track(track, None, cx));
+            .update(cx, |player, cx| player.show_track(track, cx));
     }
 
     /// Command: start "Моя волна".
@@ -133,15 +139,14 @@ impl HomeVm {
             };
 
             this.update(cx, |this, cx| {
-                let (state, track) = WaveState::for_result(result);
+                let (state, ids) = WaveState::for_result(result);
                 this.wave = state;
 
-                if let Some(track) = track {
-                    let id = track.id.clone();
-                    player.update(cx, |player, cx| {
-                        player.set_track(track, None, cx);
-                        player.load_track(&id, cx);
-                    });
+                if !ids.is_empty() {
+                    // The whole wave becomes the queue, starting at its first
+                    // track, so the transport advances through the stream the
+                    // rotor returned instead of stopping after one track.
+                    player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx));
                 }
 
                 cx.notify();

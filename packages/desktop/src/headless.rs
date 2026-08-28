@@ -5,24 +5,34 @@
 //! unit test cannot reach because they are about *when GPUI repaints*.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use audio::{AudioEngine, FakeEngine};
 use gpui::{
     AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, WindowAppearance, div,
 };
 use std::time::Duration;
 use ui::theme::Tokens;
-use ymapi::{AccessToken, AccountSummary};
+use ymapi::{
+    AccessToken, AccountSummary, Activation, PlaybackLimit, StreamQuality, StreamSource,
+    TrackSummary,
+};
 
-use crate::features::{AccountMenu, EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_TITLE};
+use crate::features::{
+    AccountMenu, EMPTY_ARTIST, EMPTY_TITLE, Player, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE,
+};
 use crate::model::{
     Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, PlayState, PreferencesStore,
     RepeatMode, SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
-    AppVm, CollectionVm, HomeVm, PlayerVm, PreferencesVm, SearchBackend, SearchVm, SessionVm,
-    ThemeVm, UNLIKE_FAILED,
+    AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchVm,
+    SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{AccountAction, Collection, QualityControl, account_row, quality_control};
 
@@ -58,6 +68,138 @@ impl Render for Probe {
         (self.read)(cx);
         div().size_full()
     }
+}
+
+/// An engine that makes no sound, for the tests that do not care about audio.
+///
+/// The suite has to pass on a machine with no output device, so no test may
+/// construct the real engine. Tests that *do* care hold the [`FakeEngine`]
+/// themselves and read back the calls it recorded.
+fn silent_engine() -> Arc<dyn AudioEngine> {
+    Arc::new(FakeEngine::new())
+}
+
+/// A backend that answers from what a test put in it, and records what was
+/// asked.
+///
+/// The same seam `SearchBackend` provides for search: queue advance, the preview
+/// bound and every fault path are consequences of what a response said, and none
+/// of them is reachable against a live service inside `cargo test`.
+#[derive(Default)]
+struct FakeBackend {
+    /// Keyed by track id. A missing id is a resolution failure, which is how the
+    /// fault paths are reached.
+    answers: RefCell<HashMap<String, Activation>>,
+    /// Every id asked about, in order.
+    asked: RefCell<Vec<String>>,
+    /// The quality asked for, in order.
+    qualities: RefCell<Vec<StreamQuality>>,
+    /// What `tracks` answers with.
+    metadata: RefCell<Vec<TrackSummary>>,
+}
+
+impl FakeBackend {
+    fn new() -> Rc<Self> {
+        Rc::new(Self::default())
+    }
+
+    /// Make `id` resolvable, with the given limit and a stream.
+    fn offer(&self, id: &str, limit: PlaybackLimit) {
+        self.answers.borrow_mut().insert(
+            id.to_string(),
+            Activation {
+                track: track_with_id(id, Duration::from_secs(200)),
+                limit,
+                stream: Some(StreamSource {
+                    url: format!("https://stream.test/{id}"),
+                    codec: "mp3".to_string(),
+                    bitrate_kbps: 320,
+                    byte_len: Some(8_000_000),
+                    is_preview: None,
+                }),
+            },
+        );
+    }
+
+    /// Make `id` resolve its metadata and limit but produce no stream — the
+    /// shape an unavailable track has, and the shape a failed resolution has.
+    fn offer_without_stream(&self, id: &str, limit: PlaybackLimit) {
+        self.answers.borrow_mut().insert(
+            id.to_string(),
+            Activation {
+                track: track_with_id(id, Duration::from_secs(200)),
+                limit,
+                stream: None,
+            },
+        );
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.borrow().clone()
+    }
+
+    fn qualities(&self) -> Vec<StreamQuality> {
+        self.qualities.borrow().clone()
+    }
+}
+
+impl PlayerBackend for FakeBackend {
+    fn activation(
+        &self,
+        track_id: String,
+        quality: StreamQuality,
+        _token: Option<AccessToken>,
+    ) -> Pin<Box<dyn Future<Output = Result<Activation, ymapi::ApiError>>>> {
+        self.asked.borrow_mut().push(track_id.clone());
+        self.qualities.borrow_mut().push(quality);
+
+        let answer = self.answers.borrow().get(&track_id).cloned();
+
+        Box::pin(async move {
+            answer.ok_or_else(|| ymapi::ApiError::Service("no such track".to_string()))
+        })
+    }
+
+    fn tracks(
+        &self,
+        _ids: Vec<String>,
+        _token: Option<AccessToken>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ymapi::ApiError>>>> {
+        let metadata = self.metadata.borrow().clone();
+        Box::pin(async move { Ok(metadata) })
+    }
+}
+
+fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
+    TrackSummary {
+        id: id.to_string(),
+        title: format!("Трек {id}"),
+        artists: "Исполнитель".to_string(),
+        cover_uri: None,
+        duration: Some(duration),
+    }
+}
+
+/// A player wired to a fake engine and a fake backend, with both globals the
+/// activation path reads installed.
+///
+/// Returns all three so a test can drive the player and then assert what reached
+/// the audio layer.
+fn wired_player(cx: &mut TestAppContext) -> (Entity<PlayerVm>, Arc<FakeEngine>, Rc<FakeBackend>) {
+    let engine = Arc::new(FakeEngine::new());
+    let backend = FakeBackend::new();
+
+    let player = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session, cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        cx.new(|_| PlayerVm::new(engine.clone(), backend.clone()))
+    });
+
+    (player, engine, backend)
 }
 
 fn account() -> Account {
@@ -96,7 +238,15 @@ fn probe_window(
 /// observation registered anywhere.
 #[gpui::test]
 async fn reading_a_viewmodel_in_render_is_the_subscription(cx: &mut TestAppContext) {
-    let vm = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let vm = cx.update(|cx| {
+        let vm = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        // `toggle_play` is a no-op with no track loaded — there would be nothing
+        // to start — so the repaint being measured needs one.
+        vm.update(cx, |vm, cx| {
+            vm.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+        vm
+    });
 
     let (renders, cx) = probe_window(cx, {
         let vm = vm.clone();
@@ -125,7 +275,7 @@ async fn reading_a_viewmodel_in_render_is_the_subscription(cx: &mut TestAppConte
 /// panic — so it is pinned here.
 #[gpui::test]
 async fn mutating_without_notifying_does_not_repaint(cx: &mut TestAppContext) {
-    let vm = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let vm = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     let (renders, cx) = probe_window(cx, {
         let vm = vm.clone();
@@ -215,7 +365,14 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
     let (player_vm, _session) = cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
-        (cx.new(|_| PlayerVm::new()), session)
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        // A track, because the transport does not start what it does not have.
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+
+        (player, session)
     });
 
     let (_, cx) = cx.add_window_view({
@@ -224,9 +381,11 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
+    // `set_track` left the transport playing, which is what a resolved
+    // activation does.
     assert_eq!(
         player_vm.read_with(cx, |vm, _| vm.play_state()),
-        crate::model::PlayState::Paused
+        PlayState::Playing
     );
 
     cx.update(|_, cx| player_vm.update(cx, |vm, cx| vm.toggle_play(cx)));
@@ -234,7 +393,7 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
 
     assert_eq!(
         player_vm.read_with(cx, |vm, _| vm.play_state()),
-        crate::model::PlayState::Playing,
+        PlayState::Paused,
         "the command did not reach the ViewModel"
     );
 }
@@ -252,7 +411,7 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
         SessionVm::set_global(session.clone(), cx);
         (
             cx.new(|_| CollectionVm::new()),
-            cx.new(|_| PlayerVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
     });
@@ -751,7 +910,7 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
 /// read as a fault.
 #[gpui::test]
 async fn the_empty_player_names_what_to_do_next(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     player.read_with(cx, |player, _| {
         assert!(player.track().is_none(), "a fresh player holds a track");
@@ -772,7 +931,7 @@ async fn the_empty_player_names_what_to_do_next(cx: &mut TestAppContext) {
 /// `track()` being `None` is what removes it.
 #[gpui::test]
 async fn the_like_control_is_absent_without_a_track(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     player.read_with(cx, |player, _| assert!(player.track().is_none()));
 
@@ -789,13 +948,16 @@ async fn the_like_control_is_absent_without_a_track(cx: &mut TestAppContext) {
 /// follows.
 #[gpui::test]
 async fn the_play_glyph_follows_the_transport_state(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
-
-    player.read_with(cx, |player, _| {
-        assert_eq!(player.play_state(), PlayState::Paused);
+    let player = cx.update(|cx| {
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        // With no track there is nothing to start, and the glyph must not offer
+        // to start it.
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+        player
     });
 
-    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Playing);
     });
@@ -803,6 +965,11 @@ async fn the_play_glyph_follows_the_transport_state(cx: &mut TestAppContext) {
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
     });
 }
 
@@ -813,7 +980,10 @@ async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
     let (player, session) = cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
-        (cx.new(|_| PlayerVm::new()), session)
+        (
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
     });
 
     session.read_with(cx, |session, _| {
@@ -849,7 +1019,7 @@ async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
 /// fill has no width — rather than a division by zero.
 #[gpui::test]
 async fn the_empty_player_shows_zero_times_and_no_fill(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     player.read_with(cx, |player, _| {
         assert_eq!(player.position(), Duration::ZERO);
@@ -865,7 +1035,7 @@ async fn the_empty_player_shows_zero_times_and_no_fill(cx: &mut TestAppContext) 
 /// at 0:30 rather than 2:48.
 #[gpui::test]
 async fn seeking_past_a_preview_window_clamps_to_it(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -901,7 +1071,7 @@ async fn seeking_past_a_preview_window_clamps_to_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn an_unavailable_track_is_not_seekable(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -924,42 +1094,728 @@ async fn an_unavailable_track_is_not_seekable(cx: &mut TestAppContext) {
     });
 }
 
-/// There is no ticker. Pressing play starts nothing, so the elapsed label and
-/// the fill width are unchanged by it — the only writer of position is `seek_to`.
+/// Superseded by real audio. The position now advances while playing, and what
+/// this used to assert — that nothing moves it — is exactly what the change
+/// removed. Its replacements are the four tests below: the tick follows the
+/// decoder, pausing stops it, a track with nothing playing moves nothing, and
+/// the position is never integrated from a clock.
+///
+/// Pressing play with no track loaded is still a no-op, which is what remains
+/// true of the original claim.
 #[gpui::test]
-async fn toggling_play_does_not_advance_the_position(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
-
-    cx.update(|cx| {
-        player.update(cx, |player, cx| {
-            player.set_track(
-                summary("Хмурый", Some(240)),
-                Some(ymapi::PlaybackLimit::Full),
-                cx,
-            )
-        })
-    });
-    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(30), cx)));
-
-    let before = player.read_with(cx, |player, _| (player.position(), player.progress()));
+async fn toggling_play_with_no_track_starts_nothing(cx: &mut TestAppContext) {
+    let (player, engine, _backend) = wired_player(cx);
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
-    // Let any timer that should not exist have its chance.
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();
 
-    let after = player.read_with(cx, |player, _| (player.position(), player.progress()));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Paused,
+            "the glyph would lie"
+        );
+        assert_eq!(player.position(), Duration::ZERO);
+    });
+    // The constructor sets the launch volume; nothing else may have been asked.
     assert_eq!(
-        before, after,
-        "something advanced the position with no audio"
+        engine.calls(),
+        vec![audio::Call::Volume(0.64)],
+        "the engine was asked to do something with no track"
     );
+}
+
+/// The rendered position is the decoder's, read on a tick — not a value this
+/// ViewModel computes.
+#[gpui::test]
+async fn the_position_follows_the_engine_while_playing(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.position(), Duration::ZERO);
+    });
+
+    // The decoder has played nine seconds. Nothing else has changed.
+    engine.set_position(Duration::from_secs(9));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.position(),
+            Duration::from_secs(9),
+            "the tick did not read the decoder"
+        );
+    });
+
+    // And it follows the decoder *backwards* too, which a clock could not do.
+    engine.set_position(Duration::from_secs(4));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::from_secs(4));
+    });
+}
+
+/// Pausing drops the tick. Nothing advances while nothing plays, and there is
+/// never a second tick.
+#[gpui::test]
+async fn pausing_stops_the_position_tick(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    engine.set_position(Duration::from_secs(9));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    assert!(engine.calls().contains(&audio::Call::Pause));
+
+    // The decoder is not playing, but even if something moved its value the
+    // paused player must not read it.
+    engine.set_position(Duration::from_secs(30));
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert_eq!(
+            player.position(),
+            Duration::from_secs(9),
+            "a tick survived the pause"
+        );
+    });
+
+    // Resuming starts exactly one tick again.
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::from_secs(30));
+    });
+    assert!(engine.calls().contains(&audio::Call::Resume));
+}
+
+/// A seek moves the decoder, not just the label.
+#[gpui::test]
+async fn seeking_moves_the_engine(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(42), cx)));
+
+    assert!(
+        engine
+            .calls()
+            .contains(&audio::Call::Seek(Duration::from_secs(42))),
+        "the decoder was never asked to move: {:?}",
+        engine.calls()
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.position(), Duration::from_secs(42));
+    });
+}
+
+/// A refused seek leaves the rendered position where the decoder actually is,
+/// rather than showing a move that did not happen.
+#[gpui::test]
+async fn a_refused_seek_keeps_the_engines_position(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    engine.set_position(Duration::from_secs(12));
+    engine.fail_seeks(audio::AudioFault::Seek);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(90), cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.position(),
+            Duration::from_secs(12),
+            "the bar showed a position the decoder never reached"
+        );
+    });
+}
+
+/// The engine plays at the level the player holds, not at the engine's own
+/// default, and a volume change reaches the output without restarting anything.
+#[gpui::test]
+async fn the_first_track_starts_at_the_players_volume(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    assert_eq!(
+        engine.calls().first(),
+        Some(&audio::Call::Volume(0.64)),
+        "the board's 64 % never reached the output"
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    let before = engine.last_play();
+    cx.update(|cx| player.update(cx, |player, cx| player.set_volume(0.2, cx)));
+
+    assert!(engine.calls().contains(&audio::Call::Volume(0.2)));
+    assert_eq!(
+        engine.last_play(),
+        before,
+        "changing the volume re-fetched the stream"
+    );
+}
+
+/// A preview limit is handed to the engine as a hard end bound, so the audio
+/// stops itself rather than depending on anything watching the position.
+#[gpui::test]
+async fn a_preview_bounds_the_audio(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer(
+        "a",
+        PlaybackLimit::Preview {
+            duration: Duration::from_secs(30),
+        },
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    let request = engine.last_play().expect("a stream was played");
+    assert_eq!(
+        request.end_bound,
+        Some(Duration::from_secs(30)),
+        "the preview window never reached the engine"
+    );
+}
+
+/// An unavailable track asks for no stream at all, and that is not a fault.
+#[gpui::test]
+async fn an_unavailable_track_resolves_no_stream(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer_without_stream("a", PlaybackLimit::Unavailable);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert!(
+        engine.last_play().is_none(),
+        "an unavailable track was sent to the decoder"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert!(
+            player.fault().is_none(),
+            "a limit was reported as a failure: {:?}",
+            player.fault()
+        );
+        assert!(player.track().is_some(), "the track itself still loaded");
+    });
+}
+
+/// A preview that runs out stops. It does not walk the queue — one activation by
+/// a guest must not step through a whole library in 30-second slices.
+#[gpui::test]
+async fn a_preview_stop_does_not_walk_the_queue(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer(
+        "a",
+        PlaybackLimit::Preview {
+            duration: Duration::from_secs(30),
+        },
+    );
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::Bound,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert!(
+            player.fault().is_none(),
+            "a preview end was called a failure"
+        );
+    });
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string()],
+        "the queue advanced on a preview stop"
+    );
+}
+
+/// A track that ends on its own advances the queue; the last one stops unless
+/// repeat says to wrap.
+#[gpui::test]
+async fn a_finished_track_starts_the_next_one(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.position(), Duration::ZERO, "the new track restarted");
+    });
+
+    // The last entry, with repeat off: playback stops and nothing is fetched.
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked().len(),
+        2,
+        "something was fetched after the end"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+}
+
+/// With repeat on, the end of the last entry is the start of the first.
+#[gpui::test]
+async fn repeat_wraps_the_queue_at_its_end(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.cycle_repeat(cx);
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 1, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| assert_eq!(player.repeat(), RepeatMode::All));
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec!["b".to_string(), "a".to_string()],
+        "repeat did not wrap to the first entry"
+    );
+}
+
+/// Both arrows move through the queue, and the first entry's back arrow restarts
+/// rather than doing nothing.
+#[gpui::test]
+async fn the_queue_advances_and_retreats(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    for id in ["a", "b", "c"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(
+                vec!["a".to_string(), "b".to_string(), "c".to_string()].into(),
+                0,
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.previous_track(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "b".to_string()
+        ]
+    );
+
+    // Back to the first entry, then back again: it restarts `a` rather than
+    // going nowhere.
+    cx.update(|cx| player.update(cx, |player, cx| player.previous_track(cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.previous_track(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked().last(),
+        Some(&"a".to_string()),
+        "the first entry's back arrow did nothing"
+    );
+}
+
+/// Every control in the transport zone has a handler.
+///
+/// A source assertion, in the same spirit as this project's greps for machinery
+/// that must be gone: `skip-back` and `skip-forward` were *rendered* for two
+/// changes with no `on_click` at all, and nothing failed, because a decorative
+/// glyph looks exactly like a working one.
+#[gpui::test]
+async fn every_transport_control_has_a_handler(_cx: &mut TestAppContext) {
+    let source = include_str!("features/player/player_view.rs");
+
+    for handler in [
+        "Player::previous_track",
+        "Player::toggle_play",
+        "Player::next_track",
+    ] {
+        assert!(
+            source.contains(handler),
+            "{handler} is not wired to anything in the player view"
+        );
+    }
+}
+
+/// An entry whose stream will not resolve reports a fault and stops. It does not
+/// retry the same id, and it does not walk on through the queue on its own.
+#[gpui::test]
+async fn an_unplayable_entry_does_not_stall_the_queue(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    // "missing" is never offered.
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "missing".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.fault(),
+            Some(crate::model::PlaybackFault::NotStarted)
+        );
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    // Five seconds of nothing: no retry loop, no further requests.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string(), "missing".to_string()],
+        "the queue retried or ran on by itself"
+    );
+}
+
+/// The queue belongs to the player, not to the screen that started it: closing
+/// or leaving the list does not change what plays next.
+#[gpui::test]
+async fn the_queue_outlives_the_screen_that_made_it(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    for id in ["a", "b"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    // Whatever built that list is gone; the player still knows what follows.
+    player.read_with(cx, |player, _| assert_eq!(player.upcoming_count(), 1));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+}
+
+/// Changing the quality preference applies to the next stream and leaves the
+/// current one alone: a toggle in Settings must not restart the music.
+#[gpui::test]
+async fn changing_quality_does_not_interrupt_playback(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        SessionVm::global(cx).update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx);
+        });
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    let playing = engine.last_play();
+    assert_eq!(backend.qualities(), vec![StreamQuality::High]);
+
+    cx.update(|cx| {
+        PreferencesVm::global(cx).update(cx, |preferences, cx| {
+            preferences.set_high_quality(false, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        engine.last_play(),
+        playing,
+        "flipping the preference re-fetched the stream"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    // The next activation asks for the tier the preference now names.
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.qualities(),
+        vec![StreamQuality::High, StreamQuality::Standard]
+    );
+}
+
+// An end-to-end test of the *real* engine against the *real* service does not
+// belong in this file, and the attempt is worth recording so nobody spends the
+// afternoon again.
+//
+// `#[gpui::test]` runs on a deterministic executor. Waiting for real network and
+// real decoding needs `cx.executor().allow_parking()`, and once parking is
+// allowed `run_until_parked` never returns: the position tick reschedules itself
+// every 250 ms, so the executor is never idle and there is nothing to park on.
+// That is not a flaw in the tick — it is what a tick is — so the test harness is
+// the wrong tool.
+//
+// The real path is covered where each piece can actually be exercised:
+//
+//   * `cargo test -p audio -- --ignored` plays a remote stream through `rodio`
+//     and a real device, and asserts the position advances, a pause holds it, a
+//     backward seek lands and a bound stops the audio.
+//   * `cargo test -p ymapi --test live_stream -- --ignored` resolves real
+//     streams, records what the service offers per tier, and proves the signed
+//     URL serves a ranged request.
+//   * The seam between them — this ViewModel — is covered above against a fake
+//     engine and a fake backend, which is the only way the fault paths, the
+//     preview bound and queue advance are reachable at all.
+//   * The three together are verified by hand with `cargo run -p desktop`, which
+//     is recorded in the change's `tasks.md`.
+
+/// A stream that will not resolve is a fault, and the next activation that works
+/// clears it. The transport is never disabled by one.
+#[gpui::test]
+async fn a_fault_clears_on_the_next_successful_activation(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    // "b" is offered; "a" is not, so resolving it fails.
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.fault(),
+            Some(crate::model::PlaybackFault::NotStarted)
+        );
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("b", cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert!(player.fault().is_none());
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// An activation that resolves metadata but no stream is a fault too — the
+/// difference between "no such track" and "no stream for this track" is not a
+/// difference the user can act on.
+#[gpui::test]
+async fn a_missing_stream_faults(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer_without_stream("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert!(engine.last_play().is_none());
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.fault(),
+            Some(crate::model::PlaybackFault::NotStarted)
+        );
+    });
+}
+
+/// A fault takes the slot the notice would have had, and the notice returns when
+/// the fault clears. The precedence is a pure function so it can be checked
+/// without a window.
+#[gpui::test]
+async fn a_fault_outranks_a_preview_notice(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("b", PlaybackLimit::Full);
+
+    let notice = cx.update(|cx| {
+        SessionVm::global(cx)
+            .read(cx)
+            .playback_notice()
+            .expect("an anonymous session has a standing notice")
+    });
+
+    assert_eq!(
+        crate::features::output_slot(None, Some(&notice)),
+        crate::features::OutputSlot::Notice
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("missing", cx)));
+    cx.run_until_parked();
+
+    let fault = player
+        .read_with(cx, |player, _| player.fault())
+        .expect("a fault");
+    assert_eq!(
+        crate::features::output_slot(Some(fault), Some(&notice)),
+        crate::features::OutputSlot::Fault,
+        "the preview pill hid a failure"
+    );
+
+    assert_eq!(
+        crate::features::output_slot(None, None),
+        crate::features::OutputSlot::Cluster
+    );
+}
+
+/// The stored preference alone does not buy the high tier: it survives a
+/// sign-out, so entitlement has to agree.
+#[gpui::test]
+async fn quality_follows_entitlement_not_only_the_preference(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    // Anonymous, preference on by default.
+    cx.update(|cx| {
+        assert!(
+            PreferencesVm::global(cx)
+                .read(cx)
+                .preferences()
+                .high_quality,
+            "the design draws quality on"
+        );
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.qualities(), vec![StreamQuality::Standard]);
+
+    // With Plus, the same preference now means the high tier.
+    cx.update(|cx| {
+        SessionVm::global(cx).update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx);
+        });
+    });
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.qualities(),
+        vec![StreamQuality::Standard, StreamQuality::High]
+    );
+}
+
+/// Signing out stops the sound. Signing *in* does not, and neither does being
+/// anonymous — a guest is a legitimate listener of previews.
+#[gpui::test]
+async fn signing_out_stops_playback(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.watch_session(cx)));
+
+    // A guest plays a preview: nothing stops it.
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    cx.update(|cx| {
+        SessionVm::global(cx).update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx);
+        });
+    });
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Playing,
+            "signing in stopped playback"
+        );
+    });
+
+    cx.update(|cx| SessionVm::global(cx).update(cx, |session, cx| session.sign_out(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+    assert!(engine.calls().contains(&audio::Call::Stop));
 }
 
 /// Repeat cycles between the two reachable modes, and `is_on` is what the tint
 /// reads.
 #[gpui::test]
 async fn repeat_cycles_and_changes_its_tint(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     player.read_with(cx, |player, _| {
         assert_eq!(player.repeat(), RepeatMode::Off);
@@ -980,7 +1836,7 @@ async fn repeat_cycles_and_changes_its_tint(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_queue_button_toggles_queue_visibility(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+    let player = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
 
     player.read_with(cx, |player, _| assert!(!player.queue_visible()));
 
@@ -996,29 +1852,60 @@ async fn the_queue_button_toggles_queue_visibility(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| assert!(!player.queue_visible()));
 }
 
-/// The queue is empty throughout this change, because nothing calls `set_queue`.
-/// The panel says so, and saying so is not a failure.
+/// The panel has three states, not two: nothing queued, ids queued whose titles
+/// have not arrived, and rows. None of the three is worded as a failure.
 #[gpui::test]
-async fn an_empty_queue_says_so_without_an_error(cx: &mut TestAppContext) {
-    let player = cx.update(|cx| cx.new(|_| PlayerVm::new()));
+async fn the_queue_panel_tells_empty_apart_from_still_loading(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
 
-    player.read_with(cx, |player, _| assert!(player.queue().is_empty()));
+    player.read_with(cx, |player, _| {
+        assert!(player.queue().is_empty());
+        assert_eq!(player.upcoming_count(), 0, "nothing is queued yet");
+    });
+
+    // Three ids queued, none of their metadata fetched: the panel must not claim
+    // the queue is empty.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(
+                vec!["a".to_string(), "b".to_string(), "c".to_string()].into(),
+                0,
+                cx,
+            );
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.upcoming_count(), 2, "two ids follow the current one");
+        assert!(
+            player.queue().is_empty(),
+            "their titles have not been fetched, and activation must not pay for them"
+        );
+    });
 
     assert_eq!(QUEUE_TITLE, "Очередь");
     assert_eq!(QUEUE_EMPTY, "Очередь пуста");
+    assert_eq!(QUEUE_LOADING, "Загружаем очередь");
 
-    let copy = QUEUE_EMPTY.to_lowercase();
-    for stem in ["ошиб", "сбой", "не удалось", "отказ", "авари"] {
-        assert!(!copy.contains(stem), "{copy:?} contains {stem:?}");
+    for copy in [QUEUE_EMPTY, QUEUE_LOADING] {
+        let copy = copy.to_lowercase();
+        for stem in ["ошиб", "сбой", "не удалось", "отказ", "авари"] {
+            assert!(!copy.contains(stem), "{copy:?} contains {stem:?}");
+        }
     }
 
-    // And the command exists for a sibling change to call.
-    cx.update(|cx| {
-        player.update(cx, |player, cx| {
-            player.set_queue(vec![summary("Кассета", Some(251))], cx)
-        })
+    // Opening the panel is what pays for the titles.
+    *backend.metadata.borrow_mut() = vec![
+        track_with_id("b", Duration::from_secs(180)),
+        track_with_id("c", Duration::from_secs(200)),
+    ];
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.queue().len(), 2, "the panel filled in its rows");
     });
-    player.read_with(cx, |player, _| assert_eq!(player.queue().len(), 1));
 }
 
 /// One `w 260` slot with two mutually exclusive occupants: whenever a notice
@@ -1103,7 +1990,7 @@ fn home_vm(cx: &mut TestAppContext) -> (Entity<HomeVm>, Entity<SessionVm>, Entit
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
-        let player = cx.new(|_| PlayerVm::new());
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
         let home = cx.new(|_| HomeVm::new(player.clone()));
 
         (home, session, player)
@@ -1268,10 +2155,15 @@ async fn activating_a_placeholder_card_starts_nothing(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| assert!(player.track().is_none()));
 }
 
-/// Activating a recent row hands its designed data to the player. It produces no
-/// sound, and that is not a failure.
+/// Activating a recent row hands its designed data to the player and leaves the
+/// transport paused.
+///
+/// These four rows are the design's placeholder copy, not catalogue tracks:
+/// there is no id the service would recognise and so no stream to resolve. The
+/// bar naming the row while claiming to play it would be the exact lie this
+/// change removed everywhere else.
 #[gpui::test]
-async fn activating_a_recent_row_sets_the_current_track(cx: &mut TestAppContext) {
+async fn activating_a_recent_row_shows_it_without_claiming_to_play(cx: &mut TestAppContext) {
     let (home, _session, player) = home_vm(cx);
 
     cx.update(|cx| home.update(cx, |home, cx| home.play_recent(0, cx)));
@@ -1282,7 +2174,8 @@ async fn activating_a_recent_row_sets_the_current_track(cx: &mut TestAppContext)
         assert_eq!(track.title, DESIGNED_ROWS[0].title);
         assert_eq!(track.artists, DESIGNED_ROWS[0].artist);
         assert_eq!(track.duration, Some(DESIGNED_ROWS[0].duration()));
-        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert!(player.fault().is_none(), "a placeholder row raised a fault");
     });
 
     // An index past the end names no row, so it does nothing rather than panics.
@@ -1369,10 +2262,16 @@ fn collection_vm(
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
+        // The activation path reads the quality preference, so a player that can
+        // activate needs this global installed — the same two globals `main`
+        // installs before the first activation.
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
         (
             cx.new(|_| CollectionVm::new()),
             session,
-            cx.new(|_| PlayerVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
         )
     })
 }
@@ -1713,7 +2612,7 @@ async fn an_empty_collection_reads_differently_from_a_failure(_cx: &mut TestAppC
 async fn the_player_queue_command_ignores_an_empty_queue(cx: &mut TestAppContext) {
     let (_vm, _session, player) = collection_vm(cx);
 
-    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(Vec::new(), 0, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(Vec::new().into(), 0, cx)));
     player.read_with(cx, |player, _| {
         assert!(player.track().is_none());
         assert_eq!(player.play_state(), PlayState::Paused);
@@ -1722,7 +2621,7 @@ async fn the_player_queue_command_ignores_an_empty_queue(cx: &mut TestAppContext
     // And an index past the end of a non-empty queue.
     cx.update(|cx| {
         player.update(cx, |player, cx| {
-            player.play_queue(vec!["1".to_string()], 9, cx)
+            player.play_queue(vec!["1".to_string()].into(), 9, cx)
         })
     });
     player.read_with(cx, |player, _| {
@@ -1735,7 +2634,7 @@ async fn activating_a_row_sets_the_player_queue(cx: &mut TestAppContext) {
     let (_vm, _session, player) = collection_vm(cx);
     let (ids, _) = liked(&["10", "20", "30"]);
 
-    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids, 1, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 1, cx)));
 
     player.read_with(cx, |player, _| {
         assert_eq!(
@@ -1754,7 +2653,7 @@ async fn activating_a_row_evaluates_playback_capability(cx: &mut TestAppContext)
     let (_vm, session, player) = collection_vm(cx);
     let (ids, _) = liked(&["10"]);
 
-    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids, 0, cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)));
 
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Playing);

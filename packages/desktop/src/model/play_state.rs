@@ -1,34 +1,12 @@
 /// Whether the transport is running.
 ///
-/// This is the transport's own state, not the audio backend's — nothing in the
-/// workspace decodes audio yet.
+/// The audio engine has its own paused flag; this is the application's, and the
+/// two are kept in step by the commands on `PlayerVm` rather than by reading the
+/// engine. Rendering the engine's flag directly would put a lock on the audio
+/// thread in the middle of `render`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PlayState {
     #[default]
     Paused,
     Playing,
-}
-
-impl PlayState {
-    /// The state reached by pressing play/pause once.
-    #[must_use]
-    pub fn toggled(self) -> Self {
-        match self {
-            Self::Paused => Self::Playing,
-            Self::Playing => Self::Paused,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn toggling_twice_returns_to_the_start() {
-        let state = PlayState::default();
-        assert_eq!(state, PlayState::Paused);
-        assert_eq!(state.toggled(), PlayState::Playing);
-        assert_eq!(state.toggled().toggled(), PlayState::Paused);
-    }
 }

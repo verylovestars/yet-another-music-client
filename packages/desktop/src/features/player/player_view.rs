@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
 
-use crate::model::{PlayState, PlaybackNotice, RepeatMode};
+use crate::model::{PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
 use crate::viewmodel::{PlayerVm, SessionVm};
 
 /// Copy the design draws for the state with no track loaded (board
@@ -23,6 +23,9 @@ pub(crate) const EMPTY_ARTIST: &str = "Выберите трек или вклю
 /// draw, recorded in the change's `design.md`.
 pub(crate) const QUEUE_TITLE: &str = "Очередь";
 pub(crate) const QUEUE_EMPTY: &str = "Очередь пуста";
+/// Shown while the queued ids' titles are being fetched — the queue is known,
+/// its metadata is not.
+pub(crate) const QUEUE_LOADING: &str = "Загружаем очередь";
 
 /// Zone widths (design §8).
 const NOW_PLAYING_WIDTH: Pixels = px(300.);
@@ -75,6 +78,14 @@ impl Player {
         };
 
         SessionVm::global(cx).update(cx, |session, cx| session.evaluate_playback(&track_id, cx));
+    }
+
+    fn previous_track(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.vm.update(cx, |vm, cx| vm.previous_track(cx));
+    }
+
+    fn next_track(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.vm.update(cx, |vm, cx| vm.next_track(cx));
     }
 
     fn sign_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -152,6 +163,34 @@ fn control(
         .child(svg().path(icon.path()).size(size).text_color(color))
 }
 
+/// Which of the three mutually exclusive occupants the Output slot shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputSlot {
+    /// Playback failed.
+    Fault,
+    /// The service limited what this session may play.
+    Notice,
+    /// Repeat, volume and the queue button.
+    Cluster,
+}
+
+/// Decide the slot's occupant.
+///
+/// A pure function, like Settings' `quality_control`, so the precedence is
+/// checkable without a window. A fault outranks a notice: when the stream would
+/// not start, the preview window is no longer the reason nothing is playing, and
+/// showing the preview pill would misdescribe the failure.
+pub(crate) fn output_slot(
+    fault: Option<PlaybackFault>,
+    notice: Option<&PlaybackNotice>,
+) -> OutputSlot {
+    match (fault, notice) {
+        (Some(_), _) => OutputSlot::Fault,
+        (None, Some(_)) => OutputSlot::Notice,
+        (None, None) => OutputSlot::Cluster,
+    }
+}
+
 impl Render for Player {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Reading the ViewModel here is the subscription: it registers `vm` as a
@@ -166,7 +205,13 @@ impl Render for Player {
         let volume = vm.volume();
         let repeat = vm.repeat();
         let queue_visible = vm.queue_visible();
-        let queue: Vec<_> = vm.queue().to_vec();
+        // A refcount bump, not a copy of every summary. This ends the borrow on
+        // the context just as `to_vec()` did, but a play-all over a large
+        // library makes this list thousands of entries and it was being deep
+        // copied on every frame, panel open or not.
+        let queue = vm.queue();
+        let upcoming = vm.upcoming_count();
+        let fault = vm.fault();
 
         // Reading the session here too. The global holds the *entity*, and it is
         // reading that entity that subscribes this bar to it — a global's own
@@ -203,9 +248,21 @@ impl Render for Player {
                         &tokens,
                         cx,
                     ))
-                    .child(match notice {
-                        Some(notice) => notice_pill(&notice, &tokens, cx).into_any_element(),
-                        None => output_cluster(
+                    // One slot, three mutually exclusive occupants. The
+                    // precedence is `output_slot`'s, so what is checked by test
+                    // and what is drawn cannot disagree.
+                    .child(match output_slot(fault, notice.as_ref()) {
+                        OutputSlot::Fault => {
+                            fault_pill(fault.expect("the slot resolved to a fault"), &tokens)
+                                .into_any_element()
+                        }
+                        OutputSlot::Notice => notice_pill(
+                            &notice.expect("the slot resolved to a notice"),
+                            &tokens,
+                            cx,
+                        )
+                        .into_any_element(),
+                        OutputSlot::Cluster => output_cluster(
                             volume,
                             repeat,
                             &self.volume_bounds,
@@ -219,7 +276,7 @@ impl Render for Player {
             // Last child of this view, and the bar's own overlay: GPUI has no
             // z-index, so paint order is the only mechanism.
             .when(queue_visible, |this| {
-                this.child(queue_panel(&queue, &tokens, &self.vm))
+                this.child(queue_panel(&queue, upcoming, &tokens, &self.vm))
             })
     }
 }
@@ -315,12 +372,10 @@ fn transport(
             h_flex()
                 .items_center()
                 .gap(theme::SPACE_M)
-                .child(control(
-                    "skip-back",
-                    AppIcon::SkipBack,
-                    px(18.),
-                    tokens.text_on_dark,
-                ))
+                .child(
+                    control("skip-back", AppIcon::SkipBack, px(18.), tokens.text_on_dark)
+                        .on_click(cx.listener(Player::previous_track)),
+                )
                 .child(
                     h_flex()
                         .id("play-pause")
@@ -345,12 +400,15 @@ fn transport(
                         )
                         .on_click(cx.listener(Player::toggle_play)),
                 )
-                .child(control(
-                    "skip-forward",
-                    AppIcon::SkipForward,
-                    px(18.),
-                    tokens.text_on_dark,
-                )),
+                .child(
+                    control(
+                        "skip-forward",
+                        AppIcon::SkipForward,
+                        px(18.),
+                        tokens.text_on_dark,
+                    )
+                    .on_click(cx.listener(Player::next_track)),
+                ),
         )
         .child(
             h_flex()
@@ -546,10 +604,34 @@ fn notice_pill(
     )
 }
 
+/// Playback failed, in the slot the notice would have used.
+///
+/// The notice pill's geometry exactly — one slot, one treatment — but no arrow,
+/// no pointer and no click: signing in does not fix a stream that would not
+/// resolve, and offering it would send the user somewhere pointless.
+fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
+    h_flex().flex_none().w(OUTPUT_WIDTH).justify_end().child(
+        h_flex()
+            .id("playback-fault")
+            .min_w_0()
+            .items_center()
+            .gap(theme::SPACE_XS)
+            .px(theme::SPACE_S)
+            .py(theme::SPACE_XS)
+            .rounded(theme::RADIUS_S)
+            // The same deliberate literal the notice pill uses (§8).
+            .bg(rgba(0xFFFFFF1F))
+            .type_scale(theme::TEXT_MICRO)
+            .text_color(tokens.text_on_dark_dim)
+            .child(div().flex_1().min_w_0().child(fault.message())),
+    )
+}
+
 /// The queue panel. An extension beyond the design, which draws the button but
 /// no surface — recorded in this change's `design.md`.
 fn queue_panel(
     queue: &[ymapi::TrackSummary],
+    upcoming: usize,
     tokens: &theme::Tokens,
     vm: &Entity<PlayerVm>,
 ) -> impl IntoElement + use<> {
@@ -565,7 +647,13 @@ fn queue_panel(
             .duration(track.duration)
         })
         .collect();
-    let is_empty = rows.is_empty();
+
+    // Three states, not two. The queue holds *ids*; their metadata is fetched
+    // when this panel opens, so "no rows" can mean either nothing is queued or
+    // the titles have not arrived. Saying `"Очередь пуста"` in the second case
+    // would be false about a queue the user just started.
+    let empty = upcoming == 0;
+    let waiting = rows.is_empty() && !empty;
 
     div()
         .absolute()
@@ -590,7 +678,7 @@ fn queue_panel(
                         .text_color(tokens.text_primary)
                         .child(QUEUE_TITLE),
                 )
-                .when(is_empty, |this| {
+                .when(empty, |this| {
                     this.child(
                         // A statement, not a failure: nothing has queued
                         // anything yet.
@@ -598,6 +686,14 @@ fn queue_panel(
                             .type_scale(theme::TEXT_SMALL)
                             .text_color(tokens.text_tertiary)
                             .child(QUEUE_EMPTY),
+                    )
+                })
+                .when(waiting, |this| {
+                    this.child(
+                        div()
+                            .type_scale(theme::TEXT_SMALL)
+                            .text_color(tokens.text_tertiary)
+                            .child(QUEUE_LOADING),
                     )
                 })
                 .children(rows)

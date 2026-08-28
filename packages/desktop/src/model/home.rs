@@ -166,17 +166,25 @@ impl WaveState {
         matches!(self, Self::Failed)
     }
 
-    /// The state a completed wave request lands in, and the track to hand to the
-    /// player when there is one.
-    pub fn for_result(result: Result<Vec<TrackSummary>, ApiError>) -> (Self, Option<TrackSummary>) {
+    /// The state a completed wave request lands in, and the ordered track ids to
+    /// hand to the player.
+    ///
+    /// Ids, and all of them: the wave is a stream of tracks, so the queue is the
+    /// whole answer rather than its first element. Keeping only the first — as
+    /// this did while there was no audio to advance — meant a wave that stopped
+    /// after one track.
+    pub fn for_result(result: Result<Vec<TrackSummary>, ApiError>) -> (Self, Vec<String>) {
         match result {
-            Ok(tracks) => match tracks.into_iter().next() {
-                Some(track) => (Self::Idle, Some(track)),
+            Ok(tracks) if tracks.is_empty() => {
                 // A wave that answered with no tracks is not a failure of this
                 // app, but there is nothing to start either.
-                None => (Self::Failed, None),
-            },
-            Err(_) => (Self::Failed, None),
+                (Self::Failed, Vec::new())
+            }
+            Ok(tracks) => (
+                Self::Idle,
+                tracks.into_iter().map(|track| track.id).collect(),
+            ),
+            Err(_) => (Self::Failed, Vec::new()),
         }
     }
 }
@@ -274,14 +282,16 @@ mod tests {
 
     #[test]
     fn a_wave_with_no_tracks_has_nothing_to_start() {
-        let (state, track) = WaveState::for_result(Ok(Vec::new()));
+        let (state, ids) = WaveState::for_result(Ok(Vec::new()));
 
         assert!(state.has_failed());
-        assert!(track.is_none());
+        assert!(ids.is_empty());
     }
 
+    /// The whole wave, in order — not its first track. A queue of one would stop
+    /// after one track now that something advances it.
     #[test]
-    fn a_wave_hands_over_its_first_track() {
+    fn a_wave_hands_over_every_track_in_order() {
         let tracks = vec![
             TrackSummary {
                 id: "1".to_string(),
@@ -299,9 +309,17 @@ mod tests {
             },
         ];
 
-        let (state, track) = WaveState::for_result(Ok(tracks));
+        let (state, ids) = WaveState::for_result(Ok(tracks));
 
         assert!(!state.has_failed());
-        assert_eq!(track.expect("a track").id, "1");
+        assert_eq!(ids, ["1".to_string(), "2".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_wave_hands_over_nothing() {
+        let (state, ids) = WaveState::for_result(Err(ApiError::Service("500".to_string())));
+
+        assert!(state.has_failed());
+        assert!(ids.is_empty());
     }
 }

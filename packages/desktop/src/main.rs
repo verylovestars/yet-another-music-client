@@ -1,3 +1,7 @@
+use std::rc::Rc;
+use std::sync::Arc;
+
+use audio::{AudioEngine, RodioEngine};
 use gpui::{
     AppContext, Application, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Render, Styled, Subscription, Window, WindowAppearance, WindowBounds,
@@ -9,7 +13,7 @@ use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
-use viewmodel::{AppVm, CollectionVm, PlayerVm, PreferencesVm, SessionVm, ThemeVm};
+use viewmodel::{AppVm, CollectionVm, LiveBackend, PlayerVm, PreferencesVm, SessionVm, ThemeVm};
 use views::{Collection, Home, Settings};
 
 mod copy;
@@ -93,7 +97,13 @@ impl AppLayout {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app_vm = cx.new(|_| AppVm::new());
         let collection_vm = cx.new(|_| CollectionVm::new());
-        let player_vm = cx.new(|_| PlayerVm::new());
+        // One engine per run, injected rather than global: it is not observable
+        // state, and a global would be reachable from surfaces that have no
+        // business making sound. The output device is not opened here — the
+        // engine opens it when the first track is activated, so a machine with
+        // no working audio still starts, renders and navigates.
+        let engine: Arc<dyn AudioEngine> = Arc::new(RodioEngine::new());
+        let player_vm = cx.new(|_| PlayerVm::new(engine, Rc::new(LiveBackend)));
         let session = cx.new(|_| SessionVm::new());
 
         // Read before the window paints, so the stored mode is in effect on the
@@ -132,6 +142,11 @@ impl AppLayout {
         // The app opens anonymous and paints immediately. Restoring a stored
         // token happens behind the first frame and never blocks it.
         session.update(cx, |session, cx| session.restore(cx));
+
+        // After the global is installed, because the watch reads it. Signing out
+        // stops the sound; an anonymous session is still allowed to play the
+        // previews the service grants it.
+        player_vm.update(cx, |player, cx| player.watch_session(cx));
 
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),

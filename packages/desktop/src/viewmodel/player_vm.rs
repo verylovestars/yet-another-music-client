@@ -1,61 +1,152 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
+use audio::{AudioEngine, AudioEvent, EndReason, PlayRequest};
 use gpui::{Context, Task};
-use ymapi::{PlaybackLimit, TrackSummary, YMApi};
+use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
 
-use crate::model::{PlayState, RepeatMode};
-use crate::viewmodel::SessionVm;
+use crate::model::{PlayState, PlaybackFault, Queue, RepeatMode};
+use crate::viewmodel::{PreferencesVm, SessionVm};
 
 /// The volume a fresh launch starts at, reproducing the design board's 64 % fill.
 const DEFAULT_VOLUME: f32 = 0.64;
 
-/// Transport state for the player bar.
+/// How often the decoder's position is read while audio is running.
 ///
-/// Position, volume, repeat and the queue are all real observable state, mutated
-/// only through the commands below. What none of it does is produce sound: there
-/// is no decoder, no output device and no stream fetch in this workspace, and in
-/// particular **nothing advances `position` on a clock**. A progress bar that
-/// crept forward with no audio behind it would be a lie told sixty times a
-/// second, so the only writer of `position` is `seek_to`.
-#[derive(Debug)]
+/// The bar renders `m:ss`, so a quarter second is finer than the smallest thing
+/// on screen can show and no second is ever skipped. Polling per frame would
+/// repaint the window tree sixty times a second to move a label four times.
+const TICK: Duration = Duration::from_millis(250);
+
+type ActivationFuture = Pin<Box<dyn Future<Output = Result<Activation, ApiError>>>>;
+type TracksFuture = Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ApiError>>>>;
+
+/// Where the player's data comes from.
+///
+/// A seam, for the same reason `SearchBackend` is one: queue advance, the
+/// preview bound and the fault paths are all consequences of what a response
+/// said, and none of them is testable against a live service. Production is
+/// [`LiveBackend`]; the headless suite supplies its own.
+///
+/// The token is a parameter rather than state because the session can change
+/// under a long-lived player, and a client built once would keep using the token
+/// the app started with.
+pub trait PlayerBackend: 'static {
+    /// Metadata, limit and stream for one track, in one pass.
+    fn activation(
+        &self,
+        track_id: String,
+        quality: StreamQuality,
+        token: Option<AccessToken>,
+    ) -> ActivationFuture;
+
+    /// Metadata for the queued ids, for the queue panel.
+    fn tracks(&self, ids: Vec<String>, token: Option<AccessToken>) -> TracksFuture;
+}
+
+/// The real service.
+pub struct LiveBackend;
+
+impl LiveBackend {
+    /// A client for this call.
+    ///
+    /// An anonymous client is not a harmless default: a signed-in user's library
+    /// holds tracks the service will not describe to a token-less caller, so
+    /// building one unconditionally made activating them do nothing at all.
+    fn client(token: Option<AccessToken>) -> Result<YMApi, ApiError> {
+        match token {
+            Some(token) => YMApi::authenticated(&token),
+            None => YMApi::anonymous(),
+        }
+    }
+}
+
+impl PlayerBackend for LiveBackend {
+    fn activation(
+        &self,
+        track_id: String,
+        quality: StreamQuality,
+        token: Option<AccessToken>,
+    ) -> ActivationFuture {
+        Box::pin(async move { Self::client(token)?.activation(&track_id, quality).await })
+    }
+
+    fn tracks(&self, ids: Vec<String>, token: Option<AccessToken>) -> TracksFuture {
+        Box::pin(async move { Self::client(token)?.tracks(&ids).await })
+    }
+}
+
+/// Transport state for the player bar, and the thing that makes sound.
+///
+/// Position is **read from the decoder**, never integrated from a clock: the two
+/// would drift under an underrun, a device change or a resample, and a progress
+/// bar that disagrees with the sound is the same lie this file used to refuse to
+/// tell, only with audio attached.
+///
+/// The engine arrives by injection. Production gets the `rodio` one; the headless
+/// suite gets a fake, because a test that needs an output device fails for
+/// reasons unrelated to what it is testing.
 pub struct PlayerVm {
+    engine: Arc<dyn AudioEngine>,
+    backend: Rc<dyn PlayerBackend>,
     play_state: PlayState,
     /// The track the transport is holding, straight from the API model.
     track: Option<TrackSummary>,
     /// What this session may do with that track, read from response fields.
-    /// Bounds seeking; `None` until a response has said.
+    /// Bounds seeking *and* the audio; `None` until a response has said.
     limit: Option<PlaybackLimit>,
     position: Duration,
     volume: f32,
     repeat: RepeatMode,
-    /// The tracks queued after the current one. Real state with a real command;
-    /// nothing calls that command yet, because the surfaces that would select a
-    /// queue are sibling changes.
-    queue: Vec<TrackSummary>,
+    /// What plays next: ids and an index, so a list activated before its
+    /// metadata arrives still has a queue.
+    queue: Queue,
+    /// Metadata for the upcoming ids, fetched only when the panel is opened —
+    /// an activation must not pay for a surface nobody has looked at.
+    queue_tracks: Rc<[TrackSummary]>,
     queue_visible: bool,
-    /// Held so the metadata fetch is not cancelled by being dropped.
+    /// The last failure, cleared by the next activation that works.
+    fault: Option<PlaybackFault>,
+    /// Held so the activation fetch is not cancelled by being dropped.
+    /// Reassigning it cancels the previous one: latest wins.
     task: Option<Task<()>>,
+    /// The position poll. Exists only while audio is running — dropping it *is*
+    /// how pausing stops the tick, so there is no flag to forget to clear.
+    tick: Option<Task<()>>,
+    /// Metadata fetch for the queue panel.
+    queue_task: Option<Task<()>>,
+    /// Watches the session so signing out stops the sound.
+    session_watch: Option<gpui::Subscription>,
 }
 
-impl Default for PlayerVm {
-    fn default() -> Self {
+impl PlayerVm {
+    pub fn new(engine: Arc<dyn AudioEngine>, backend: Rc<dyn PlayerBackend>) -> Self {
+        // The engine's own default is unity gain; the application's is the
+        // design board's 64 %, and it has to be in force before the first track
+        // rather than after the first volume drag.
+        engine.set_volume(DEFAULT_VOLUME);
+
         Self {
+            engine,
+            backend,
             play_state: PlayState::default(),
             track: None,
             limit: None,
             position: Duration::ZERO,
             volume: DEFAULT_VOLUME,
             repeat: RepeatMode::default(),
-            queue: Vec::new(),
+            queue: Queue::default(),
+            queue_tracks: Rc::from([]),
             queue_visible: false,
+            fault: None,
             task: None,
+            tick: None,
+            queue_task: None,
+            session_watch: None,
         }
-    }
-}
-
-impl PlayerVm {
-    pub fn new() -> Self {
-        Self::default()
     }
 
     pub fn play_state(&self) -> PlayState {
@@ -84,12 +175,31 @@ impl PlayerVm {
         self.repeat
     }
 
-    pub fn queue(&self) -> &[TrackSummary] {
-        &self.queue
+    /// The tracks queued after the current one, as far as their metadata is
+    /// known.
+    ///
+    /// Shared, not copied. The bar reads this in `render`, and the queue is as
+    /// long as whatever started it — a play-all over a large library makes it
+    /// thousands of summaries. Returning a slice forced the caller to own one
+    /// before the borrow on the context ended, which meant deep-copying every
+    /// summary and all of its strings on every frame, whether or not the panel
+    /// was even open. An `Rc` clone ends the borrow just as well and costs a
+    /// refcount.
+    pub fn queue(&self) -> Rc<[TrackSummary]> {
+        Rc::clone(&self.queue_tracks)
+    }
+
+    /// How many ids are queued after the current one, known metadata or not.
+    pub fn upcoming_count(&self) -> usize {
+        self.queue.upcoming().len()
     }
 
     pub fn queue_visible(&self) -> bool {
         self.queue_visible
+    }
+
+    pub fn fault(&self) -> Option<PlaybackFault> {
+        self.fault
     }
 
     /// How far along the whole track the position sits, in `0.0..=1.0`.
@@ -115,80 +225,170 @@ impl PlayerVm {
         }
     }
 
+    /// The tier to ask the service for.
+    ///
+    /// The stored preference alone is not enough: it survives a sign-out, so a
+    /// session with no entitlement would otherwise ask for a tier it cannot
+    /// have. Entitlement and preference both have to say yes.
+    fn quality(cx: &Context<Self>) -> StreamQuality {
+        let entitled = SessionVm::global(cx).read(cx).has_plus();
+        let preferred = PreferencesVm::global(cx)
+            .read(cx)
+            .preferences()
+            .high_quality;
+
+        if entitled && preferred {
+            StreamQuality::High
+        } else {
+            StreamQuality::Standard
+        }
+    }
+
     // --- Commands ---------------------------------------------------------
+
+    /// Command: watch the session, so signing out stops the sound.
+    ///
+    /// Called once from the app's construction site, after the session global is
+    /// installed. Only the authenticated → anonymous *transition* stops
+    /// playback: an anonymous session is a perfectly good listener of previews,
+    /// so reacting to the state rather than the transition would make a guest
+    /// unable to play anything at all.
+    pub fn watch_session(&mut self, cx: &mut Context<Self>) {
+        let session = SessionVm::global(cx);
+        let mut was_authenticated = session.read(cx).is_authenticated();
+
+        self.session_watch = Some(cx.observe(&session, move |this, session, cx| {
+            let is_authenticated = session.read(cx).is_authenticated();
+
+            if was_authenticated && !is_authenticated {
+                this.stop_playback(cx);
+            }
+
+            was_authenticated = is_authenticated;
+        }));
+    }
 
     /// Command: flip play/pause.
     ///
-    /// Starts nothing. No timer, no stream, no ticker.
+    /// A no-op with no track loaded: there is nothing to start, and flipping the
+    /// glyph would claim otherwise.
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
-        self.play_state = self.play_state.toggled();
+        if self.track.is_none() {
+            return;
+        }
+
+        match self.play_state {
+            PlayState::Playing => {
+                self.engine.pause();
+                self.play_state = PlayState::Paused;
+                // Dropping the tick stops it. The position stays where the
+                // decoder left it.
+                self.tick = None;
+            }
+            PlayState::Paused => {
+                self.engine.resume();
+                self.play_state = PlayState::Playing;
+                self.start_tick(cx);
+            }
+        }
+
         cx.notify();
     }
 
-    /// Command: take already-resolved metadata and its limit.
-    pub fn set_track(
-        &mut self,
-        track: TrackSummary,
-        limit: Option<PlaybackLimit>,
-        cx: &mut Context<Self>,
-    ) {
-        self.track = Some(track);
-        self.limit = limit;
-        self.position = Duration::ZERO;
-        self.play_state = PlayState::Playing;
-        cx.notify();
-    }
-
-    /// Command: fetch a track's metadata and its playback limit, then hold it.
+    /// Command: play one track, replacing the queue with just that track.
     ///
-    /// One fetch answers both questions this app asks about a track, so the
-    /// limit is also pushed to the session, which owns the notice — otherwise
-    /// the same endpoint would be called twice for one activation.
-    ///
-    /// The client carries the session's token when there is one. An anonymous
-    /// client is not a harmless default here: a signed-in user's library holds
-    /// tracks the service will not describe to a token-less caller, so building
-    /// one unconditionally made activating them do nothing at all.
+    /// What a surface calls when it hands over a single track and has no list to
+    /// go with it — a search result, a Home row. When it finishes, playback
+    /// stops rather than choosing something the user never selected.
     pub fn load_track(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        let track_id = track_id.to_string();
-        let token = SessionVm::global(cx).read(cx).account_token();
+        self.queue = Queue::single(track_id.to_string());
+        self.queue_tracks = Rc::from([]);
+        self.activate(track_id, cx);
+    }
 
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let built = match token {
-                Some(token) => YMApi::authenticated(&token),
-                None => YMApi::anonymous(),
-            };
-            let Ok(api) = built else {
-                return;
-            };
+    /// Command: play a track whose metadata the caller already has.
+    ///
+    /// The metadata goes up immediately and the stream is resolved behind it, so
+    /// activating a search result names the track on the next frame instead of a
+    /// round trip later. The id is still re-resolved: the caller's summary says
+    /// nothing about what this session may play or where the audio is.
+    pub fn play_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+        let id = track.id.clone();
+        self.track = Some(track);
+        self.limit = None;
+        self.load_track(&id, cx);
+    }
 
-            let Ok(track) = api.track(&track_id).await else {
-                return;
-            };
+    /// Command: put a track in the bar without playing it.
+    ///
+    /// For a surface holding content that has no stream behind it — Home's
+    /// designed "Недавно прослушанное" rows, which are placeholder copy and not
+    /// catalogue tracks. It shows what was activated and leaves the transport
+    /// paused, because claiming to play a track that does not exist is exactly
+    /// the lie this change was written to remove. No request is issued and no
+    /// fault is raised: nothing failed.
+    pub fn show_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+        self.engine.stop();
+        self.track = Some(track);
+        self.limit = None;
+        self.position = Duration::ZERO;
+        self.play_state = PlayState::Paused;
+        self.fault = None;
+        self.tick = None;
+        self.task = None;
+        cx.notify();
+    }
 
-            // Unknown is not permission, so a failure here leaves the limit
-            // `None` and the whole track seekable only because nothing has said
-            // otherwise — the notice still comes from the session.
-            let limit = api.playback_limit(&track_id).await.ok();
+    /// Command: take an ordered queue of track ids and start one of them.
+    ///
+    /// A no-op for an empty queue or an out-of-range index rather than a panic:
+    /// the caller is a list that may have changed under it.
+    pub fn play_queue(&mut self, ids: Rc<[String]>, start: usize, cx: &mut Context<Self>) {
+        let Some(queue) = Queue::new(ids, start) else {
+            return;
+        };
 
-            this.update(cx, |this, cx| {
-                this.set_track(track, limit, cx);
+        let Some(id) = queue.current_id().map(str::to_string) else {
+            return;
+        };
 
-                if let Some(limit) = limit {
-                    SessionVm::global(cx)
-                        .update(cx, |session, cx| session.record_playback_limit(limit, cx));
-                }
-            })
-            .ok();
-        }));
+        self.queue = queue;
+        self.queue_tracks = Rc::from([]);
+        self.activate(&id, cx);
+    }
+
+    /// Command: move to the next queue entry.
+    ///
+    /// Stops at the end unless repeat says to wrap. Stopping is not a failure
+    /// and is not reported as one.
+    pub fn next_track(&mut self, cx: &mut Context<Self>) {
+        match self.queue.next_index(self.repeat) {
+            Some(index) => self.go_to(index, cx),
+            None => self.stop_playback(cx),
+        }
+    }
+
+    /// Command: move to the previous queue entry, or restart the current track
+    /// when there is none.
+    pub fn previous_track(&mut self, cx: &mut Context<Self>) {
+        let index = self
+            .queue
+            .previous_index()
+            .unwrap_or_else(|| self.queue.index());
+
+        self.go_to(index, cx);
     }
 
     /// Command: move the position.
     ///
-    /// Clamped to what the limit permits. The bar's geometry still represents the
-    /// whole track, so a click at 70 % of a four-minute track with a 30-second
-    /// preview lands at 0:30 — rescaling the bar instead would make the total
-    /// label state something false about the track.
+    /// Clamped to what the limit permits *before* the decoder is asked, so the
+    /// decoder is never sent outside the permitted window. The bar's geometry
+    /// still represents the whole track, so a click at 70 % of a four-minute
+    /// track with a 30-second preview lands at 0:30 — rescaling the bar instead
+    /// would make the total label state something false about the track.
+    ///
+    /// A refused seek leaves the rendered position where the decoder actually
+    /// is, rather than showing a move that did not happen.
     pub fn seek_to(&mut self, position: Duration, cx: &mut Context<Self>) {
         let Some(furthest) = self.seekable_to() else {
             // Unavailable: nothing to seek within.
@@ -196,15 +396,17 @@ impl PlayerVm {
         };
 
         let clamped = position.min(furthest);
-        if self.position == clamped {
-            return;
+
+        match self.engine.seek(clamped) {
+            Ok(()) => self.position = clamped,
+            Err(_) => self.position = self.engine.position(),
         }
 
-        self.position = clamped;
         cx.notify();
     }
 
-    /// Command: set the volume, clamped to `0.0..=1.0`.
+    /// Command: set the volume, clamped to `0.0..=1.0`, and apply it to the
+    /// output.
     pub fn set_volume(&mut self, level: f32, cx: &mut Context<Self>) {
         let clamped = level.clamp(0., 1.);
         if (self.volume - clamped).abs() < f32::EPSILON {
@@ -212,6 +414,7 @@ impl PlayerVm {
         }
 
         self.volume = clamped;
+        self.engine.set_volume(clamped);
         cx.notify();
     }
 
@@ -222,9 +425,16 @@ impl PlayerVm {
     }
 
     /// Command: show or hide the queue panel.
+    ///
+    /// Opening it is what pays for the upcoming tracks' metadata. Activation does
+    /// not, because most activations are never followed by a look at the queue.
     pub fn toggle_queue(&mut self, cx: &mut Context<Self>) {
         self.queue_visible = !self.queue_visible;
         cx.notify();
+
+        if self.queue_visible {
+            self.load_queue_metadata(cx);
+        }
     }
 
     /// Command: hide the queue panel. Separate from the toggle so an outside
@@ -238,60 +448,252 @@ impl PlayerVm {
         cx.notify();
     }
 
-    /// Command: take an ordered queue of track ids and start one of them.
+    /// Command: stop the sound and hold what was playing.
     ///
-    /// A no-op for an empty queue or an out-of-range index rather than a panic:
-    /// the caller is a list that may have changed under it.
-    pub fn play_queue(&mut self, ids: Vec<String>, start: usize, cx: &mut Context<Self>) {
-        let Some(id) = ids.get(start).cloned() else {
+    /// The track stays on screen: the user can still see what they had, and the
+    /// transport shows its paused state rather than claiming to play.
+    pub fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.engine.stop();
+        self.play_state = PlayState::Paused;
+        self.tick = None;
+        self.task = None;
+        cx.notify();
+    }
+
+    /// Take metadata and a limit without touching the audio engine.
+    ///
+    /// Test-only. Every production path arrives through [`PlayerVm::activate`],
+    /// which resolves a stream in the same pass — a setter that changed the
+    /// visible track without changing what is playing would be a way to put the
+    /// bar and the sound out of step.
+    #[cfg(test)]
+    pub(crate) fn set_track(
+        &mut self,
+        track: TrackSummary,
+        limit: Option<PlaybackLimit>,
+        cx: &mut Context<Self>,
+    ) {
+        self.track = Some(track);
+        self.limit = limit;
+        self.position = Duration::ZERO;
+        self.play_state = PlayState::Playing;
+        cx.notify();
+    }
+
+    // --- Internals --------------------------------------------------------
+
+    /// Move the queue to `index` and start what is there.
+    fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.queue.go_to(index).map(str::to_string) else {
             return;
         };
 
+        self.activate(&id, cx);
+    }
+
+    /// Resolve a track and start playing it.
+    ///
+    /// One request pass answers all three questions — metadata, limit, stream —
+    /// so an activation costs what it cost before audio existed.
+    fn activate(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        let track_id = track_id.to_string();
+        let token = SessionVm::global(cx).read(cx).account_token();
+        let quality = Self::quality(cx);
+        let backend = self.backend.clone();
+
+        // Cleared here rather than on success: the bar must not keep showing a
+        // failure from the track before this one while this one is loading.
+        self.fault = None;
         self.position = Duration::ZERO;
         self.play_state = PlayState::Playing;
         cx.notify();
 
-        // The metadata and the limit for the chosen track, in one fetch. The
-        // queue itself is ids only until something needs their metadata.
-        self.load_track(&id, cx);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let resolved = backend.activation(track_id, quality, token).await;
+
+            let Ok(activation) = resolved else {
+                this.update(cx, |this, cx| this.fail(PlaybackFault::NotStarted, cx))
+                    .ok();
+                return;
+            };
+
+            this.update(cx, |this, cx| this.apply(activation, cx)).ok();
+        }));
     }
 
-    /// Command: replace the queue.
-    ///
-    /// Defined and called by nothing here: a surface that invented queue content
-    /// would be showing tracks the user never chose.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by collection-library")
-    )]
-    pub fn set_queue(&mut self, tracks: Vec<TrackSummary>, cx: &mut Context<Self>) {
-        self.queue = tracks;
+    /// Take a resolved activation and start the audio.
+    fn apply(&mut self, activation: Activation, cx: &mut Context<Self>) {
+        let limit = activation.limit;
+
+        self.track = Some(activation.track);
+        self.limit = Some(limit);
+        self.position = Duration::ZERO;
+
+        // The session owns the notice, and one activation must not call the same
+        // endpoint twice, so whichever command fetched the limit hands it over.
+        SessionVm::global(cx).update(cx, |session, cx| session.record_playback_limit(limit, cx));
+
+        if matches!(limit, PlaybackLimit::Unavailable) {
+            // Nothing was requested and nothing will play. The existing notice
+            // explains why; this is not a fault.
+            self.play_state = PlayState::Paused;
+            self.tick = None;
+            cx.notify();
+            return;
+        }
+
+        let Some(stream) = activation.stream else {
+            self.fail(PlaybackFault::NotStarted, cx);
+            return;
+        };
+
+        let mime_hint = stream.container_hint().map(str::to_string);
+        let request = PlayRequest {
+            url: stream.url,
+            byte_len: stream.byte_len,
+            mime_hint,
+            // The bound is handed to the engine, which truncates the source, so
+            // a preview stops the sound itself rather than relying on anything
+            // watching the position.
+            end_bound: limit.preview_duration(),
+        };
+
+        match self.engine.play(request) {
+            Ok(()) => {
+                self.play_state = PlayState::Playing;
+                self.start_tick(cx);
+                cx.notify();
+            }
+            Err(fault) => self.fail(PlaybackFault::from_audio(fault), cx),
+        }
+    }
+
+    /// Record a failure and stop claiming to play.
+    fn fail(&mut self, fault: PlaybackFault, cx: &mut Context<Self>) {
+        self.fault = Some(fault);
+        self.play_state = PlayState::Paused;
+        self.tick = None;
         cx.notify();
+    }
+
+    /// Start the position poll, replacing any existing one.
+    ///
+    /// Latest-wins by assignment: there is never a second tick, and pausing
+    /// stops the only one by dropping the field.
+    fn start_tick(&mut self, cx: &mut Context<Self>) {
+        self.tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+
+                let carry_on = this.update(cx, |this, cx| this.poll_engine(cx));
+
+                match carry_on {
+                    // The entity is gone: so is the reason to keep polling.
+                    Err(_) => return,
+                    Ok(false) => return,
+                    Ok(true) => {}
+                }
+            }
+        }));
+    }
+
+    /// Read the decoder's position and drain its events.
+    ///
+    /// Returns whether the tick should continue. Called only from the tick task,
+    /// never from `render`: a redraw requested during the draw phase is
+    /// discarded.
+    fn poll_engine(&mut self, cx: &mut Context<Self>) -> bool {
+        // Drained, not read one per tick: every event here ends the current
+        // track, so anything behind the first is about a track that is already
+        // over and must not be acted on a quarter second later. The first one
+        // wins and the rest are discarded with it.
+        let mut first = None;
+        while let Some(event) = self.engine.poll_event() {
+            first = first.or(Some(event));
+        }
+
+        match first {
+            Some(AudioEvent::EndOfTrack {
+                reason: EndReason::FileEnd,
+            }) => {
+                self.next_track(cx);
+                // Whatever happens next started its own tick or stopped
+                // playback; this one is done either way.
+                false
+            }
+
+            Some(AudioEvent::EndOfTrack {
+                reason: EndReason::Bound,
+            }) => {
+                // A preview ran out. Expected, not a failure, and explicitly not
+                // a reason to walk the queue: one activation by a guest must not
+                // step through their whole library in 30-second slices.
+                self.position = self.seekable_to().unwrap_or(self.position);
+                self.play_state = PlayState::Paused;
+                cx.notify();
+                false
+            }
+
+            Some(AudioEvent::Fault(fault)) => {
+                self.fail(PlaybackFault::from_audio(fault), cx);
+                false
+            }
+
+            None => {
+                let position = self.engine.position();
+                if position != self.position {
+                    self.position = position;
+                    cx.notify();
+                }
+
+                true
+            }
+        }
+    }
+
+    /// Fetch metadata for the ids queued after the current one.
+    ///
+    /// One batch request, in request order, dropping ids the service did not
+    /// answer for — `YMApi::tracks` already guarantees both.
+    fn load_queue_metadata(&mut self, cx: &mut Context<Self>) {
+        let upcoming: Vec<String> = self.queue.upcoming().to_vec();
+
+        if upcoming.is_empty() || self.queue_tracks.len() == upcoming.len() {
+            return;
+        }
+
+        let token = SessionVm::global(cx).read(cx).account_token();
+        let backend = self.backend.clone();
+
+        self.queue_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(tracks) = backend.tracks(upcoming, token).await else {
+                // The panel keeps saying the queue is loading rather than
+                // reporting a failure the user cannot act on.
+                return;
+            };
+
+            this.update(cx, |this, cx| {
+                this.queue_tracks = tracks.into();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fresh_player_starts_at_the_boards_volume() {
-        let player = PlayerVm::new();
-
-        assert_eq!(player.volume(), 0.64);
-        assert_eq!(player.position(), Duration::ZERO);
-        assert_eq!(player.repeat(), RepeatMode::Off);
-        assert!(player.track().is_none());
-        assert!(player.queue().is_empty());
-        assert!(!player.queue_visible());
-    }
-
-    /// Progress is zero whenever there is no duration to measure against, rather
-    /// than a division by zero.
-    #[test]
-    fn progress_without_a_duration_is_zero() {
-        let player = PlayerVm::new();
-
-        assert_eq!(player.progress(), 0.);
+impl std::fmt::Debug for PlayerVm {
+    /// Hand-written because `dyn AudioEngine` is not `Debug`, and requiring it
+    /// would put a formatting concern in the audio port.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayerVm")
+            .field("play_state", &self.play_state)
+            .field("track", &self.track.as_ref().map(|track| &track.id))
+            .field("limit", &self.limit)
+            .field("position", &self.position)
+            .field("volume", &self.volume)
+            .field("repeat", &self.repeat)
+            .field("queue", &self.queue)
+            .field("fault", &self.fault)
+            .finish_non_exhaustive()
     }
 }
