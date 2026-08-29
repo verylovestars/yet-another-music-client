@@ -799,9 +799,10 @@ impl Search {
     /// keeps the two intents separable: this fires the toggle and nothing else,
     /// and in particular does not reach the player.
     ///
-    /// Named rather than written inline so [`Self::result_like_at`] can hand a
-    /// test the very handler the row is built with, rather than a second copy of
-    /// it that could drift.
+    /// Named rather than written inline only so the intent has a name: the row
+    /// below is the one place it is attached, and a test drives it by clicking
+    /// the built row's trailing control rather than through a second copy of the
+    /// handler that could drift from it.
     fn like_toggle(
         &self,
         track_id: &str,
@@ -812,24 +813,6 @@ impl Search {
             let id = id.clone();
             LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
         }
-    }
-
-    /// One result row's like handler, for a test that fires it without a
-    /// rendered element to click.
-    ///
-    /// Handed back rather than invoked, so the caller's borrow of the app ends
-    /// before the handler needs it mutably — the same shape as
-    /// [`Self::history_activation_at`]. `None` when the session cannot like,
-    /// which is exactly when the row is built with no handler at all.
-    #[cfg(test)]
-    pub(crate) fn result_like_at(&self, index: usize, cx: &App) -> Option<ClickHandler> {
-        if !SessionVm::global(cx).read(cx).is_authenticated() {
-            return None;
-        }
-
-        let id = self.vm.read(cx).state().rows().get(index)?.id.clone();
-
-        Some(Box::new(self.like_toggle(&id)))
     }
 
     /// Make sure the liked set is on its way, so the hearts drawn this frame are

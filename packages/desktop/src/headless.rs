@@ -275,6 +275,23 @@ fn probe_window(
     (renders.expect("the probe was built"), cx)
 }
 
+/// Click the element a `debug_selector` names, through the window's real hit
+/// testing.
+///
+/// The point of going the long way round: the handler that runs is the one the
+/// rendered element actually carries, so a control built with no handler, or
+/// with one wired to the wrong command, fails the caller's assertion. Fetching
+/// the callback from the view instead re-derives it, and re-derived callbacks
+/// keep passing after the line that attaches them is deleted.
+fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} painted no bounds to click"));
+
+    cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
 // --- The claim the whole layering rests on ---------------------------------
 
 /// Reading an entity during `render` registers it as a dependency of the
@@ -2479,11 +2496,10 @@ async fn liking_a_search_result_does_not_start_the_track(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
 
-    let toggle = cx
-        .update(|_, cx| search.read(cx).result_like_at(0, cx))
-        .expect("the one result the backend answered with");
-    cx.update(|window, cx| toggle(&gpui::ClickEvent::default(), window, cx));
-    cx.run_until_parked();
+    // The heart of the row the route really built, clicked where it was
+    // painted. A row built without `on_trailing_click` draws the same glyph
+    // with nothing behind it, and that is exactly what this has to catch.
+    click_selector(cx, "search-42-trailing");
 
     // Not vacuous: the handler really did fire, and the like really was asked
     // for. A test that only asserted the absence of playback would pass just as
@@ -2545,11 +2561,9 @@ async fn a_like_made_from_search_lands_in_the_shared_set(cx: &mut TestAppContext
         );
     });
 
-    let toggle = cx
-        .update(|_, cx| search.read(cx).result_like_at(0, cx))
-        .expect("the one result the backend answered with");
-    cx.update(|window, cx| toggle(&gpui::ClickEvent::default(), window, cx));
-    cx.run_until_parked();
+    // Through the rendered row's own trailing control, so the like this asserts
+    // is one a click on screen can really produce.
+    click_selector(cx, "search-42-trailing");
 
     likes.read_with(cx, |likes, _| {
         assert!(
@@ -5778,13 +5792,25 @@ async fn two_activations_of_one_id_resolve_latest_wins(cx: &mut TestAppContext) 
 /// The two events are what Collection reacts to — it removes a row on a change
 /// and puts it back on a refusal — so what they carry and when they arrive is
 /// the contract, not an implementation detail.
+///
+/// One log rather than one collector per event, because the order is half the
+/// claim: a refusal that arrived before the optimistic change would make
+/// Collection put a row back it had not yet removed, and two separate lists can
+/// never see that — each of them is in order with itself whatever the other did.
 #[gpui::test]
 async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut TestAppContext) {
+    /// One entry in the log, in the order it was delivered.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Announcement {
+        Changed(String, bool),
+        /// The id and the direction that was attempted and then rolled back.
+        Refused(String, bool),
+    }
+
     let (likes, session, backend) = likes_vm(cx);
     backend.refuse.set(true);
 
-    let changed: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
-    let refused: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    let log: Rc<RefCell<Vec<Announcement>>> = Rc::new(RefCell::new(Vec::new()));
 
     // A listener entity, because a subscription needs an owner and dropping the
     // `Subscription` stops delivery with no error at all.
@@ -5794,18 +5820,20 @@ async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut Te
     });
 
     let subscriptions = cx.update(|cx| {
-        let changed = changed.clone();
-        let refused = refused.clone();
+        let changed = log.clone();
+        let refused = log.clone();
 
         listener.update(cx, |_, cx| {
             (
                 cx.subscribe(&likes, move |_, _, event: &LikeChanged, _| {
-                    changed.borrow_mut().push((event.id.clone(), event.liked));
+                    changed
+                        .borrow_mut()
+                        .push(Announcement::Changed(event.id.clone(), event.liked));
                 }),
                 cx.subscribe(&likes, move |_, _, event: &LikeRefused, _| {
                     refused
                         .borrow_mut()
-                        .push((event.id.clone(), event.attempted));
+                        .push(Announcement::Refused(event.id.clone(), event.attempted));
                 }),
             )
         })
@@ -5823,14 +5851,13 @@ async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut Te
     cx.run_until_parked();
 
     assert_eq!(
-        changed.borrow().as_slice(),
-        [("2".to_string(), false)],
-        "the optimistic change was not announced, or was announced as the wrong direction"
-    );
-    assert_eq!(
-        refused.borrow().as_slice(),
-        [("2".to_string(), false)],
-        "the refusal did not report which direction was attempted"
+        log.borrow().as_slice(),
+        [
+            Announcement::Changed("2".to_string(), false),
+            Announcement::Refused("2".to_string(), false),
+        ],
+        "the optimistic change and the refusal did not arrive in that order, or one of them \
+         reported the wrong direction"
     );
 
     // An accepted toggle announces the change and nothing else.
@@ -5838,11 +5865,16 @@ async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut Te
     cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
     cx.run_until_parked();
 
-    assert_eq!(changed.borrow().len(), 2);
     assert_eq!(
-        refused.borrow().len(),
-        1,
-        "an accepted toggle reported a refusal"
+        log.borrow().as_slice(),
+        [
+            Announcement::Changed("2".to_string(), false),
+            Announcement::Refused("2".to_string(), false),
+            // Unliked again: the refusal above put "2" back, so this second
+            // toggle is the same intent as the first — and this time it sticks.
+            Announcement::Changed("2".to_string(), false),
+        ],
+        "an accepted toggle did not announce exactly one change, or reported a refusal"
     );
 
     drop(subscriptions);
@@ -5913,41 +5945,78 @@ async fn the_player_bar_draws_the_like_control_in_both_states(_cx: &mut TestAppC
 
 /// The bar's heart reads the shared set and its click writes back to it, so a
 /// like made here is the same like every other surface draws.
+///
+/// Driven by clicking the heart the bar paints, not by calling the command: the
+/// callback that runs is the one `render` attached, so a gutted `toggle_like`
+/// or a heart wired to another of the bar's methods fails here. Calling
+/// `LikesVm::toggle` by hand asserts the ViewModel and nothing about the bar.
 #[gpui::test]
 async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppContext) {
     let (likes, session, backend) = likes_vm(cx);
     backend.answer_with(&["a"]);
 
-    cx.update(|cx| {
+    let player_vm = cx.update(|cx| {
         session.update(cx, |session, cx| {
             session.authenticate_for_test(account(), cx)
         });
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        // A track, because the bar draws no heart for an empty transport.
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+        player
+    });
+
+    let (_, cx) = cx.add_window_view({
+        let player_vm = player_vm.clone();
+        move |_, _| Player::new(player_vm)
     });
     cx.run_until_parked();
 
-    // What `Render` derives: the loaded track's id, the session and the set.
+    // What `Render` derives before the click: the loaded track's id, the
+    // session and the set. "42" is outside the answered set, so the heart is
+    // drawn unliked and the click is a like rather than an unlike.
     let control = likes.read_with(cx, |likes, _| {
-        crate::features::like_control(Some("b"), true, likes.state().contains("b"))
+        crate::features::like_control(Some("42"), true, likes.state().contains("42"))
     });
     assert_eq!(
         control,
         crate::features::LikeControl::Present {
-            id: "b".to_string(),
+            id: "42".to_string(),
             liked: false,
         },
         "a track outside the set drew as liked"
     );
 
-    // What the click does, which is the command the control's id names.
-    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("b", cx)));
-    cx.run_until_parked();
+    click_selector(cx, "player-like");
 
-    assert_eq!(backend.mutations(), [("b".to_string(), true)]);
+    assert_eq!(
+        backend.mutations(),
+        [("42".to_string(), true)],
+        "clicking the bar's heart did not ask for the like"
+    );
     likes.read_with(cx, |likes, _| {
-        assert!(likes.state().contains("b"), "the bar's like did not land");
+        assert!(likes.state().contains("42"), "the bar's like did not land");
         assert!(
             likes.state().contains("a"),
             "the bar's like disturbed the set"
+        );
+    });
+
+    // And the second click is the opposite intent, which is what makes this a
+    // toggle rather than a like button.
+    click_selector(cx, "player-like");
+
+    assert_eq!(
+        backend.mutations(),
+        [("42".to_string(), true), ("42".to_string(), false)],
+        "the second click did not ask for the unlike"
+    );
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.state().contains("42"),
+            "the bar's second click left the track liked"
         );
     });
 }

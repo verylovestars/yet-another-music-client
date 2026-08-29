@@ -533,9 +533,20 @@ fn now_playing(
                 (AppIcon::Heart, tokens.text_on_dark_dim)
             };
 
-            this.child(control("like", icon, px(17.), color).on_click(
+            let heart = control("like", icon, px(17.), color).on_click(
                 cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_like(&id, cx)),
-            ))
+            );
+
+            // Test-only handle on this control's painted bounds, so a test can
+            // click the heart the bar really draws instead of calling the
+            // command by hand — the only way a click wired to the wrong method
+            // can be caught. `debug_selector` is a no-op outside a test build
+            // (`gpui-0.2.2/src/elements/div.rs:704-721`); the `cfg` says so at
+            // this call site too, so nothing about the shipped bar changes.
+            #[cfg(test)]
+            let heart = heart.debug_selector(|| "player-like".to_string());
+
+            this.child(heart)
         })
 }
 
