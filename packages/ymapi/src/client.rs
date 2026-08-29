@@ -16,7 +16,9 @@ use yandex_music::model::track::Track;
 
 use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
+use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
 use crate::error::ApiError;
+use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
 use crate::search::{SearchPage, SearchScope};
 use crate::shelf::{LandingResponse, ShelfEntry};
@@ -422,26 +424,92 @@ impl YMApi {
     pub async fn shelf_entries(&self) -> Result<Vec<ShelfEntry>, ApiError> {
         self.require_account()?;
 
-        let http = self.http();
         let url = format!(
             "{}landing3?blocks={}",
             yandex_music::API_PATH,
             LandingType::PersonalPlaylists
         );
 
+        self.fetch::<LandingResponse>(url).await?.into_entries()
+    }
+
+    /// The account's recently played albums and playlists, newest first.
+    ///
+    /// `play_contexts` is the block that means what `"Недавно прослушанное"`
+    /// means: the service answers with the *contexts* the account opened — an
+    /// album or a playlist per entity — rather than with individual tracks, which
+    /// it exposes no history of at all. Probed against the live service on
+    /// 2026-08-29: HTTP 200, one `play-contexts` block, eight entities of mixed
+    /// kind.
+    ///
+    /// Account-bound, and refused here rather than by the service: the same
+    /// request without a token answers HTTP 400, so an anonymous call would spend
+    /// a round trip to learn what `require_account` already knows.
+    ///
+    /// Deserialised by this crate rather than through
+    /// `YandexMusicClient::get_landing`, for the reasons written down once in
+    /// `shelf.rs`. An entity the model cannot read is skipped rather than failing
+    /// the call.
+    pub async fn recent_contexts(&self) -> Result<Vec<RecentContext>, ApiError> {
+        self.require_account()?;
+
+        let url = format!(
+            "{}landing3?blocks={}",
+            yandex_music::API_PATH,
+            LandingType::PlayContexts
+        );
+
+        self.fetch::<RecentResponse>(url).await?.into_contexts()
+    }
+
+    /// One playlist or album, with its tracks.
+    ///
+    /// **No account guard, deliberately.** Both endpoints answer HTTP 200 without
+    /// a token (probed 2026-08-29), and `guest-mode` requires a surface that can
+    /// be reached anonymously to be reached anonymously. A `require_account` here
+    /// would gate a screen the service does not gate.
+    ///
+    /// One round trip in both cases: the playlist body carries every track inline
+    /// — 162 of them in 486 KB for the playlist probed — and the album body
+    /// carries its volumes, so nothing pages and no second request resolves the
+    /// list.
+    pub async fn context_detail(&self, context: ContextRef) -> Result<ContextDetail, ApiError> {
+        match context {
+            ContextRef::Playlist { uid, kind } => {
+                let url = format!("{}users/{uid}/playlists/{kind}", yandex_music::API_PATH);
+                self.fetch::<PlaylistResponse>(url)
+                    .await?
+                    .into_detail(context)
+            }
+            ContextRef::Album { id } => {
+                let url = format!("{}albums/{id}/with-tracks", yandex_music::API_PATH);
+                self.fetch::<AlbumResponse>(url).await?.into_detail(context)
+            }
+        }
+    }
+
+    /// `GET` one URL and decode the `{ result, error }` envelope in its body.
+    ///
+    /// The three endpoints this crate models itself all need the same two rules,
+    /// so they are written once here.
+    ///
+    /// The status is captured *before* the body is consumed but consulted only
+    /// after decoding fails: the envelope carries the service's own error, so a
+    /// 4xx whose body says `session-expired` must reach the caller as `Expired`
+    /// rather than as an HTTP status. A failing status is the best thing left to
+    /// report only when the body will not parse at all.
+    async fn fetch<T>(&self, url: String) -> Result<T, ApiError>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
+        let http = self.http();
+
         run(async move {
             let response = http.get(url).send().await?;
-            // Captured before the body is consumed: a failing status whose body
-            // will not parse is the only case where the status is the best thing
-            // left to report.
             let status = response.status();
 
-            match response.json::<LandingResponse>().await {
-                // The envelope carries the service's own error, so a 4xx with a
-                // `session-expired` body still reaches the caller as `Expired`
-                // rather than as an HTTP status. This is why the status is not
-                // checked before the body is read.
-                Ok(body) => body.into_entries(),
+            match response.json::<T>().await {
+                Ok(body) => Ok(body),
                 Err(_) if !status.is_success() => Err(ApiError::Service(status.to_string())),
                 Err(error) => Err(ApiError::from(error)),
             }
@@ -831,6 +899,10 @@ mod tests {
         ));
         assert!(matches!(
             api.like_track("42").await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.recent_contexts().await,
             Err(ApiError::RequiresAccount)
         ));
     }

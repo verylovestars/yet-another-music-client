@@ -1,17 +1,19 @@
 use std::rc::Rc;
 
+use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px, size, svg,
 };
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, TRACK_ROW_HEIGHT,
-    TrackRow, TypeScaleExt as _, theme,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, FILTER_HEIGHT,
+    FILTER_PLACEHOLDER, FilterField, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
-use ymapi::CoverSize;
+use ymapi::{CoverSize, TrackSummary};
 
 use super::{route_page, windowed_route_page};
 use crate::copy::RETRY;
@@ -33,6 +35,12 @@ const ANONYMOUS_TITLE: &str = "Войдите, чтобы увидеть сво�
 const SIGN_IN: &str = "Войти";
 const UNIMPLEMENTED_TITLE: &str = "Раздел ещё не готов";
 
+/// The filter's no-match state. Copy this change adds beyond the design, which
+/// draws no such state; `design.md` Decision 6 records why it may not reuse the
+/// empty-collection copy.
+const NO_MATCHES: &str = "Ничего не найдено";
+const NO_MATCHES_DETAIL: &str = "Попробуйте изменить запрос";
+
 /// Pill radius (§5). Larger than any radius token, so it is the design's value.
 const PILL_RADIUS: gpui::Pixels = px(20.);
 
@@ -50,9 +58,22 @@ const TOOLBAR_HEIGHT: Pixels = px(34.);
 /// is 12 × 1.35 = 16.2; 17 is the next whole pixel.
 const NOTICE_HEIGHT: Pixels = px(17.);
 
+/// The no-match block's height, declared for the same reason: it lives inside
+/// the windowed list's header item, which has to be measured before it is built.
+/// `TEXT_BODY_MEDIUM` is 13 × 1.35 = 17.55 → 18, the gap is 4, `TEXT_SMALL` is
+/// 16.2 → 17.
+const NO_MATCHES_HEIGHT: Pixels = px(39.);
+
 pub struct Collection {
     vm: Entity<CollectionVm>,
     player: Entity<PlayerVm>,
+    /// The filter field's buffer.
+    ///
+    /// Owned by the view rather than by an element, so it survives the header
+    /// item being unmounted when the list is scrolled past it. Nothing writes
+    /// into it — `InputEvent::Change` is the only path from the field to the
+    /// ViewModel, and there is no path back (`design.md` Decision 2).
+    input: Entity<InputState>,
     /// Render-local: a scroll position belongs to this instance of the view, and
     /// it is the only thing that carries the offset across a route switch.
     scroll_handle: ScrollHandle,
@@ -83,6 +104,9 @@ pub struct Collection {
     /// Retained: the library has to follow the session without a re-navigation,
     /// and a dropped subscription stops delivery silently.
     _session: Subscription,
+    /// Retained for the same reason: dropping it would stop typing reaching the
+    /// ViewModel, with nothing reporting it.
+    _typing: Subscription,
 }
 
 /// The windowed list's per-item sizes, and the shape they were built for.
@@ -95,21 +119,32 @@ pub struct Collection {
 struct ItemSizes {
     rows: usize,
     notice: bool,
+    no_matches: bool,
     sizes: Rc<Vec<Size<Pixels>>>,
 }
 
 impl ItemSizes {
     /// Sizes for `rows` track rows below the header block, sharing the previous
     /// allocation when nothing about the shape moved.
-    fn get(&mut self, rows: usize, notice: bool) -> Rc<Vec<Size<Pixels>>> {
-        if self.sizes.is_empty() || self.rows != rows || self.notice != notice {
-            // Item 0 is the header block: the toolbar, the gap the scrolling
-            // column used to draw below it, and the notice line when there is
-            // one. Making it an item rather than a sibling is what keeps the
-            // shipped requirement that the toolbar scrolls away with the list.
-            let mut header = TOOLBAR_HEIGHT + BODY_GAP;
+    fn get(&mut self, rows: usize, notice: bool, no_matches: bool) -> Rc<Vec<Size<Pixels>>> {
+        if self.sizes.is_empty()
+            || self.rows != rows
+            || self.notice != notice
+            || self.no_matches != no_matches
+        {
+            // Item 0 is the header block: the toolbar, the filter field beneath
+            // it, the gaps the scrolling column used to draw between them, the
+            // notice line when there is one, and the no-match block when the
+            // filter leaves nothing to list. Making it an item rather than a
+            // sibling is what keeps the shipped requirement that the toolbar
+            // scrolls away with the list — and the field, which the design draws
+            // inside the same scroll area, scrolls with it for the same reason.
+            let mut header = TOOLBAR_HEIGHT + BODY_GAP + FILTER_HEIGHT + BODY_GAP;
             if notice {
                 header += NOTICE_HEIGHT;
+            }
+            if no_matches {
+                header += NO_MATCHES_HEIGHT;
             }
 
             let mut sizes = Vec::with_capacity(rows + 1);
@@ -118,6 +153,7 @@ impl ItemSizes {
 
             self.rows = rows;
             self.notice = notice;
+            self.no_matches = no_matches;
             self.sizes = Rc::new(sizes);
         }
 
@@ -126,8 +162,43 @@ impl ItemSizes {
 }
 
 impl Collection {
-    pub fn new(vm: Entity<CollectionVm>, player: Entity<PlayerVm>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vm: Entity<CollectionVm>,
+        player: Entity<PlayerVm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let session = SessionVm::global(cx);
+
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(FILTER_PLACEHOLDER)
+                // Escape empties the buffer, which emits `Change` — so Escape
+                // clears the filter along the one path a keystroke takes, and
+                // only while the field owns focus.
+                .clean_on_escape()
+        });
+
+        // The field is the only writer of the filter, exactly as the Search
+        // route wires its own. The reverse direction does not exist: see
+        // `design.md` Decision 2.
+        let typing = cx.subscribe(&input, {
+            let vm = vm.clone();
+
+            move |this: &mut Self, input: Entity<InputState>, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+
+                let query = input.read(cx).value().to_string();
+                vm.update(cx, |vm, cx| vm.filter_changed(query, cx));
+
+                // The list about to render is a different list — shorter, and
+                // starting somewhere else — so the previous offset describes
+                // nothing, exactly as after a tab switch.
+                this.reset_scroll();
+            }
+        });
 
         // Loading is started from a command, never from `render`: a redraw
         // requested during the draw phase is silently discarded.
@@ -162,12 +233,14 @@ impl Collection {
         Self {
             vm,
             player,
+            input,
             scroll_handle: ScrollHandle::new(),
             list_scroll: VirtualListScrollHandle::new(),
             item_sizes: ItemSizes::default(),
             #[cfg(test)]
             built_rows: std::cell::Cell::new(0),
             _session: subscription,
+            _typing: typing,
         }
     }
 
@@ -189,6 +262,25 @@ impl Collection {
         self.built_rows.get()
     }
 
+    /// Type into the filter field, as a keystroke would.
+    ///
+    /// The only writer of the buffer in the whole crate, and it is test-only:
+    /// production code writes the field from nowhere (`design.md` Decision 2).
+    /// It exists so a test exercises the real path — buffer, `InputEvent::Change`,
+    /// the view's subscription, the command — rather than calling the command
+    /// directly and proving nothing about the wiring.
+    #[cfg(test)]
+    pub(crate) fn type_filter_for_test(
+        &self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
+        self.input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
     fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
         self.vm.update(cx, |vm, cx| vm.select_tab(tab, cx));
 
@@ -202,8 +294,9 @@ impl Collection {
     /// Both handles, because which one is in force depends on what is rendering,
     /// and resetting the idle one costs a `Point` write. This is the only place
     /// either offset is written, so no metadata batch and no unlike can move the
-    /// list — the three callers are a tab switch, a session change and a retry,
-    /// which are exactly the cases where the previous offset means nothing.
+    /// list — the four callers are a tab switch, a session change, a retry and a
+    /// change of filter, which are exactly the cases where the previous offset
+    /// means nothing.
     fn reset_scroll(&mut self) {
         self.scroll_handle.set_offset(Point::default());
         self.list_scroll.set_offset(Point::default());
@@ -225,13 +318,34 @@ impl Render for Collection {
         // failed, empty, the anonymous invitation and the three unimplemented
         // tabs are each a fixed amount of content, so they keep the scrolling
         // column they have always had and are unchanged by this.
-        let has_rows = tab.is_implemented()
+        // `Треки` by name, not by implication. `is_implemented` happens to be
+        // true for that tab alone today, so the three conditions below are
+        // equivalent to naming it — but the header item hardcodes
+        // `CollectionTab::Tracks` for its toolbar and now also draws the filter
+        // field, which `collection-library` gives to that tab and no other. A
+        // second implemented tab would silently inherit both.
+        let has_rows = tab == CollectionTab::Tracks
+            && tab.is_implemented()
             && (!tab.requires_account() || signed_in)
             && library.has_playable_rows();
 
         if has_rows {
-            let sizes = self.item_sizes.get(library.rows().len(), notice.is_some());
+            // Read through the same subscription: a filter change notifies the
+            // ViewModel, which repaints this page.
+            let (filtered, visible_rows) = {
+                let vm = self.vm.read(cx);
+                (vm.is_filtered(), vm.visible_rows())
+            };
+            // Only a filter can produce "no matches". An unfiltered list with no
+            // rows is a library whose ids have landed and whose metadata has
+            // not, which is hydration, not a failed search.
+            let no_matches = filtered && visible_rows.is_empty();
+
+            let sizes = self
+                .item_sizes
+                .get(visible_rows.len(), notice.is_some(), no_matches);
             let list_scroll = self.list_scroll.clone();
+            let input = self.input.clone();
 
             return windowed_route_page(
                 "collection-body",
@@ -254,13 +368,24 @@ impl Render for Collection {
                             // Read through rather than capture: the closure
                             // outlives this frame, and the library it should
                             // describe is whichever one is current when it runs.
-                            let (library, notice) = {
+                            let (library, notice, filtered, rows, ids) = {
                                 let vm = this.vm.read(cx);
-                                (vm.library().clone(), vm.notice())
+                                (
+                                    vm.library().clone(),
+                                    vm.notice(),
+                                    vm.is_filtered(),
+                                    vm.visible_rows(),
+                                    vm.visible_ids(),
+                                )
+                            };
+                            let view = Visible {
+                                filtered,
+                                rows: &rows,
+                                ids: &ids,
                             };
 
                             range
-                                .map(|index| item(index, &library, notice, cx))
+                                .map(|index| item(index, &library, notice, &view, &input, cx))
                                 .collect::<Vec<_>>()
                         },
                     )
@@ -276,14 +401,26 @@ impl Render for Collection {
             .into_any_element();
         }
 
+        // This branch draws no rows at all — it is the loading, failed, empty,
+        // anonymous and unimplemented bodies — so the toolbar reads the library
+        // rather than a filtered set, and the field is not drawn.
+        let empty_rows: Rc<[TrackSummary]> = Rc::from([]);
+        let empty_ids: Rc<[String]> = Rc::from([]);
+
         route_page(
             "collection-body",
             TITLE,
             &self.scroll_handle,
             cx,
             move |cx| {
+                let view = Visible {
+                    filtered: false,
+                    rows: &empty_rows,
+                    ids: &empty_ids,
+                };
+
                 vec![
-                    toolbar(tab, &library, cx).into_any_element(),
+                    toolbar(tab, &library, &view, cx).into_any_element(),
                     body(tab, &library, notice, signed_in, cx),
                 ]
             },
@@ -292,16 +429,32 @@ impl Render for Collection {
     }
 }
 
+/// What the filter leaves on screen, as the header item and the rows both read
+/// it.
+///
+/// Borrowed rather than cloned: it is read once per built item, and the handles
+/// it borrows are the ViewModel's memo.
+struct Visible<'a> {
+    /// Whether a query is in force. Decides which number the count states and
+    /// which ids the play-all pill queues.
+    filtered: bool,
+    rows: &'a Rc<[TrackSummary]>,
+    ids: &'a Rc<[String]>,
+}
+
 /// One item of the windowed list: the header block, then one track row each.
 ///
-/// Item 0 carries the toolbar and, when there is one, the unlike-failed line —
-/// so the toolbar is part of the scrolling content and still scrolls away with
-/// it, which is what `collection-library` requires and what a uniform-height
-/// element could not have given us.
+/// Item 0 carries the toolbar, the filter field, and — when there is one — the
+/// unlike-failed line and the no-match block. So both the toolbar and the field
+/// are part of the scrolling content and scroll away with it, which is what
+/// `collection-library` requires and what a uniform-height element could not
+/// have given us.
 fn item(
     index: usize,
     library: &LibraryState,
     notice: Option<&'static str>,
+    view: &Visible<'_>,
+    input: &Entity<InputState>,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
     if index == 0 {
@@ -314,7 +467,18 @@ fn item(
                     .w_full()
                     .h(TOOLBAR_HEIGHT + BODY_GAP)
                     .items_start()
-                    .child(toolbar(CollectionTab::Tracks, library, cx)),
+                    .child(toolbar(CollectionTab::Tracks, library, view, cx)),
+            )
+            .child(
+                // The design's own placement: inside the scroll area, below the
+                // toolbar, at the list's width and inset. It is drawn in every
+                // state this branch renders — including the one where it matches
+                // nothing, because it is the only way out of that state.
+                h_flex()
+                    .w_full()
+                    .h(FILTER_HEIGHT + BODY_GAP)
+                    .items_start()
+                    .child(FilterField::new(input)),
             )
             .when_some(notice, |this, notice| {
                 this.child(
@@ -326,6 +490,15 @@ fn item(
                         .child(notice),
                 )
             })
+            .when(view.filtered && view.rows.is_empty(), |this| {
+                // Not the empty-collection copy: the collection is not empty,
+                // and nothing failed, so no retry is offered either.
+                this.child(div().w_full().h(NO_MATCHES_HEIGHT).child(two_lines(
+                    NO_MATCHES,
+                    NO_MATCHES_DETAIL,
+                    &tokens,
+                )))
+            })
             .into_any_element();
     }
 
@@ -334,11 +507,14 @@ fn item(
     // The list's item count comes from the size vector, which is built from the
     // row count in the same frame — but a batch can land between the two, so a
     // missing row is a possibility rather than an impossibility.
-    let Some(track) = library.rows().get(row_index) else {
+    let Some(track) = view.rows.get(row_index) else {
         return div().w_full().h(TRACK_ROW_HEIGHT).into_any_element();
     };
 
-    let ids = library.queue_ids();
+    // The visible ids, in the order these rows are drawn, so activating the
+    // second visible row plays the second visible row rather than the second
+    // liked track.
+    let ids = Rc::clone(view.ids);
     let like_id = track.id.clone();
 
     TrackRow::new(
@@ -380,16 +556,37 @@ fn item(
 fn toolbar(
     tab: CollectionTab,
     library: &LibraryState,
+    view: &Visible<'_>,
     cx: &mut Context<Collection>,
 ) -> impl IntoElement + use<> {
     let tokens = theme::tokens(cx);
-    let count = library.count();
+
+    // With no filter the count is the loaded id list's length, so it is right
+    // from the first frame after the ids land and does not creep upward as
+    // metadata arrives. With a filter it is the number of matched rows, which
+    // *does* follow hydration — a match can only be found in a row that has
+    // arrived — and it is the number the pill will play.
+    let count = if view.filtered {
+        Some(view.rows.len()).filter(|matched| *matched > 0)
+    } else {
+        library.count()
+    };
+
     // The cluster is absent entirely when there is nothing to play — no dimmed
-    // pill, no greyed count.
-    let playable = tab.is_implemented() && library.has_playable_rows();
+    // pill, no greyed count. A filter that matches nothing is such a case.
+    let playable = tab.is_implemented()
+        && library.has_playable_rows()
+        && (!view.filtered || !view.rows.is_empty());
+
     // Shared, not copied: the pill needs the whole list, and the state already
-    // holds it behind an `Rc`.
-    let ids = library.queue_ids();
+    // holds it behind an `Rc`. Filtered, it is the visible ids — queueing 128
+    // tracks under a label the user narrowed to three would play what they
+    // filtered away.
+    let ids = if view.filtered {
+        Rc::clone(view.ids)
+    } else {
+        library.queue_ids()
+    };
 
     h_flex()
         .w_full()
@@ -608,6 +805,8 @@ fn two_lines(
 #[cfg(test)]
 pub(crate) const COPY: &[&str] = &[
     LOADING,
+    NO_MATCHES,
+    NO_MATCHES_DETAIL,
     EMPTY_TITLE,
     EMPTY_DETAIL,
     FAILED_TITLE,
@@ -623,6 +822,10 @@ pub(crate) const COPY: &[&str] = &[
 mod tests {
     use super::*;
 
+    /// The header item with neither a notice nor a no-match block: the toolbar,
+    /// the filter field, and the body gap below each.
+    const HEADER_BLOCK: Pixels = px(34. + 19. + 34. + 19.);
+
     /// The vector `v_virtual_list` consumes is one `Size` per item, so rebuilding
     /// it in `render` would be a row-count-sized allocation on every frame. The
     /// memo is pinned on pointer identity rather than on contents, because a
@@ -631,8 +834,8 @@ mod tests {
     fn the_size_vector_is_not_rebuilt_per_frame() {
         let mut memo = ItemSizes::default();
 
-        let first = memo.get(1370, false);
-        let second = memo.get(1370, false);
+        let first = memo.get(1370, false, false);
+        let second = memo.get(1370, false, false);
 
         assert!(
             Rc::ptr_eq(&first, &second),
@@ -645,10 +848,10 @@ mod tests {
     #[test]
     fn the_size_vector_is_one_header_plus_every_row() {
         let mut memo = ItemSizes::default();
-        let sizes = memo.get(1370, false);
+        let sizes = memo.get(1370, false, false);
 
         assert_eq!(sizes.len(), 1371);
-        assert_eq!(sizes[0].height, TOOLBAR_HEIGHT + BODY_GAP);
+        assert_eq!(sizes[0].height, HEADER_BLOCK);
         assert_eq!(sizes[1].height, TRACK_ROW_HEIGHT);
         assert_eq!(sizes[1370].height, TRACK_ROW_HEIGHT);
     }
@@ -659,23 +862,34 @@ mod tests {
     fn a_changed_shape_rebuilds_the_size_vector() {
         let mut memo = ItemSizes::default();
 
-        let base = memo.get(10, false);
-        let more_rows = memo.get(11, false);
+        let base = memo.get(10, false, false);
+        let more_rows = memo.get(11, false, false);
         assert!(
             !Rc::ptr_eq(&base, &more_rows),
             "a new row count reused sizes"
         );
         assert_eq!(more_rows.len(), 12);
 
-        let with_notice = memo.get(11, true);
+        let with_notice = memo.get(11, true, false);
         assert!(
             !Rc::ptr_eq(&more_rows, &with_notice),
             "the notice appearing reused the sizes that had no room for it"
         );
         assert_eq!(
             with_notice[0].height,
-            TOOLBAR_HEIGHT + BODY_GAP + NOTICE_HEIGHT,
+            HEADER_BLOCK + NOTICE_HEIGHT,
             "the header item must make room for the notice line"
+        );
+
+        let with_no_matches = memo.get(0, false, true);
+        assert!(
+            !Rc::ptr_eq(&with_notice, &with_no_matches),
+            "the no-match block appearing reused sizes with no room for it"
+        );
+        assert_eq!(
+            with_no_matches[0].height,
+            HEADER_BLOCK + NO_MATCHES_HEIGHT,
+            "the header item must make room for the no-match block"
         );
     }
 
@@ -684,9 +898,9 @@ mod tests {
     #[test]
     fn an_empty_list_still_has_a_header_item() {
         let mut memo = ItemSizes::default();
-        let sizes = memo.get(0, false);
+        let sizes = memo.get(0, false, false);
 
         assert_eq!(sizes.len(), 1);
-        assert_eq!(sizes[0].height, TOOLBAR_HEIGHT + BODY_GAP);
+        assert_eq!(sizes[0].height, HEADER_BLOCK);
     }
 }

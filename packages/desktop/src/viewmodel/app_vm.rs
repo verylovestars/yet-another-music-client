@@ -9,6 +9,13 @@ use crate::model::Route;
 #[derive(Debug, Default)]
 pub struct AppVm {
     route: Route,
+    /// The last rail destination the user was on.
+    ///
+    /// Not history: there is exactly one level of detail in this app, so a stack
+    /// whose depth is always one would be a stack in name only. This is the
+    /// answer to two questions that must never disagree — which pill the rail
+    /// lights while a non-rail route shows, and where the back control goes.
+    origin: Route,
 }
 
 /// Emitted when the visible route actually changes.
@@ -33,6 +40,20 @@ impl AppVm {
         self.route
     }
 
+    /// The rail destination that is showing, or that the showing route was
+    /// reached from.
+    ///
+    /// The rail asks this rather than comparing against [`AppVm::route`]
+    /// directly, so exactly one pill is lit in every state: a route that is not
+    /// a destination would otherwise light none.
+    pub fn rail_route(&self) -> Route {
+        if self.route.is_rail_destination() {
+            self.route
+        } else {
+            self.origin
+        }
+    }
+
     /// Command: switch the visible route.
     ///
     /// Notifying only on a real change keeps a repeated click on the active
@@ -42,8 +63,135 @@ impl AppVm {
             return;
         }
 
+        // Recorded before the move, and only for a destination the rail can
+        // show: leaving one playlist for another must not make the first one the
+        // place "back" returns to, because the rail cannot represent it and the
+        // user never chose it as a place to be.
+        if self.route.is_rail_destination() {
+            self.origin = self.route;
+        }
+
         self.route = route;
         cx.notify();
         cx.emit(RouteChanged(route));
+    }
+
+    /// Command: leave a non-rail route for the destination it was opened from.
+    ///
+    /// A no-op on a rail destination, which is what makes it safe to bind to a
+    /// control that may outlive the route that drew it.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.route.is_rail_destination() {
+            return;
+        }
+
+        self.navigate(self.origin, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+    use ymapi::ContextRef;
+
+    use super::*;
+
+    const PLAYLIST: Route = Route::Context(ContextRef::Playlist {
+        uid: 139954184,
+        kind: 1632,
+    });
+    const ALBUM: Route = Route::Context(ContextRef::Album { id: 43481949 });
+
+    /// Back returns where the user actually was, not to a hardcoded Home.
+    #[gpui::test]
+    fn back_returns_to_the_destination_the_detail_was_opened_from(cx: &mut TestAppContext) {
+        let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+        cx.update(|cx| {
+            app.update(cx, |app: &mut AppVm, cx| {
+                app.navigate(Route::Collection, cx);
+                app.navigate(PLAYLIST, cx);
+            });
+        });
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), PLAYLIST);
+            assert_eq!(
+                app.rail_route(),
+                Route::Collection,
+                "the rail must light the destination the playlist was opened from"
+            );
+        });
+
+        cx.update(|cx| app.update(cx, |app: &mut AppVm, cx| app.back(cx)));
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), Route::Collection)
+        });
+    }
+
+    /// One detail route to another leaves the origin alone: the first playlist
+    /// was never a place the rail could show, so "back" must not land on it.
+    #[gpui::test]
+    fn one_detail_route_to_another_keeps_the_origin(cx: &mut TestAppContext) {
+        let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+        cx.update(|cx| {
+            app.update(cx, |app: &mut AppVm, cx| {
+                app.navigate(PLAYLIST, cx);
+                app.navigate(ALBUM, cx);
+            });
+        });
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), ALBUM);
+            assert_eq!(app.rail_route(), Route::Home);
+        });
+
+        cx.update(|cx| app.update(cx, |app: &mut AppVm, cx| app.back(cx)));
+
+        app.read_with(cx, |app: &AppVm, _| assert_eq!(app.route(), Route::Home));
+    }
+
+    /// Exactly one pill is lit in every state there is.
+    #[gpui::test]
+    fn some_rail_destination_is_always_showing(cx: &mut TestAppContext) {
+        let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+        for route in [
+            Route::Home,
+            Route::Search,
+            Route::Collection,
+            Route::Settings,
+            PLAYLIST,
+            ALBUM,
+        ] {
+            cx.update(|cx| app.update(cx, |app: &mut AppVm, cx| app.navigate(route, cx)));
+
+            app.read_with(cx, |app: &AppVm, _| {
+                assert!(
+                    app.rail_route().is_rail_destination(),
+                    "no pill would be lit while {route:?} is showing"
+                );
+            });
+        }
+    }
+
+    /// Back from a rail destination is inert rather than a jump to the previous
+    /// one: the control is not drawn there, and a stray call must not navigate.
+    #[gpui::test]
+    fn back_from_a_rail_destination_does_nothing(cx: &mut TestAppContext) {
+        let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+        cx.update(|cx| {
+            app.update(cx, |app: &mut AppVm, cx| {
+                app.navigate(Route::Settings, cx);
+                app.back(cx);
+            });
+        });
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), Route::Settings)
+        });
     }
 }

@@ -1,7 +1,7 @@
 use gpui::{Context, Entity, Task};
 use ymapi::YMApi;
 
-use crate::model::{DESIGNED_ROWS, ShelfState, WaveState};
+use crate::model::{DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 use crate::viewmodel::{PlayerVm, SessionVm};
 
 /// Home's fetch state.
@@ -12,10 +12,12 @@ use crate::viewmodel::{PlayerVm, SessionVm};
 /// session field and no play-state field.
 pub struct HomeVm {
     shelf: ShelfState,
+    recent: RecentState,
     wave: WaveState,
     player: Entity<PlayerVm>,
     /// Retained: dropping a `Task` cancels the work mid-flight.
     shelf_task: Option<Task<()>>,
+    recent_task: Option<Task<()>>,
     wave_task: Option<Task<()>>,
 }
 
@@ -23,15 +25,21 @@ impl HomeVm {
     pub fn new(player: Entity<PlayerVm>) -> Self {
         Self {
             shelf: ShelfState::Placeholder,
+            recent: RecentState::Placeholder,
             wave: WaveState::default(),
             player,
             shelf_task: None,
+            recent_task: None,
             wave_task: None,
         }
     }
 
     pub fn shelf(&self) -> &ShelfState {
         &self.shelf
+    }
+
+    pub fn recent(&self) -> &RecentState {
+        &self.recent
     }
 
     pub fn wave(&self) -> &WaveState {
@@ -89,6 +97,50 @@ impl HomeVm {
     /// repeated failure replaces the first rather than accumulating.
     pub fn retry_shelf(&mut self, cx: &mut Context<Self>) {
         self.load_shelf(cx);
+    }
+
+    /// Command: fetch the account's recently played albums and playlists.
+    ///
+    /// The same shape as [`HomeVm::load_shelf`], for the same reasons, and
+    /// separately from it: the two sections fail independently, so one failing
+    /// must not change what the other shows.
+    ///
+    /// Issues nothing while anonymous. `landing3?blocks=play_contexts` answers
+    /// HTTP 400 without a token, so this is not merely a policy — an anonymous
+    /// request would spend a round trip to be told what is already known. The
+    /// task is dropped rather than left to be replaced: signing out with a fetch
+    /// in flight would otherwise let the previous account's history land in
+    /// `self.recent` after that session had gone.
+    pub fn load_recent(&mut self, cx: &mut Context<Self>) {
+        let token = SessionVm::global(cx).read(cx).account_token();
+
+        let Some(token) = token else {
+            self.recent_task = None;
+            self.recent = RecentState::Placeholder;
+            cx.notify();
+            return;
+        };
+
+        self.recent = RecentState::Loading;
+        cx.notify();
+
+        self.recent_task = Some(cx.spawn(async move |this, cx| {
+            let result = match YMApi::authenticated(&token) {
+                Ok(api) => api.recent_contexts().await,
+                Err(error) => Err(error),
+            };
+
+            this.update(cx, |this, cx| {
+                this.recent = RecentState::for_result(result);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Command: try the history again after a failure.
+    pub fn retry_recent(&mut self, cx: &mut Context<Self>) {
+        self.load_recent(cx);
     }
 
     /// Command: hand a designed recent row to the player.

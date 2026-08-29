@@ -1,6 +1,6 @@
 use serde::Deserialize;
-use yandex_music::error::{ClientError, YandexMusicError};
 
+use crate::envelope::{Envelope, non_blank};
 use crate::error::ApiError;
 
 /// One entity from the landing feed, reduced to what a shelf card renders.
@@ -109,15 +109,11 @@ fn choose_cover(cover: &LandingCover) -> Option<String> {
 // `#[serde(untagged)]` — the vendor's two failures are both untagged-enum or
 // required-field failures, and repeating either would be repeating the defect.
 
-/// The `{ result, error }` envelope every Music API endpoint answers in, holding
-/// a `landing3` body.
+/// A `landing3` body inside the shared `{ result, error }` envelope
+/// ([`Envelope`], which owns the error-wins and missing-result rules for every
+/// endpoint in this crate).
 ///
-/// Modelled rather than assumed: the service reports an unusable token as
-/// `{"error": {"name": "session-expired"}}` rather than with a distinct HTTP
-/// status, and dropping that would turn an expired session on Home into a
-/// generic "could not load" with a retry button that can never succeed.
-///
-/// Public, with every field private, so the captured-body regression guard can
+/// Public, with its payload private, so the captured-body regression guard can
 /// drive a real response through [`LandingResponse::into_entries`]. That guard
 /// cannot live in this crate: deserialising a fixture needs a JSON parser, and
 /// `serde_json` is not a dependency here — the request path reads bodies through
@@ -128,12 +124,8 @@ fn choose_cover(cover: &LandingCover) -> Option<String> {
 /// `ymapi/fixtures/` next to the model it pins. The fields stay private, so the
 /// type is opaque outside this crate except through `into_entries`.
 #[derive(Debug, Deserialize)]
-pub struct LandingResponse {
-    #[serde(default)]
-    result: Option<LandingResult>,
-    #[serde(default)]
-    error: Option<YandexMusicError>,
-}
+#[serde(transparent)]
+pub struct LandingResponse(Envelope<LandingResult>);
 
 #[derive(Debug, Deserialize)]
 struct LandingResult {
@@ -197,16 +189,7 @@ impl LandingResponse {
     /// `From<ClientError> for ApiError` (`error.rs:63-81`). Rebuilding that match
     /// here would be a second place to update when the service renames an error.
     pub fn into_entries(self) -> Result<Vec<ShelfEntry>, ApiError> {
-        if let Some(error) = self.error {
-            return Err(ApiError::from(ClientError::YandexMusicError { error }));
-        }
-
-        // A 200 carrying neither a result nor an error is not something to guess
-        // about. The vendor's client calls this `MissingResult`
-        // (`yandex-music-0.7.0/src/client/request.rs:171-177`) and so does this.
-        let result = self
-            .result
-            .ok_or_else(|| ApiError::Service("the landing feed answered with no result".into()))?;
+        let result = self.0.into_result("the landing feed")?;
 
         Ok(result
             .blocks
@@ -241,18 +224,6 @@ impl ShelfEntry {
             cover_uri: playlist.cover.as_ref().and_then(choose_cover),
         })
     }
-}
-
-/// The trimmed value, or `None` when there is nothing left of it.
-///
-/// One helper for id, title and subtitle because the service expresses "absent"
-/// as an omitted key, as `null` and as `""` interchangeably, and only the first
-/// two reach a caller as `None`.
-fn non_blank(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -366,12 +337,12 @@ mod tests {
     }
 
     fn feed(entities: Vec<LandingEntity>) -> LandingResponse {
-        LandingResponse {
-            result: Some(LandingResult {
+        LandingResponse(Envelope::for_test(
+            Some(LandingResult {
                 blocks: vec![LandingBlock { entities }],
             }),
-            error: None,
-        }
+            None,
+        ))
     }
 
     #[test]
@@ -443,13 +414,13 @@ mod tests {
     /// through the one mapping that knows the service's error names.
     #[test]
     fn a_reported_error_is_not_an_empty_shelf() {
-        let response = LandingResponse {
-            result: None,
-            error: Some(YandexMusicError {
+        let response = LandingResponse(Envelope::for_test(
+            None,
+            Some(yandex_music::error::YandexMusicError {
                 name: "session-expired".to_string(),
                 message: None,
             }),
-        };
+        ));
 
         assert!(matches!(response.into_entries(), Err(ApiError::Expired)));
     }
@@ -458,10 +429,7 @@ mod tests {
     /// silently replace the user's shelf with the designed one.
     #[test]
     fn an_envelope_with_nothing_in_it_is_a_service_error() {
-        let response = LandingResponse {
-            result: None,
-            error: None,
-        };
+        let response = LandingResponse(Envelope::for_test(None, None));
 
         assert!(matches!(response.into_entries(), Err(ApiError::Service(_))));
     }

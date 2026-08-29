@@ -19,7 +19,7 @@ use viewmodel::{
     AppVm, CollectionVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm, RouteChanged,
     SessionVm, ThemeVm,
 };
-use views::{Collection, Home, Search, Settings};
+use views::{Collection, Home, Playlist, Search, Settings};
 
 mod copy;
 mod cover;
@@ -89,6 +89,10 @@ struct AppLayout {
     app: Entity<AppVm>,
     account: Entity<AccountMenu>,
     home: Entity<Home>,
+    /// One view for every playlist and album there is: it is told which entity
+    /// to show on arrival, so navigating between two of them reuses this rather
+    /// than leaking an entity per visit.
+    playlist: Entity<Playlist>,
     collection: Entity<Collection>,
     search: Entity<Search>,
     settings: Entity<Settings>,
@@ -203,6 +207,14 @@ impl AppLayout {
             &app_vm,
             window,
             |this, _, RouteChanged(route), window, cx| {
+                // Arrival is what loads the entity: the view is built once, so
+                // there is no constructor to do it, and starting the fetch from
+                // `render` would request a redraw during the draw phase.
+                if let Route::Context(context) = *route {
+                    this.playlist
+                        .update(cx, |playlist, cx| playlist.open(context, window, cx));
+                }
+
                 if *route == Route::Search {
                     this.search
                         .update(cx, |search, cx| search.focus(window, cx));
@@ -224,8 +236,9 @@ impl AppLayout {
 
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
-            home: cx.new(|cx| Home::new(player_vm.clone(), cx)),
-            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), cx)),
+            home: cx.new(|cx| Home::new(app_vm.clone(), player_vm.clone(), cx)),
+            playlist: cx.new(|cx| Playlist::new(app_vm.clone(), player_vm.clone(), window, cx)),
+            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), window, cx)),
             search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
@@ -249,6 +262,9 @@ impl AppLayout {
         self.navigate(Route::Search, cx);
     }
 
+    /// `route` here is the rail's route, not necessarily the showing one: while a
+    /// playlist shows, the rail lights the destination it was opened from, which
+    /// is also where its back control goes.
     fn navbar(&self, route: Route, cx: &mut Context<Self>) -> impl IntoElement {
         // Navigation is never gated on the session: every destination is
         // reachable anonymously.
@@ -267,6 +283,7 @@ impl AppLayout {
             Route::Search => self.search.clone().into_any_element(),
             Route::Collection => self.collection.clone().into_any_element(),
             Route::Settings => self.settings.clone().into_any_element(),
+            Route::Context(_) => self.playlist.clone().into_any_element(),
         };
 
         div()
@@ -285,9 +302,15 @@ impl AppLayout {
 }
 
 /// The stable element id for a navbar destination.
+///
+/// Total over `Route` rather than over the rail's four, because a route is one
+/// type: a non-rail route is never drawn as a pill, so it has no id of its own
+/// and answers with the destination it was reached from — which is the same
+/// answer `AppVm::rail_route` gives and the only one that keeps exactly one pill
+/// lit.
 fn navbar_id(route: Route) -> &'static str {
     match route {
-        Route::Home => "home",
+        Route::Home | Route::Context(_) => "home",
         Route::Search => "search",
         Route::Collection => "collection",
         Route::Settings => "settings",
@@ -297,7 +320,7 @@ fn navbar_id(route: Route) -> &'static str {
 /// The design's rail glyphs (§2).
 fn navbar_icon(route: Route) -> AppIcon {
     match route {
-        Route::Home => AppIcon::House,
+        Route::Home | Route::Context(_) => AppIcon::House,
         Route::Search => AppIcon::Search,
         Route::Collection => AppIcon::Heart,
         Route::Settings => AppIcon::Settings,
@@ -309,7 +332,10 @@ impl Render for AppLayout {
         // Reading `AppVm` here subscribes this view to it; `AppVm::navigate`
         // notifies and the shell redraws. The borrow ends on this line because
         // `Route` is `Copy`.
-        let route = self.app.read(cx).route();
+        let (route, rail_route) = {
+            let app = self.app.read(cx);
+            (app.route(), app.rail_route())
+        };
 
         // Reading `ThemeVm` is what makes a mode change repaint the window: the
         // resolved palette that `packages/ui` widgets read is a global, and a
@@ -350,7 +376,7 @@ impl Render for AppLayout {
                     .min_h_0()
                     .w_full()
                     .gap(theme::SPACE_S)
-                    .child(self.navbar(route, cx))
+                    .child(self.navbar(rail_route, cx))
                     .child(self.route_outlet(route, &tokens)),
             )
             .child(

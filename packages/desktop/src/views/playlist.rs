@@ -1,0 +1,578 @@
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement, Styled, Window, div,
+    img, px, size, svg,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use ui::{
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, PageContainer,
+    PageContent, PageHeader, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+};
+use ymapi::{ContextKind, ContextRef, CoverSize};
+
+use crate::copy::RETRY;
+use crate::model::{matching, track_count};
+use crate::viewmodel::{AppVm, PlayerVm, PlaylistVm};
+
+/// Page titles and the kicker, from `Screen - Playlist` (`Nxmf4`).
+const PLAYLIST_TITLE: &str = "Плейлист";
+const ALBUM_TITLE: &str = "Альбом";
+const PLAYLIST_KICKER: &str = "ПЛЕЙЛИСТ";
+const ALBUM_KICKER: &str = "АЛЬБОМ";
+const PLAY: &str = "Слушать";
+const FILTER_PLACEHOLDER: &str = "Поиск трека в плейлисте";
+
+/// Copy this change adds beyond the design, recorded in its `design.md`.
+const LOADING: &str = "Загружаем…";
+const FAILED_TITLE: &str = "Не удалось загрузить";
+const EMPTY_TITLE: &str = "Здесь пока нет треков";
+const NO_MATCHES: &str = "Ничего не нашлось";
+const UNTITLED: &str = "Без названия";
+
+/// Every Russian string this view draws, for the copy audit.
+#[cfg(test)]
+pub(crate) const COPY: &[&str] = &[
+    PLAYLIST_TITLE,
+    ALBUM_TITLE,
+    PLAYLIST_KICKER,
+    ALBUM_KICKER,
+    PLAY,
+    FILTER_PLACEHOLDER,
+    LOADING,
+    FAILED_TITLE,
+    EMPTY_TITLE,
+    NO_MATCHES,
+    UNTITLED,
+    RETRY,
+];
+
+/// Hero geometry, from the design: a 152 px square cover beside the info column.
+///
+/// The hero's height is **declared**, not derived, because it is item 0 of a
+/// windowed list and `v_virtual_list` is told every item's height before it
+/// builds any of them. Every child inside it is therefore given a height it
+/// cannot exceed — which is also why the description is one line that ellipses
+/// rather than a paragraph that wraps: a two-line description would silently
+/// overflow the size the list was promised.
+const HERO_SIZE: Pixels = px(152.);
+/// The filter field, `h 36` like every other field in the app, at the design's
+/// radius 18.
+const FILTER_HEIGHT: Pixels = px(36.);
+const FILTER_RADIUS: Pixels = px(18.);
+/// Action pill radius (design: 17, half of the 34 px pill).
+const PILL_RADIUS: Pixels = px(17.);
+
+/// Item 0's height: the hero, the gap, the filter field, and the gap before the
+/// first row. Both children have declared heights, so this is exact rather than
+/// an estimate that would drift as copy changes.
+const HEADER_HEIGHT: Pixels = px(152. + 19. + 36. + 19.);
+
+pub struct Playlist {
+    vm: Entity<PlaylistVm>,
+    app: Entity<AppVm>,
+    /// The filter's editing buffer. A `gpui_component` entity, not a ViewModel:
+    /// the query it produces is forwarded to a command, which is what the rest of
+    /// the screen renders from.
+    input: Entity<InputState>,
+    /// The windowed list's own offset. One scroller on this screen, so there is
+    /// no second handle to keep in step.
+    scroll: VirtualListScrollHandle,
+    item_sizes: ItemSizes,
+    /// Retained: dropping it stops the filter from reaching the ViewModel, and
+    /// the field would then look like it worked.
+    _typing: gpui::Subscription,
+}
+
+/// The windowed list's per-item sizes, memoised on the shape they describe.
+#[derive(Default)]
+struct ItemSizes {
+    rows: usize,
+    sizes: Rc<Vec<Size<Pixels>>>,
+}
+
+impl ItemSizes {
+    fn get(&mut self, rows: usize) -> Rc<Vec<Size<Pixels>>> {
+        if self.sizes.is_empty() || self.rows != rows {
+            let mut sizes = Vec::with_capacity(rows + 1);
+            // Item 0 is the hero and the filter, so both scroll away with the
+            // list exactly as the design's scroll area draws them.
+            sizes.push(size(px(0.), HEADER_HEIGHT));
+            sizes.extend(std::iter::repeat_n(size(px(0.), TRACK_ROW_HEIGHT), rows));
+
+            self.rows = rows;
+            self.sizes = Rc::new(sizes);
+        }
+
+        Rc::clone(&self.sizes)
+    }
+}
+
+impl Playlist {
+    pub fn new(
+        app: Entity<AppVm>,
+        player: Entity<PlayerVm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let vm = cx.new(|_| PlaylistVm::new(player.clone()));
+
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(FILTER_PLACEHOLDER)
+                // Escape empties the buffer, which emits `Change`, so Escape and
+                // deleting the last character travel the same path.
+                .clean_on_escape()
+        });
+
+        let typing = cx.subscribe(&input, {
+            let vm = vm.clone();
+
+            move |this: &mut Self, input: Entity<InputState>, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
+
+                let query = input.read(cx).value().to_string();
+                vm.update(cx, |vm: &mut PlaylistVm, cx| vm.set_query(query, cx));
+
+                // The list about to render is a different list, so the previous
+                // offset describes nothing — a user two hundred rows into a
+                // playlist would otherwise land past the end of a three-row
+                // filter.
+                this.scroll.set_offset(Point::default());
+            }
+        });
+
+        Self {
+            vm,
+            app,
+            input,
+            scroll: VirtualListScrollHandle::new(),
+            item_sizes: ItemSizes::default(),
+            _typing: typing,
+        }
+    }
+
+    /// Command: show an entity. Called by the shell when the route becomes one.
+    pub fn open(&mut self, context: ContextRef, window: &mut Window, cx: &mut Context<Self>) {
+        // The field is cleared with the state it filtered: a query left over from
+        // the previous entity would hide most of this one on arrival.
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.scroll.set_offset(Point::default());
+        self.vm.update(cx, |vm, cx| vm.open(context, cx));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vm(&self) -> &Entity<PlaylistVm> {
+        &self.vm
+    }
+
+    fn header(&self, title: &'static str) -> PageHeader {
+        let app = self.app.clone();
+
+        PageHeader::new(title).back(move |_, _, cx| {
+            app.update(cx, |app, cx| app.back(cx));
+        })
+    }
+}
+
+impl Render for Playlist {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Reading the ViewModel here is the subscription: a command's notify
+        // repaints this screen.
+        let (detail, query) = {
+            let vm = self.vm.read(cx);
+            (vm.detail().clone(), vm.query().to_string())
+        };
+
+        let title = match detail.detail().map(|detail| detail.kind) {
+            Some(ContextKind::Album) => ALBUM_TITLE,
+            // A pending or failed screen is captioned `Плейлист`: the route knows
+            // which kind it is, but the caption is the less wrong of the two for
+            // a screen with nothing on it yet, and it never contradicts loaded
+            // content because it is replaced the moment the answer lands.
+            _ => PLAYLIST_TITLE,
+        };
+
+        let Some(detail) = detail.detail().cloned() else {
+            let notice = if self.vm.read(cx).detail().is_loading() {
+                LOADING
+            } else {
+                FAILED_TITLE
+            };
+            let failed = self.vm.read(cx).detail().has_failed();
+            let retry_vm = self.vm.clone();
+
+            // Not windowed: this body is a fixed amount of content, and
+            // `render-performance` requires exactly the surfaces whose length a
+            // service decides to be windowed — no more.
+            return PageContainer::new()
+                .child(self.header(title))
+                .child(
+                    PageContent::framed("playlist-body").child(
+                        v_flex()
+                            .size_full()
+                            .px(BODY_PADDING_X)
+                            .pb(BODY_PADDING_BOTTOM)
+                            .gap(theme::SPACE_S)
+                            .child(
+                                div()
+                                    .type_scale(theme::TEXT_BODY)
+                                    .text_color(theme::tokens(cx).text_secondary)
+                                    .child(notice),
+                            )
+                            .when(failed, |this| {
+                                this.child(BorderedButton::new("playlist-retry", RETRY).on_click(
+                                    cx.listener(move |_, _, _, cx| {
+                                        retry_vm.update(cx, |vm, cx| vm.retry(cx));
+                                    }),
+                                ))
+                            }),
+                    ),
+                )
+                .into_any_element();
+        };
+
+        let visible = matching(&detail.tracks, &query);
+        let sizes = self.item_sizes.get(visible.len());
+        let scroll = self.scroll.clone();
+        let visible = Rc::<[usize]>::from(visible);
+        let detail = Rc::new(detail);
+
+        PageContainer::new()
+            .child(self.header(title))
+            .child(
+                PageContent::framed("playlist-body").child(
+                    v_virtual_list(cx.entity(), "playlist-tracks", sizes, {
+                        let visible = Rc::clone(&visible);
+                        let detail = Rc::clone(&detail);
+
+                        move |this, range, _window, cx| {
+                            range
+                                .map(|index| {
+                                    if index == 0 {
+                                        return this.hero(&detail, cx);
+                                    }
+
+                                    let Some(&position) = visible.get(index - 1) else {
+                                        return div().into_any_element();
+                                    };
+
+                                    this.row(&detail.tracks[position], position, cx)
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                    })
+                    .px(BODY_PADDING_X)
+                    .pb(BODY_PADDING_BOTTOM)
+                    .track_scroll(&scroll),
+                ),
+            )
+            .when(visible.is_empty(), |this| {
+                // A filter that matches nothing, or an entity with no tracks at
+                // all: said outright rather than rendered as an empty scroller,
+                // and never as a failure — there is nothing to retry.
+                this.child(
+                    div()
+                        .px(BODY_PADDING_X)
+                        .pb(BODY_PADDING_BOTTOM)
+                        .type_scale(theme::TEXT_BODY)
+                        .text_color(theme::tokens(cx).text_secondary)
+                        .child(if detail.tracks.is_empty() {
+                            EMPTY_TITLE
+                        } else {
+                            NO_MATCHES
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Playlist {
+    /// One track row, carrying its position in the **entity** rather than in the
+    /// filtered view — so activating it queues the whole entity from that track.
+    fn row(
+        &self,
+        track: &ymapi::TrackSummary,
+        position: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        TrackRow::new(
+            SharedString::from(format!("track-{}", track.id)),
+            track.title.clone(),
+        )
+        .artist(track.artists.clone())
+        .duration(track.duration)
+        .cover(
+            track
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+        )
+        .on_activate(cx.listener(move |this, _, _, cx| {
+            this.vm.update(cx, |vm, cx| vm.play_from(position, cx));
+        }))
+        .into_any_element()
+    }
+
+    /// The hero and the filter field: item 0 of the list, so both scroll away
+    /// with it exactly as the design's scroll area draws them.
+    fn hero(&self, detail: &ymapi::ContextDetail, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = theme::tokens(cx);
+        let play_vm = self.vm.clone();
+
+        let kicker = match detail.kind {
+            ContextKind::Playlist => PLAYLIST_KICKER,
+            ContextKind::Album => ALBUM_KICKER,
+        };
+
+        v_flex()
+            .w_full()
+            .gap(BODY_GAP)
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(HERO_SIZE)
+                    .items_end()
+                    .gap(theme::SPACE_L)
+                    .child(
+                        // The cover square: its own loading, failed and absent
+                        // state all at once, gaining a child only once there is
+                        // an address. `overflow_hidden` is the crop — a box's
+                        // radius shapes its quad and clips nothing.
+                        div()
+                            .flex_none()
+                            .size(HERO_SIZE)
+                            .rounded(theme::RADIUS_L)
+                            .overflow_hidden()
+                            .bg(tokens.cover_placeholder)
+                            .when_some(
+                                detail
+                                    .cover_uri
+                                    .as_deref()
+                                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                                |this, url| {
+                                    this.child(img(url).size_full().rounded(theme::RADIUS_L))
+                                },
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .gap(theme::SPACE_S)
+                            .child(
+                                div()
+                                    .type_scale(theme::TEXT_MICRO)
+                                    .text_color(tokens.text_tertiary)
+                                    .child(kicker),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .type_scale(theme::TEXT_HERO)
+                                    .text_color(tokens.text_primary)
+                                    .child(if detail.title.is_empty() {
+                                        SharedString::from(UNTITLED)
+                                    } else {
+                                        SharedString::from(detail.title.clone())
+                                    }),
+                            )
+                            // Omitted rather than substituted: an album has no
+                            // description, and a playlist may have none.
+                            .when_some(detail.description.clone(), |this, description| {
+                                this.child(
+                                    div()
+                                        .w_full()
+                                        // One line, because the hero's height is
+                                        // declared to a windowed list and a
+                                        // second line would overflow it.
+                                        .truncate()
+                                        .type_scale(theme::TEXT_BODY)
+                                        .text_color(tokens.text_secondary)
+                                        .child(SharedString::from(description)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_tertiary)
+                                    .child(SharedString::from(meta_line(detail))),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(theme::SPACE_S)
+                                    .child(
+                                        h_flex()
+                                            .id("playlist-play")
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(theme::SPACE_XS)
+                                            .px(px(18.))
+                                            .py(px(9.))
+                                            .rounded(PILL_RADIUS)
+                                            .bg(tokens.accent)
+                                            .cursor_pointer()
+                                            .hover(|this| this.opacity(0.9))
+                                            .child(
+                                                svg()
+                                                    .path(AppIcon::Play.path())
+                                                    .size(px(15.))
+                                                    .flex_none()
+                                                    // `accent` is
+                                                    // theme-independent, so its
+                                                    // foreground has to be too.
+                                                    .text_color(
+                                                        theme::Tokens::light().text_primary,
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .type_scale(theme::TEXT_BODY_STRONG)
+                                                    .text_color(theme::Tokens::light().text_primary)
+                                                    .child(PLAY),
+                                            )
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                play_vm.update(cx, |vm, cx| vm.play_all(cx));
+                                            })),
+                                    )
+                                    // The like count is *data*, not a control:
+                                    // no playlist-like endpoint is wrapped, so
+                                    // there is no cursor and no hover — a
+                                    // control is clickable exactly when it does
+                                    // something.
+                                    .when_some(detail.likes, |this, likes| {
+                                        this.child(
+                                            h_flex()
+                                                .flex_none()
+                                                .items_center()
+                                                .gap(theme::SPACE_XS)
+                                                .px(px(14.))
+                                                .py(px(9.))
+                                                .rounded(PILL_RADIUS)
+                                                .bg(tokens.bg_sunken)
+                                                .child(
+                                                    svg()
+                                                        .path(AppIcon::Heart.path())
+                                                        .size(px(15.))
+                                                        .flex_none()
+                                                        .text_color(tokens.text_secondary),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .type_scale(theme::TEXT_BODY_STRONG)
+                                                        .text_color(tokens.text_secondary)
+                                                        .child(SharedString::from(grouped(likes))),
+                                                ),
+                                        )
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(FILTER_HEIGHT)
+                    .items_center()
+                    .gap(theme::SPACE_S)
+                    .px(px(14.))
+                    .rounded(FILTER_RADIUS)
+                    .bg(tokens.bg_sunken)
+                    .child(
+                        svg()
+                            .path(AppIcon::Search.path())
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(tokens.text_tertiary),
+                    )
+                    .child(Input::new(&self.input)),
+            )
+            .into_any_element()
+    }
+}
+
+/// `Яндекс Музыка · 100 треков · 5 ч 32 мин`, built from whatever the service
+/// actually stated and nothing else.
+///
+/// Every part is optional and an absent part is dropped rather than filled in,
+/// so a playlist with no duration reads `Музыкальная редакция · 162 трека`
+/// instead of quoting a zero nobody sent.
+fn meta_line(detail: &ymapi::ContextDetail) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(subtitle) = detail.subtitle.clone() {
+        parts.push(subtitle);
+    }
+    if let Some(count) = detail.track_count {
+        parts.push(track_count(count as usize));
+    }
+    if let Some(total) = detail.total {
+        parts.push(duration_line(total));
+    }
+    if let Some(year) = detail.year {
+        parts.push(year.to_string());
+    }
+
+    parts.join(" · ")
+}
+
+/// `5 ч 32 мин`, or `32 мин` under an hour. Not `m:ss`: a playlist's total is
+/// hours long, and `332:14` is not a number anybody reads.
+fn duration_line(total: std::time::Duration) -> String {
+    let minutes = total.as_secs() / 60;
+
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} мин"),
+        (hours, 0) => format!("{hours} ч"),
+        (hours, minutes) => format!("{hours} ч {minutes} мин"),
+    }
+}
+
+/// `206 163` — grouped with the narrow no-break space Russian typography uses,
+/// which is what the design draws.
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push('\u{202F}');
+        }
+        out.push(digit);
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_total_reads_in_hours_and_minutes() {
+        assert_eq!(duration_line(Duration::from_secs(31_244)), "8 ч 40 мин");
+        assert_eq!(duration_line(Duration::from_secs(1_920)), "32 мин");
+        assert_eq!(duration_line(Duration::from_secs(7_200)), "2 ч");
+        assert_eq!(duration_line(Duration::ZERO), "0 мин");
+    }
+
+    #[test]
+    fn a_like_count_is_grouped_by_thousands() {
+        assert_eq!(grouped(206_163), "206\u{202F}163");
+        assert_eq!(grouped(422), "422");
+        assert_eq!(grouped(1_000), "1\u{202F}000");
+    }
+}
