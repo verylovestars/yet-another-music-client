@@ -27,6 +27,9 @@ pub use navbar::{NavRailItem, Navbar};
 mod icon_button;
 pub use icon_button::IconButton;
 
+mod filter_field;
+pub use filter_field::{FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField};
+
 mod page;
 pub use page::*;
 

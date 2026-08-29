@@ -25,8 +25,14 @@ pub enum LibraryState {
 }
 
 impl LibraryState {
-    /// The rows to draw, empty for every state but a loaded one.
+    /// The rows a loaded library holds, empty for every other state.
+    ///
+    /// Not what the Collection page draws — that reads the ViewModel's filtered
+    /// handles, which are these when no filter is in force ([`Self::filtered`]).
+    /// This stays because it is how a test states "what the library holds",
+    /// which is a different assertion from "what is on screen".
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn rows(&self) -> &[TrackSummary] {
         match self {
             Self::Loaded { rows, .. } => rows,
@@ -93,6 +99,65 @@ impl LibraryState {
     #[must_use]
     pub fn is_empty_collection(&self) -> bool {
         matches!(self, Self::Loaded { ids, .. } if ids.is_empty())
+    }
+}
+
+/// A string reduced to the form both sides of a match are compared in.
+///
+/// Lowercased with `to_lowercase` rather than `to_ascii_lowercase`, which is a
+/// no-op on the alphabet this screen is mostly filled with, and with `ё` folded
+/// to `е`. The fold is not a nicety: the catalogue spells both ways — `Ёлка`,
+/// `Всё как у людей` — so a user who types `елка` and is told their collection
+/// holds no such track has been told something false by a rounding decision.
+///
+/// Applied identically to the query and to the row, so the two sides cannot
+/// disagree about what they are comparing.
+#[must_use]
+pub fn fold(text: &str) -> String {
+    text.to_lowercase().replace('\u{451}', "\u{435}")
+}
+
+/// Whether a row answers a query that has already been through [`fold`].
+///
+/// Title and artist, and nothing else: the field sits above a list drawing
+/// exactly those two lines, so those two lines are what it is read as searching.
+#[must_use]
+pub fn row_matches(row: &TrackSummary, folded_query: &str) -> bool {
+    fold(&row.title).contains(folded_query) || fold(&row.artists).contains(folded_query)
+}
+
+impl LibraryState {
+    /// The rows a query leaves visible, and the ids of exactly those rows.
+    ///
+    /// **An empty query hands back the library's own handles**, so the
+    /// unfiltered screen — the common one — does no work and allocates nothing.
+    /// The ids returned are the *rows'* ids rather than [`Self::ids`], because
+    /// they are what the play-all queue must be once a filter is in force: a
+    /// queue built from the full id list would play tracks the user filtered
+    /// away.
+    ///
+    /// Only hydrated rows can match. The ids arrive before the metadata does, so
+    /// a title that has not been fetched cannot be compared to anything, and the
+    /// match set grows as batches land.
+    #[must_use]
+    pub fn filtered(&self, query: &str) -> (Rc<[TrackSummary]>, Rc<[String]>) {
+        let Self::Loaded { ids, rows } = self else {
+            return (Rc::from([]), Rc::from([]));
+        };
+
+        let folded = fold(query.trim());
+        if folded.is_empty() {
+            return (Rc::clone(rows), Rc::clone(ids));
+        }
+
+        let matched: Vec<TrackSummary> = rows
+            .iter()
+            .filter(|row| row_matches(row, &folded))
+            .cloned()
+            .collect();
+        let matched_ids: Vec<String> = matched.iter().map(|row| row.id.clone()).collect();
+
+        (matched.into(), matched_ids.into())
     }
 }
 
@@ -183,6 +248,134 @@ mod tests {
         LibraryState::Loaded {
             ids: ids.into(),
             rows: Vec::new().into(),
+        }
+    }
+
+    fn row(id: &str, title: &str, artists: &str) -> TrackSummary {
+        TrackSummary {
+            id: id.to_string(),
+            title: title.to_string(),
+            artists: artists.to_string(),
+            cover_uri: None,
+            duration: None,
+        }
+    }
+
+    fn library_of(rows: Vec<TrackSummary>) -> LibraryState {
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+
+        LibraryState::Loaded {
+            ids: ids.into(),
+            rows: rows.into(),
+        }
+    }
+
+    /// The alphabet this screen is mostly filled with is not ASCII, so the
+    /// lowercasing has to be the Unicode one — `to_ascii_lowercase` leaves
+    /// `ЛАУД` alone and the field would answer "nothing found" to a caps-lock
+    /// query.
+    #[test]
+    fn matching_is_case_insensitive_in_cyrillic() {
+        let track = row("1", "Хмурый", "Лауд");
+
+        assert!(row_matches(&track, &fold("ХМУР")));
+        assert!(row_matches(&track, &fold("лауд")));
+        assert!(!row_matches(&track, &fold("кассета")));
+    }
+
+    /// The catalogue spells both ways, so the two spellings have to be one
+    /// query. Asserted in both directions: a folded query against an unfolded
+    /// title and the reverse, because folding only one side is the bug this
+    /// guards.
+    #[test]
+    fn matching_folds_yo_onto_ye() {
+        assert!(row_matches(&row("1", "Ёлка", ""), &fold("елка")));
+        assert!(row_matches(&row("2", "Елка", ""), &fold("ёлка")));
+        assert!(row_matches(&row("3", "Всё как у людей", ""), &fold("все как")));
+    }
+
+    /// A field holding only spaces is a field the user has emptied, not a query
+    /// no track can answer.
+    #[test]
+    fn a_blank_query_is_no_filter_at_all() {
+        let state = library_of(vec![row("1", "Хмурый", "Лауд"), row("2", "Пыль", "Молли")]);
+
+        let (rows, ids) = state.filtered("   ");
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(ids.len(), 2);
+    }
+
+    /// The unfiltered screen is the common one and it is redrawn on every frame
+    /// of every scroll, so it must not filter, allocate or copy: it hands back
+    /// the library's own handles. Pinned on pointer identity because an equal
+    /// copy behaves identically and only costs.
+    #[test]
+    fn an_empty_query_shares_the_library_rather_than_copying_it() {
+        let state = library_of(vec![row("1", "Хмурый", "Лауд")]);
+        let LibraryState::Loaded { ids, rows } = &state else {
+            unreachable!("the fixture is loaded");
+        };
+
+        let (filtered_rows, filtered_ids) = state.filtered("");
+
+        assert!(
+            Rc::ptr_eq(rows, &filtered_rows),
+            "the unfiltered rows were copied"
+        );
+        assert!(
+            Rc::ptr_eq(ids, &filtered_ids),
+            "the unfiltered ids were copied"
+        );
+    }
+
+    /// The ids returned are the visible rows' ids, in the visible order — the
+    /// play-all queue is built from them, and a queue taken from the full id
+    /// list would play what the filter excluded.
+    #[test]
+    fn a_filter_yields_the_matched_rows_and_only_their_ids() {
+        let state = library_of(vec![
+            row("1", "Хмурый", "Лауд"),
+            row("2", "Кассета", "Скриптонит"),
+            row("3", "Хмурое утро", "Мукка"),
+        ]);
+
+        let (rows, ids) = state.filtered("хмур");
+
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "3"]
+        );
+        assert_eq!(ids.as_ref(), ["1".to_string(), "3".to_string()]);
+    }
+
+    /// The ids land before the metadata does, so a filter applied mid-hydration
+    /// can only see the rows that have arrived. Stated as a test because the
+    /// alternative reading — "the filter searches my whole collection" — is the
+    /// one a user would assume.
+    #[test]
+    fn only_hydrated_rows_can_match() {
+        let state = LibraryState::Loaded {
+            ids: vec!["1".to_string(), "2".to_string()].into(),
+            rows: vec![row("1", "Хмурый", "Лауд")].into(),
+        };
+
+        let (rows, _) = state.filtered("хмур");
+        assert_eq!(rows.len(), 1);
+
+        let (none, ids) = state.filtered("кассета");
+        assert!(none.is_empty(), "an unhydrated id matched a title it has not");
+        assert!(ids.is_empty());
+    }
+
+    /// A filter against a library that is not loaded has nothing to match, and
+    /// must not panic looking for it.
+    #[test]
+    fn filtering_an_unloaded_library_yields_nothing() {
+        for state in [LibraryState::Idle, LibraryState::Loading, LibraryState::Failed] {
+            let (rows, ids) = state.filtered("хмур");
+            assert!(rows.is_empty());
+            assert!(ids.is_empty());
         }
     }
 

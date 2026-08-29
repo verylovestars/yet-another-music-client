@@ -19,6 +19,22 @@ const BATCH: usize = 100;
 pub struct CollectionVm {
     tab: CollectionTab,
     library: LibraryState,
+    /// What the filter field holds, as it was last typed.
+    ///
+    /// Written by one command and read by the memo below. Nothing writes it
+    /// back into the field: the field's buffer is the only writer of this, so
+    /// the two cannot drift apart (`design.md` Decision 2).
+    filter: String,
+    /// The rows the filter leaves visible and the ids of exactly those rows,
+    /// recomputed when the filter changes or the library is replaced — never
+    /// during rendering.
+    ///
+    /// The Collection page reads this once per frame and, for the queue, once
+    /// per row. Filtering 1370 rows into a fresh `Vec` there would be paid every
+    /// frame of every scroll, which is the shape `queue_ids` already exists to
+    /// avoid (`model/library.rs`). With an empty filter these *are* the
+    /// library's own handles, so the unfiltered screen allocates nothing.
+    visible: (Rc<[TrackSummary]>, Rc<[String]>),
     /// The message shown when a mutation failed, e.g. an unlike the service
     /// refused. Separate from `LibraryState` because the list is still loaded
     /// and usable — the failure is about one row, not about the collection.
@@ -34,6 +50,8 @@ impl Default for CollectionVm {
         Self {
             tab: CollectionTab::default(),
             library: LibraryState::Idle,
+            filter: String::new(),
+            visible: (Rc::from([]), Rc::from([])),
             notice: None,
             task: None,
             unlike_task: None,
@@ -58,6 +76,44 @@ impl CollectionVm {
         self.notice
     }
 
+    /// The query in force, empty when there is none.
+    ///
+    /// Read by tests asserting that the state and the field agree; the page
+    /// itself asks [`Self::is_filtered`] and reads the memo.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Whether a query is in force. `true` is what makes the count, the queue
+    /// and the no-matches body describe the filtered set rather than the
+    /// library.
+    pub fn is_filtered(&self) -> bool {
+        !self.filter.trim().is_empty()
+    }
+
+    /// The rows to draw, shared rather than copied.
+    pub fn visible_rows(&self) -> Rc<[TrackSummary]> {
+        Rc::clone(&self.visible.0)
+    }
+
+    /// The ids the play-all pill and a row activation queue, in rendered order.
+    pub fn visible_ids(&self) -> Rc<[String]> {
+        Rc::clone(&self.visible.1)
+    }
+
+    /// Replace the library and re-derive what is visible from it.
+    ///
+    /// **The only writer of `library`.** The memo would otherwise have to be
+    /// refreshed at each of the six places that replace the library — the
+    /// initial load, every metadata batch, an unlike, its restore, a retry and a
+    /// clear — and the seventh, added later, would be the one that forgot.
+    fn set_library(&mut self, library: LibraryState, cx: &mut Context<Self>) {
+        self.visible = library.filtered(&self.filter);
+        self.library = library;
+        cx.notify();
+    }
+
     // --- Commands ---------------------------------------------------------
 
     /// Command: show a different tab.
@@ -71,6 +127,21 @@ impl CollectionVm {
         cx.notify();
     }
 
+    /// Command: narrow the list to what matches `query`.
+    ///
+    /// No debounce and no task, unlike `SearchVm`: nothing is being scheduled,
+    /// so a pause here would only delay a local recompute behind the keystroke
+    /// that caused it.
+    pub fn filter_changed(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.filter == query {
+            return;
+        }
+
+        self.filter = query;
+        self.visible = self.library.filtered(&self.filter);
+        cx.notify();
+    }
+
     /// Command: load the account's liked tracks.
     ///
     /// The order is forced: `account()` first, because `liked_track_ids()` is
@@ -81,23 +152,20 @@ impl CollectionVm {
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             // Anonymous: no request is issued at all, and the body is the
             // sign-in invitation rather than an empty list.
-            self.library = LibraryState::Idle;
             self.notice = None;
-            cx.notify();
+            self.set_library(LibraryState::Idle, cx);
             return;
         };
 
         // Set and notified before the first await, so the pending form is
         // visible rather than appearing only once the network answers.
-        self.library = LibraryState::Loading;
         self.notice = None;
-        cx.notify();
+        self.set_library(LibraryState::Loading, cx);
 
         self.task = Some(cx.spawn(async move |this, cx| {
             let Some(ids) = load_ids(&token).await else {
                 this.update(cx, |this, cx| {
-                    this.library = LibraryState::Failed;
-                    cx.notify();
+                    this.set_library(LibraryState::Failed, cx);
                 })
                 .ok();
                 return;
@@ -109,11 +177,13 @@ impl CollectionVm {
             // the number of hydrated rows.
             let applied = this
                 .update(cx, |this, cx| {
-                    this.library = LibraryState::Loaded {
-                        ids: ids.clone(),
-                        rows: Vec::new().into(),
-                    };
-                    cx.notify();
+                    this.set_library(
+                        LibraryState::Loaded {
+                            ids: ids.clone(),
+                            rows: Vec::new().into(),
+                        },
+                        cx,
+                    );
                 })
                 .is_ok();
 
@@ -145,11 +215,13 @@ impl CollectionVm {
 
                 if this
                     .update(cx, |this, cx| {
-                        this.library = LibraryState::Loaded {
-                            ids,
-                            rows: progress,
-                        };
-                        cx.notify();
+                        this.set_library(
+                            LibraryState::Loaded {
+                                ids,
+                                rows: progress,
+                            },
+                            cx,
+                        );
                     })
                     .is_err()
                 {
@@ -171,9 +243,8 @@ impl CollectionVm {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.task = None;
         self.unlike_task = None;
-        self.library = LibraryState::Idle;
         self.notice = None;
-        cx.notify();
+        self.set_library(LibraryState::Idle, cx);
     }
 
     /// Command: remove a track from the collection.
@@ -187,9 +258,8 @@ impl CollectionVm {
             return;
         };
 
-        self.library = without;
         self.notice = None;
-        cx.notify();
+        self.set_library(without, cx);
 
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             return;
@@ -211,9 +281,9 @@ impl CollectionVm {
             }
 
             this.update(cx, |this, cx| {
-                this.library = this.library.restoring(&removed);
+                let restored = this.library.restoring(&removed);
                 this.notice = Some(UNLIKE_FAILED);
-                cx.notify();
+                this.set_library(restored, cx);
             })
             .ok();
         }));
@@ -243,16 +313,17 @@ impl CollectionVm {
         rows: Vec<TrackSummary>,
         cx: &mut Context<Self>,
     ) {
-        self.library = LibraryState::Loaded {
-            ids: ids.into(),
-            rows: rows.into(),
-        };
-        cx.notify();
+        self.set_library(
+            LibraryState::Loaded {
+                ids: ids.into(),
+                rows: rows.into(),
+            },
+            cx,
+        );
     }
 
     pub fn fail_for_test(&mut self, cx: &mut Context<Self>) {
-        self.library = LibraryState::Failed;
-        cx.notify();
+        self.set_library(LibraryState::Failed, cx);
     }
 
     pub fn has_task(&self) -> bool {
