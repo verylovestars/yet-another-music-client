@@ -10,13 +10,13 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, PageContainer,
-    PageContent, PageHeader, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    PageContent, PageHeader, TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
 use crate::copy::RETRY;
-use crate::model::{matching, track_count};
-use crate::viewmodel::{AppVm, PlayerVm, PlaylistVm};
+use crate::model::{LikedTracks, matching, track_count};
+use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
 
 /// Page titles and the kicker, from `Screen - Playlist` (`Nxmf4`).
 const PLAYLIST_TITLE: &str = "Плейлист";
@@ -183,6 +183,10 @@ impl Playlist {
 
 impl Render for Playlist {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The hearts these rows draw answer from the shared set, so it has to be
+        // on its way before the first of them is built.
+        self.ensure_likes_loaded(cx);
+
         // Reading the ViewModel here is the subscription: a command's notify
         // repaints this screen.
         let (detail, query) = {
@@ -253,6 +257,12 @@ impl Render for Playlist {
                         let detail = Rc::clone(&detail);
 
                         move |this, range, _window, cx| {
+                            // Hoisted out of the per-row build: this closure runs
+                            // once per frame but its body builds one element per
+                            // visible row, and a global read inside that loop is
+                            // an entity borrow per row.
+                            let (liked, likeable) = Self::like_state(cx);
+
                             range
                                 .map(|index| {
                                     if index == 0 {
@@ -263,7 +273,15 @@ impl Render for Playlist {
                                         return div().into_any_element();
                                     };
 
-                                    this.row(&detail.tracks[position], position, cx)
+                                    let track = &detail.tracks[position];
+
+                                    this.row(
+                                        track,
+                                        position,
+                                        liked.contains(&track.id),
+                                        likeable,
+                                        cx,
+                                    )
                                 })
                                 .collect::<Vec<_>>()
                         }
@@ -297,13 +315,30 @@ impl Render for Playlist {
 impl Playlist {
     /// One track row, carrying its position in the **entity** rather than in the
     /// filtered view — so activating it queues the whole entity from that track.
+    ///
+    /// `liked` and `likeable` are passed in rather than read here, and for the
+    /// reason `render-performance` gives: this runs inside the windowed list's
+    /// builder, once per visible row per frame, so a global read here would be
+    /// one entity borrow per row. Both are read once for the whole frame in
+    /// [`Render::render`]'s builder, and that read is what subscribes this view
+    /// to the liked set — an explicit observation beside it would be dead code.
+    ///
+    /// `likeable` is the *surface's* answer, not the track's: the session is
+    /// authenticated **and** the liked set is loaded. Both halves are required,
+    /// because `LikesVm::toggle` is a silent no-op against a set that is `Idle`,
+    /// `Loading` or `Failed`, and an anonymous session has no library to put
+    /// anything in. When it does not hold the control is *absent* — not dimmed
+    /// and not drawn without a handler, since a heart painted where it cannot
+    /// act is the defect.
     fn row(
         &self,
         track: &ymapi::TrackSummary,
         position: usize,
+        liked: bool,
+        likeable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        TrackRow::new(
+        let row = TrackRow::new(
             SharedString::from(format!("track-{}", track.id)),
             track.title.clone(),
         )
@@ -317,8 +352,67 @@ impl Playlist {
         )
         .on_activate(cx.listener(move |this, _, _, cx| {
             this.vm.update(cx, |vm, cx| vm.play_from(position, cx));
-        }))
-        .into_any_element()
+        }));
+
+        if !likeable {
+            return row.trailing(TrailingControl::Absent).into_any_element();
+        }
+
+        // The one answer to "is this liked", the same one Collection, search and
+        // the player bar read — so a track cannot disagree with itself across
+        // two surfaces. The toggle is a sibling of the activate target rather
+        // than a child of it, which is what keeps liking a row from playing it.
+        let id = track.id.clone();
+
+        row.liked(liked)
+            .on_trailing_click(move |_, _, cx| {
+                let id = id.clone();
+                LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+            })
+            .into_any_element()
+    }
+
+    /// Make sure the liked set is on its way, so the hearts drawn this frame
+    /// answer from a real set rather than from `Idle`.
+    ///
+    /// The same shape as search's, and deliberately the same: only from `Idle`,
+    /// because [`LikesVm::ensure_loaded`] treats a previous `Failed` as
+    /// retryable and calling it unconditionally from `render` would turn one
+    /// failed fetch into one request per frame. Through `cx.defer`, because this
+    /// runs inside `render` and updating another entity there is a mutation
+    /// during the draw phase.
+    ///
+    /// It exists because a session restored before this view was ever built
+    /// leaves nothing else to ask: without it, opening an album would draw every
+    /// heart unliked until Collection happened to be visited.
+    fn ensure_likes_loaded(&self, cx: &mut Context<Self>) {
+        if !SessionVm::global(cx).read(cx).is_authenticated() {
+            return;
+        }
+
+        let likes = LikesVm::global(cx);
+        let state = likes.read(cx).state();
+
+        if state.is_loaded() || state.is_loading() || state.has_failed() {
+            return;
+        }
+
+        cx.defer(move |cx| {
+            likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
+        });
+    }
+
+    /// Both halves of the one condition a heart is drawn under, plus the set the
+    /// membership answer comes from.
+    ///
+    /// Read once per frame from the list's builder rather than once per row:
+    /// cloning the set is a refcount bump — the ids and the membership both live
+    /// behind an `Rc` — and each row's answer is then a hash lookup.
+    fn like_state(cx: &mut Context<Self>) -> (LikedTracks, bool) {
+        let liked = LikesVm::global(cx).read(cx).state().clone();
+        let likeable = SessionVm::global(cx).read(cx).is_authenticated() && liked.is_loaded();
+
+        (liked, likeable)
     }
 
     /// The hero and the filter field: item 0 of the list, so both scroll away

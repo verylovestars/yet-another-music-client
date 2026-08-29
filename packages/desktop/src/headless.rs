@@ -4398,6 +4398,197 @@ async fn the_bar_reads_the_queue_rows_without_copying_them(cx: &mut TestAppConte
     );
 }
 
+/// The queue panel open on screen, with two rows fetched and the bar drawing
+/// them.
+///
+/// Takes the session and the liked set exactly as the caller left them: the
+/// panel's hearts are a function of those two and nothing else, so the tests
+/// below differ only in what they installed before calling this. The window is
+/// opened last, for the same reason `search_with_one_result` opens it last —
+/// a `Player` that rendered before the likes global existed would panic on its
+/// first frame.
+fn queue_panel_on_screen<'a>(
+    cx: &'a mut TestAppContext,
+    player: Entity<PlayerVm>,
+    backend: &Rc<FakeBackend>,
+) -> &'a mut VisualTestContext {
+    backend.offer("a", PlaybackLimit::Full);
+    *backend.metadata.borrow_mut() = vec![
+        track_with_id("b", Duration::from_secs(180)),
+        track_with_id("c", Duration::from_secs(200)),
+    ];
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(
+                vec!["a".to_string(), "b".to_string(), "c".to_string()].into(),
+                0,
+                cx,
+            );
+            // Opening the panel is what pays for the titles the rows are built
+            // from.
+            player.toggle_queue(cx);
+        });
+    });
+
+    let (_, cx) = cx.add_window_view(move |_, _| Player::new(player));
+    cx.run_until_parked();
+
+    cx
+}
+
+/// The queue panel's rows carry the same heart every other surface draws: it
+/// reads the shared set and its click writes back to it.
+///
+/// Driven by clicking the heart the panel really painted rather than by calling
+/// the command, so the callback that runs is the one `queue_panel` attached —
+/// a row built with `TrailingControl::Absent`, or one wired to nothing, paints
+/// no bounds for `click_selector` to find and fails here.
+#[gpui::test]
+async fn the_queue_panels_heart_reads_and_writes_the_shared_set(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    // "c" is in the set and "b" is not, so the row this clicks is drawn unliked
+    // and its click is a like rather than an unlike.
+    likes_backend.answer_with(&["c"]);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    let cx = queue_panel_on_screen(cx, player.clone(), &backend);
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+
+    // The bar asked for the set itself, with nobody here calling the command.
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            vec!["c".to_string()],
+            "opening the panel with a signed-in session did not load the liked set"
+        );
+    });
+
+    click_selector(cx, "queue-b-trailing");
+
+    assert_eq!(
+        likes_backend.mutations(),
+        vec![("b".to_string(), true)],
+        "the queue row's heart did not ask for the like"
+    );
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().contains("b"),
+            "a like made from the queue panel is not in the set every other \
+             surface reads"
+        );
+        assert!(
+            likes.state().contains("c"),
+            "the queue panel's like disturbed the rest of the set"
+        );
+    });
+
+    // The heart and the row are separate targets: liking a queued track must
+    // not also skip to it.
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().map(|track| track.id.clone()),
+            Some("a".to_string()),
+            "liking a queued track skipped to it"
+        );
+    });
+
+    // And the second click is the opposite intent, which is what makes this a
+    // toggle rather than a like button.
+    click_selector(cx, "queue-b-trailing");
+
+    assert_eq!(
+        likes_backend.mutations(),
+        vec![("b".to_string(), true), ("b".to_string(), false)],
+        "the second click on the queue row's heart did not ask for the unlike"
+    );
+}
+
+/// An anonymous session gets no heart in the queue panel — no heart at all,
+/// not a heart without a handler.
+///
+/// Asserted through the rendered row, because that is the only place the
+/// difference shows: `TrackRow` paints a `debug_selector` on its trailing
+/// control, so the absence this requires is exactly the selector finding no
+/// bounds.
+///
+/// Not vacuous: the same selector is looked for again once the session is
+/// authenticated and the set has loaded, and it must be found.
+#[gpui::test]
+async fn an_anonymous_queue_row_draws_no_like_control(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["b"]);
+
+    let cx = queue_panel_on_screen(cx, player, &backend);
+
+    assert!(
+        cx.debug_bounds("queue-b-trailing").is_none(),
+        "an anonymous session was drawn a like control in the queue panel"
+    );
+
+    // The other half of the same rule: signing in brings it back with no
+    // re-navigation and without reopening the panel.
+    let session = cx.update(|_, cx| SessionVm::global(cx));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("queue-b-trailing").is_some(),
+        "signing in did not bring the queue panel's like control back, so the \
+         anonymous assertion above proves nothing"
+    );
+}
+
+/// A liked set that failed to load draws no heart in the queue panel.
+///
+/// The defect this pins is a heart that is clickable and permanently dead:
+/// `LikesVm::toggle` is a silent no-op against a set that is not `Loaded`, and
+/// the bar's `ensure_likes_loaded` returns early once the set has `Failed`, so
+/// one failed fetch would leave every queue row for the rest of the session
+/// with a pointer cursor, a hover ramp and a click that went nowhere.
+#[gpui::test]
+async fn a_failed_liked_set_draws_no_like_control_in_the_queue_panel(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    failing_likes(cx);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    let cx = queue_panel_on_screen(cx, player, &backend);
+
+    // The bar's own `ensure_likes_loaded` issued the fetch, and it failed.
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().has_failed(),
+            "the liked set did not reach its failed state, so this test is not \
+             about a failed set"
+        );
+    });
+
+    assert!(
+        cx.debug_bounds("queue-b-trailing").is_none(),
+        "a failed liked set still drew hearts in the queue panel, which no \
+         click can act on"
+    );
+}
+
 /// One `w 260` slot with two mutually exclusive occupants: whenever a notice
 /// exists it takes the slot, and the cluster returns when it clears.
 #[gpui::test]
@@ -7109,4 +7300,208 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
     // queue at index 1 of the entity rather than at index 0 of the view.
     assert_eq!(crate::model::matching(&tracks, "warm"), [1]);
     assert_eq!(crate::model::matching(&tracks, ""), [0, 1]);
+}
+
+/// One album with one track on it, exactly as the detail endpoint hands one
+/// back.
+///
+/// Track id `42` throughout, so the row's `debug_selector` is `track-42`
+/// wherever this is used and the assertions below all name the same control.
+fn album_with_one_track() -> ymapi::ContextDetail {
+    ymapi::ContextDetail {
+        context: ContextRef::Album { id: 43481949 },
+        kind: ymapi::ContextKind::Album,
+        title: "Unknown Death 2002".to_string(),
+        subtitle: Some("Yung Lean".to_string()),
+        description: None,
+        cover_uri: Some(fixture_cover_uri("42")),
+        track_count: Some(1),
+        total: Some(Duration::from_secs(190)),
+        likes: Some(422),
+        year: Some(2013),
+        tracks: vec![ymapi::TrackSummary {
+            id: "42".to_string(),
+            title: "Robotboy".to_string(),
+            artists: "Yung Lean".to_string(),
+            cover_uri: Some(fixture_cover_uri("42")),
+            duration: Some(Duration::from_secs(190)),
+        }],
+    }
+}
+
+/// The album screen with that one row on it, and the handle its rows are found
+/// through.
+///
+/// Takes the player rather than building one, because the globals this route
+/// reads have to be installed in order: `wired_player` installs the session,
+/// the caller then installs the liked set and settles the session, and only
+/// then may the window be opened — a `Playlist` that rendered a row before the
+/// likes global existed would panic on the first one.
+///
+/// The detail is put in place through `load_for_test` rather than through
+/// `open`, because `open` fetches through `YMApi` and no test has a service for
+/// it: a real `open` here would only ever reach the failed state, which draws
+/// no rows at all.
+fn album_with_one_row(
+    cx: &mut TestAppContext,
+    player: Entity<PlayerVm>,
+) -> (Entity<Playlist>, &mut VisualTestContext) {
+    cx.update(gpui_component::init);
+
+    let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+    let (playlist, cx) =
+        cx.add_window_view(move |window, cx| Playlist::new(app, player, window, cx));
+
+    let vm = cx.update(|_, cx| playlist.read(cx).vm().clone());
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| vm.load_for_test(album_with_one_track(), cx));
+    });
+    cx.run_until_parked();
+
+    (playlist, cx)
+}
+
+/// An anonymous session gets no heart on the album screen — no heart at all,
+/// not a heart without a handler.
+///
+/// Driven through the *rendered* row rather than through the builder, for the
+/// reason the search twin of this test gives: withholding only the callback
+/// leaves the glyph painted, so a builder assertion would pass against exactly
+/// the defect this pins. `TrackRow` paints a `debug_selector` on its trailing
+/// control, so absence is that selector finding no bounds.
+///
+/// Not vacuous: the same selector is looked for again once the session is
+/// authenticated and the set has loaded, and it must be found.
+#[gpui::test]
+async fn an_anonymous_album_row_draws_no_like_control(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["42"]);
+
+    let (_playlist, cx) = album_with_one_row(cx, player);
+
+    assert!(
+        cx.debug_bounds("track-42-trailing").is_none(),
+        "an anonymous session was drawn a like control on the album screen"
+    );
+
+    // The other half of the same rule, and the whole of the reported bug: a
+    // session that was restored before this view existed still has to resolve
+    // the hearts, with no restart and no re-navigation. Nothing here calls
+    // `ensure_loaded` by hand — the screen's own nudge is what loads the set.
+    let session = cx.update(|_, cx| SessionVm::global(cx));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("track-42-trailing").is_some(),
+        "signing in did not bring the album row's like control back, so the \
+         anonymous assertion above proves nothing"
+    );
+}
+
+/// Activating an album row's heart likes the track and does **not** start it.
+///
+/// The row's activation on this screen *plays* — and plays the whole entity
+/// from that row — so a heart that leaked through to `play_from` would queue
+/// music the user did not ask for.
+#[gpui::test]
+async fn liking_an_album_row_does_not_start_the_track(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["7"]);
+
+    // Authenticated, because that is the only session the heart is a control
+    // in: an anonymous one has no library to put anything in.
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let (_playlist, cx) = album_with_one_row(cx, player.clone());
+
+    // The heart of the row the route really built, clicked where it was
+    // painted. A row built without `on_trailing_click` draws the same glyph
+    // with nothing behind it, and that is exactly what this has to catch.
+    click_selector(cx, "track-42-trailing");
+
+    // Not vacuous: the handler really did fire, and the like really was asked
+    // for. A test that only asserted the absence of playback would pass just as
+    // well against a heart wired to nothing.
+    assert_eq!(
+        likes_backend.mutations(),
+        vec![("42".to_string(), true)],
+        "the album row's heart did not ask for the like"
+    );
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.track().is_none(),
+            "liking an album row started playing it"
+        );
+        assert!(
+            player.queue().is_empty(),
+            "liking an album row queued the entity"
+        );
+    });
+}
+
+/// A like made from the album screen is a like everywhere.
+///
+/// Asserted on the shared set rather than on a second rendered surface, the way
+/// the search twin of this test is: every surface reads that one set, so a
+/// second copy of the truth is what this forbids.
+///
+/// It also pins the load. The session is authenticated *before* the view is
+/// built — the state a restored session leaves — and nothing calls
+/// `ensure_loaded` by hand, so a screen that never nudged the set would leave
+/// it `Idle`, draw no control at all, and fail on the click.
+#[gpui::test]
+async fn a_like_made_from_an_album_lands_in_the_shared_set(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["7"]);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let (_playlist, cx) = album_with_one_row(cx, player);
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+
+    // The route asked for the set itself, with an authenticated session and
+    // nobody calling the command.
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            vec!["7".to_string()],
+            "opening an album with a signed-in session did not load the liked set"
+        );
+    });
+
+    // Through the rendered row's own trailing control, so the like this asserts
+    // is one a click on screen can really produce.
+    click_selector(cx, "track-42-trailing");
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().contains("42"),
+            "a like made from the album screen is not in the set Collection reads"
+        );
+        // At the front, because the service's order is newest-first and the
+        // track was just liked.
+        assert_eq!(
+            liked_order(likes),
+            vec!["42".to_string(), "7".to_string()],
+            "the new like did not land at the head of the order"
+        );
+    });
 }

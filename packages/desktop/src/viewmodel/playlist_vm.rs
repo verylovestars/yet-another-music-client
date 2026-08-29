@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{Context, Entity, Task};
+#[cfg(test)]
+use ymapi::ContextDetail;
 use ymapi::{ContextRef, YMApi};
 
 use crate::model::DetailState;
@@ -150,5 +152,22 @@ impl PlaylistVm {
     /// Command: play the entity from its first track.
     pub fn play_all(&mut self, cx: &mut Context<Self>) {
         self.play_from(0, cx);
+    }
+}
+
+#[cfg(test)]
+impl PlaylistVm {
+    /// Put a loaded entity in place with no network round-trip.
+    ///
+    /// The same seam `CollectionVm::load_for_test` is, and for the same reason:
+    /// `open` fetches through `YMApi`, which no test has a service for, so this
+    /// is the only way a test can render a screen that actually has rows on it.
+    /// The task field is cleared with the state, so an in-flight fetch cannot
+    /// land on top of what a test just put there.
+    pub fn load_for_test(&mut self, detail: ContextDetail, cx: &mut Context<Self>) {
+        self.context = Some(detail.context);
+        self.task = None;
+        self.detail = DetailState::Loaded(Box::new(detail));
+        cx.notify();
     }
 }

@@ -412,6 +412,12 @@ impl Render for Player {
                 this.child(queue_panel(
                     &queue,
                     upcoming,
+                    // The same set and the same guard the NowPlaying heart
+                    // above was built from, read once for the whole frame:
+                    // the panel maps over a page of tracks, so a per-row
+                    // global read would be a borrow per row.
+                    &likes,
+                    authenticated && likes.is_loaded(),
                     &tokens,
                     &self.vm,
                     &self.queue_scroll,
@@ -847,9 +853,26 @@ fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
 /// track inside `overflow_hidden()` with no scroller, so a play-all over a
 /// liked library drew well over a thousand rows and clipped all but the first
 /// few — work nobody could reach, because clipping is not scrolling.
+///
+/// `liked` and `likeable` are passed in rather than read here, the way search's
+/// rows take them: this builds one row per fetched queue entry — a page of
+/// them — and reading a ViewModel inside that loop would be a borrow per row.
+/// Both are read once per frame in [`Player::render`], and that read is what
+/// subscribes the bar to them, so an explicit observation beside it would be
+/// dead code.
+///
+/// `likeable` is the surface's answer and not the track's: the session is
+/// authenticated **and** the liked set is loaded. Both halves are required
+/// because a heart can only act when both hold — an anonymous session has no
+/// library to put anything in, and [`LikesVm::toggle`] is a silent no-op
+/// against a set that is `Idle`, `Loading` or `Failed`. When it does not hold
+/// the control is *absent*, exactly as it is in the bar's own NowPlaying zone
+/// and in search results.
 fn queue_panel(
     queue: &[ymapi::TrackSummary],
     upcoming: usize,
+    liked: &LikedTracks,
+    likeable: bool,
     tokens: &theme::Tokens,
     vm: &Entity<PlayerVm>,
     scroll: &gpui::ScrollHandle,
@@ -867,16 +890,34 @@ fn queue_panel(
     let rows: Vec<_> = queue
         .iter()
         .map(|track| {
-            ui::TrackRow::new(
+            let row = ui::TrackRow::new(
                 gpui::SharedString::from(format!("queue-{}", track.id)),
                 track.title.clone(),
             )
             .artist(track.artists.clone())
-            .duration(track.duration)
-            // Nothing in this panel can be liked — it is out of scope for the
-            // like control by design — so the row draws no trailing control at
-            // all rather than the default inert heart it used to.
-            .trailing(ui::TrailingControl::Absent)
+            .duration(track.duration);
+
+            // These are real service tracks, so they are likeable like any
+            // other — but only on a surface that can act. When it cannot, the
+            // row draws no trailing control at all rather than a heart whose
+            // every click is swallowed.
+            if !likeable {
+                return row.trailing(ui::TrailingControl::Absent);
+            }
+
+            // The one answer to "is this liked", the same one the bar's own
+            // NowPlaying heart and search's rows read, so a track showing in
+            // two places at once cannot disagree with itself. The toggle is a
+            // sibling of the row's activate target rather than a child of it,
+            // which is what keeps liking a queued track from also skipping to
+            // it.
+            let id = track.id.clone();
+
+            row.liked(liked.contains(&track.id))
+                .on_trailing_click(move |_, _, cx| {
+                    let id = id.clone();
+                    LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+                })
         })
         .collect();
 
