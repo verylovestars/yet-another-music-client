@@ -13,13 +13,13 @@ use std::sync::Arc;
 
 use audio::{AudioEngine, FakeEngine};
 use gpui::{
-    AppContext as _, Context, Entity, Global, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, WindowAppearance, div,
+    AppContext as _, BackgroundExecutor, Context, Entity, Global, IntoElement, ParentElement as _,
+    Render, Styled as _, TestAppContext, VisualTestContext, Window, WindowAppearance, div,
 };
 use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{
-    AccessToken, AccountSummary, Activation, PlaybackLimit, StreamQuality, StreamSource,
+    AccessToken, AccountSummary, Activation, ApiError, PlaybackLimit, StreamQuality, StreamSource,
     TrackSummary,
 };
 
@@ -32,8 +32,9 @@ use crate::model::{
     ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
-    AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend,
-    SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
+    AppVm, CollectionVm, HomeVm, LikeChanged, LikeRefused, LikesBackend, LikesVm, PlayerBackend,
+    PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm,
+    UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, QualityControl, Search, account_row, quality_control,
@@ -4843,4 +4844,466 @@ async fn a_duration_wider_than_the_slot_moves_only_its_own_control(cx: &mut Test
         "the overlong duration did not grow its slot ({overlong:?} against {first:?}), so it is \
          being clipped instead — which would draw a different, wrong duration"
     );
+}
+
+// --- The liked set ---------------------------------------------------------
+
+/// A likes backend that answers from what a test put in it, and records what was
+/// asked.
+///
+/// The same seam `SearchBackend` and `PlayerBackend` provide: the in-flight
+/// guard, the latest-wins cancellation and the revert-on-refusal path are all
+/// about *when* a response arrives and *what* it said, and none of them is
+/// reachable against a live service inside `cargo test`.
+struct FakeLikes {
+    /// What an id fetch answers with.
+    ids: RefCell<Vec<String>>,
+    /// How many id fetches were issued. The number the "no second request"
+    /// tests are about.
+    fetches: Cell<usize>,
+    /// Every mutation asked for, in order, as `(id, liked)`.
+    mutations: RefCell<Vec<(String, bool)>>,
+    /// When set, every mutation is refused. The revert path is only reachable
+    /// from here.
+    refuse: Cell<bool>,
+    /// How long a response waits on the test clock before it lands. `None`
+    /// answers within the same task poll, which is what most tests want; a
+    /// duration is what makes "while the first is still in flight" a real
+    /// state rather than a task that never started.
+    delay: Cell<Option<Duration>>,
+    /// The clock the delay is measured on, so a test advances it explicitly and
+    /// nothing waits on wall time.
+    executor: BackgroundExecutor,
+}
+
+impl FakeLikes {
+    fn new(executor: BackgroundExecutor) -> Rc<Self> {
+        Rc::new(Self {
+            ids: RefCell::new(Vec::new()),
+            fetches: Cell::new(0),
+            mutations: RefCell::new(Vec::new()),
+            refuse: Cell::new(false),
+            delay: Cell::new(None),
+            executor,
+        })
+    }
+
+    fn answer_with(&self, ids: &[&str]) {
+        *self.ids.borrow_mut() = ids.iter().map(ToString::to_string).collect();
+    }
+
+    fn mutations(&self) -> Vec<(String, bool)> {
+        self.mutations.borrow().clone()
+    }
+}
+
+impl LikesBackend for FakeLikes {
+    fn liked_ids(
+        &self,
+        _token: AccessToken,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
+        self.fetches.set(self.fetches.get() + 1);
+        let ids = self.ids.borrow().clone();
+        let delay = self.delay.get();
+        let executor = self.executor.clone();
+
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                executor.timer(delay).await;
+            }
+            Ok(ids)
+        })
+    }
+
+    fn set_liked(
+        &self,
+        _token: AccessToken,
+        track_id: String,
+        liked: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+        self.mutations.borrow_mut().push((track_id, liked));
+        let refuse = self.refuse.get();
+        let delay = self.delay.get();
+        let executor = self.executor.clone();
+
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                executor.timer(delay).await;
+            }
+
+            if refuse {
+                Err(ApiError::Service("refused".to_string()))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+/// A `LikesVm` wired to a fake backend, with the session global it reads
+/// installed and its session watch armed.
+fn likes_vm(cx: &mut TestAppContext) -> (Entity<LikesVm>, Entity<SessionVm>, Rc<FakeLikes>) {
+    let backend = FakeLikes::new(cx.executor());
+
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let likes = cx.new(|_| LikesVm::new(backend.clone()));
+        LikesVm::set_global(likes.clone(), cx);
+        likes.update(cx, |likes, cx| likes.watch_session(cx));
+
+        (likes, session, backend)
+    })
+}
+
+fn liked_order(likes: &LikesVm) -> Vec<String> {
+    likes.state().ids().to_vec()
+}
+
+/// Collection opens, the session watch fires and something else asks — all in
+/// the same second. Only one request may go out, and `Loading` is what makes
+/// that true.
+#[gpui::test]
+async fn a_second_load_while_the_first_is_in_flight_issues_no_second_request(
+    cx: &mut TestAppContext,
+) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.answer_with(&["1", "2"]);
+    // Long enough that the first fetch is genuinely still in flight when the
+    // second call arrives, rather than a task that never started.
+    backend.delay.set(Some(Duration::from_secs(5)));
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    // The watch already issued one. Let the task start and block on the clock.
+    cx.run_until_parked();
+    assert_eq!(backend.fetches.get(), 1, "signing in did not load the set");
+    likes.read_with(cx, |likes, _| assert!(likes.state().is_loading()));
+
+    // Two more askers, while the answer is still on its way.
+    cx.update(|cx| {
+        likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
+        likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "a load while one was in flight issued a second request"
+    );
+
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(liked_order(likes), ["1", "2"]);
+        assert!(likes.state().contains("1"));
+    });
+
+    // And a load once it is there is still not a request.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.ensure_loaded(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "a load of an already-loaded set issued a request"
+    );
+}
+
+/// The set follows the account with no surface asking it to: signing out empties
+/// it, signing back in refills it.
+#[gpui::test]
+async fn the_liked_set_follows_the_session_with_no_manual_call(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.answer_with(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            ["1", "2", "3"],
+            "signing in did not load"
+        );
+    });
+
+    cx.update(|cx| session.update(cx, |session, cx| session.sign_out(cx)));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.state().is_loaded(),
+            "the previous account's likes survived the sign-out"
+        );
+        assert!(likes.state().ids().is_empty());
+        assert!(!likes.state().contains("1"));
+    });
+
+    // The next account gets its own answer, not the previous one's.
+    backend.answer_with(&["7"]);
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(liked_order(likes), ["7"], "signing back in did not refill");
+    });
+    assert_eq!(backend.fetches.get(), 2, "one fetch per sign-in, no more");
+}
+
+/// A refused toggle puts that one id back the way it was — at its own index
+/// when it was a removal — and leaves every other id alone.
+#[gpui::test]
+async fn a_refused_toggle_reverts_only_that_id(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.refuse.set(true);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        likes.update(cx, |likes, cx| {
+            likes.load_for_test(
+                ["1", "2", "3", "4"]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+                cx,
+            );
+        });
+    });
+
+    // The middle id, so a restore at either end would be visible.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("3", cx)));
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            ["1", "2", "4"],
+            "the unlike was not applied optimistically"
+        );
+        assert!(!likes.state().contains("3"));
+    });
+
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            ["1", "2", "3", "4"],
+            "the refused unlike did not come back at its own index"
+        );
+        assert!(
+            likes.state().contains("3"),
+            "a refused unlike stayed unliked"
+        );
+    });
+
+    // The other direction, from the state the revert left behind: a refused
+    // like goes away again and takes nothing else with it.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("9", cx)));
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            ["9", "1", "2", "3", "4"],
+            "a new like did not land at the front of a newest-first order"
+        );
+    });
+
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(!likes.state().contains("9"), "a refused like stayed liked");
+        assert_eq!(
+            liked_order(likes),
+            ["1", "2", "3", "4"],
+            "the refused like disturbed an id it was never about"
+        );
+    });
+
+    assert_eq!(
+        backend.mutations(),
+        [("3".to_string(), false), ("9".to_string(), true)],
+        "the requests did not match the activations"
+    );
+}
+
+/// An anonymous session has nothing to toggle. Nothing changes and nothing is
+/// asked of the service.
+#[gpui::test]
+async fn an_anonymous_toggle_mutates_nothing_and_issues_no_request(cx: &mut TestAppContext) {
+    let (likes, _session, backend) = likes_vm(cx);
+
+    // A set left over from a previous session, so the assertion is about the
+    // session check and not about there being nothing to change.
+    cx.update(|cx| {
+        likes.update(cx, |likes, cx| {
+            likes.load_for_test(vec!["1".to_string()], cx);
+        });
+        likes.update(cx, |likes, cx| likes.toggle("1", cx));
+        likes.update(cx, |likes, cx| likes.toggle("9", cx));
+    });
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            ["1"],
+            "an anonymous toggle changed the set"
+        );
+        assert!(!likes.has_task_for("1"), "an anonymous toggle spawned work");
+        assert!(!likes.has_task_for("9"));
+    });
+    assert!(
+        backend.mutations().is_empty(),
+        "an anonymous toggle reached the service"
+    );
+
+    // And an anonymous load asks for nothing either.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.ensure_loaded(cx)));
+    cx.run_until_parked();
+    assert_eq!(backend.fetches.get(), 0);
+}
+
+/// Two activations of one id, faster than a response: the second cancels the
+/// first, so the final state is the last activation and not the last response to
+/// arrive.
+#[gpui::test]
+async fn two_activations_of_one_id_resolve_latest_wins(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    // Every request is refused, so a first attempt that survived cancellation
+    // would revert the second one's state and the assertion would catch it.
+    backend.refuse.set(true);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        likes.update(cx, |likes, cx| {
+            likes.load_for_test(vec!["1".to_string(), "2".to_string()], cx);
+        });
+    });
+
+    // Unlike, then like again, before anything is polled.
+    cx.update(|cx| {
+        likes.update(cx, |likes, cx| likes.toggle("2", cx));
+        likes.update(cx, |likes, cx| likes.toggle("2", cx));
+    });
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().contains("2"),
+            "the last activation did not win"
+        );
+    });
+
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.mutations(),
+        [("2".to_string(), true)],
+        "the cancelled first attempt still reached the service"
+    );
+
+    likes.read_with(cx, |likes, _| {
+        // The second attempt was refused too, so "2" goes back to unliked — and
+        // to the place it was in before *that* attempt, which is out of the set.
+        assert!(
+            !likes.state().contains("2"),
+            "the refusal of the surviving attempt was not applied"
+        );
+        assert_eq!(liked_order(likes), ["1"], "another id moved");
+    });
+
+    // A toggle on a different id is untouched by any of this.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("1", cx)));
+    likes.read_with(cx, |likes, _| assert!(!likes.state().contains("1")));
+}
+
+/// The two events are what Collection reacts to — it removes a row on a change
+/// and puts it back on a refusal — so what they carry and when they arrive is
+/// the contract, not an implementation detail.
+#[gpui::test]
+async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.refuse.set(true);
+
+    let changed: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    let refused: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+
+    // A listener entity, because a subscription needs an owner and dropping the
+    // `Subscription` stops delivery with no error at all.
+    let listener = cx.update(|cx| {
+        let (probe, _) = Probe::new(|_| {});
+        cx.new(|_| probe)
+    });
+
+    let subscriptions = cx.update(|cx| {
+        let changed = changed.clone();
+        let refused = refused.clone();
+
+        listener.update(cx, |_, cx| {
+            (
+                cx.subscribe(&likes, move |_, _, event: &LikeChanged, _| {
+                    changed.borrow_mut().push((event.id.clone(), event.liked));
+                }),
+                cx.subscribe(&likes, move |_, _, event: &LikeRefused, _| {
+                    refused
+                        .borrow_mut()
+                        .push((event.id.clone(), event.attempted));
+                }),
+            )
+        })
+    });
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        likes.update(cx, |likes, cx| {
+            likes.load_for_test(vec!["1".to_string(), "2".to_string()], cx);
+        });
+        likes.update(cx, |likes, cx| likes.toggle("2", cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        changed.borrow().as_slice(),
+        [("2".to_string(), false)],
+        "the optimistic change was not announced, or was announced as the wrong direction"
+    );
+    assert_eq!(
+        refused.borrow().as_slice(),
+        [("2".to_string(), false)],
+        "the refusal did not report which direction was attempted"
+    );
+
+    // An accepted toggle announces the change and nothing else.
+    backend.refuse.set(false);
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(changed.borrow().len(), 2);
+    assert_eq!(
+        refused.borrow().len(),
+        1,
+        "an accepted toggle reported a refusal"
+    );
+
+    drop(subscriptions);
 }

@@ -34,6 +34,7 @@ Themed values are `light / dark`. Single values are theme-independent.
 | `text-on-dark-dim` | `#9C978E` | — same |
 | `accent` | `#FED42B` | — same |
 | `logo` | `#D3C417` | — same |
+| `like-active` | `#E5342A` | — same |
 | `border-hairline` | `#0000001A` | `#FFFFFF1F` |
 | `divider` | `#00000014` | `#FFFFFF14` |
 | `hover-overlay` | `#0000000D` | `#FFFFFF0D` |
@@ -44,6 +45,9 @@ Themed values are `light / dark`. Single values are theme-independent.
 | `hero-a` | `#FFE6A0` | `#4A3F14` |
 | `hero-b` | `#F3F1EC` | `#1C1B19` |
 | `transparent` | `#00000000` | — same |
+
+`like-active` is the liked state of the like control and nothing else — it is not a general
+"error" or "attention" red, and no other surface draws it.
 
 Literal colours used inline (not tokens): `#FFFFFF26` (progress + volume track),
 `#FFFFFF1F` (guest notice pill), `#1A1A1ACC` (wave glyph on hero art),
@@ -198,8 +202,8 @@ Designed rows: `Хмурый`/`Лауд` 1:24, `Кассета`/`Скрипто�
 
 **TrackRow** (component): `h_flex gap space-m 14, padding [space-xs 7, space-s 10], radius-m 8, items center, fill transparent`
 → Cover 40×40 radius-s → Meta `v_flex gap 1` (Title 13/500 `text-primary`, Artist 12/normal `text-tertiary`)
-→ Like icon `heart` 16 `text-tertiary` → Duration slot 40, right-aligned, 12/normal
-`text-tertiary`.
+→ Like icon, two states — unliked `heart` 16 `text-tertiary`, liked `heart-filled` 16
+`like-active` → Duration slot 40, right-aligned, 12/normal `text-tertiary`.
 Row fill on hover: `hover-overlay`.
 
 The duration is a **reserved slot of 40, not a trailing text run**, and it is drawn on every row —
@@ -280,7 +284,8 @@ root — GPUI has no z-index.
 
 - **NowPlaying** `w 300, h_flex gap 10, items center`: Cover 52×52 radius-s
   → Meta `v_flex gap 2` (Title 13/600 `text-on-dark`, Artist 12/normal `text-on-dark-dim`)
-  → Like icon `heart` 17 `text-on-dark-dim`
+  → Like icon, two states — unliked `heart` 17 `text-on-dark-dim`, liked `heart-filled` 17
+  `like-active`
 - **Transport** `flex fill, v_flex gap 5, items center`
   - Controls `h_flex gap 14`: `skip-back` 18 `text-on-dark` · PlayButton 38×38 circle fill `accent`
     with glyph 16 `text-primary` (`pause` while playing, `play` otherwise) · `skip-forward` 18
@@ -347,10 +352,13 @@ root — GPUI has no z-index.
 
 ## 10. Icon inventory used by the design
 
-All 23 files in `packages/ui/assets/icons`, which is the same set as `AppIcon`'s variants:
+All 24 files in `packages/ui/assets/icons`, which is the same set as `AppIcon`'s variants:
 `arrow-right`, `audio-lines`, `audio-waveform`, `check`, `chevron-down`, `globe`, `heart`,
-`house`, `list-music`, `log-out`, `pause`, `pause-filled`, `play`, `play-filled`, `repeat`,
-`search`, `settings`, `skip-back`, `skip-forward`, `sun-moon`, `user`, `volume-2`, `x`.
+`heart-filled`, `house`, `list-music`, `log-out`, `pause`, `pause-filled`, `play`, `play-filled`,
+`repeat`, `search`, `settings`, `skip-back`, `skip-forward`, `sun-moon`, `user`, `volume-2`, `x`.
+
+`heart-filled` is not drawn independently: it is **generated from `heart`'s own outer contour**,
+so the two glyphs share one silhouette and the like toggle cannot shift a pixel between states.
 
 One list, not two. `icon.rs`'s `every_embedded_file_has_a_name` iterates the embedded
 directory and fails on any file no `AppIcon` variant reaches, and

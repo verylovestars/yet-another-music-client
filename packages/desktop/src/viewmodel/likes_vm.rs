@@ -1,0 +1,344 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+
+use gpui::{App, Context, Entity, EventEmitter, Global, Subscription, Task};
+use ymapi::{AccessToken, ApiError, YMApi};
+
+use crate::model::{LikedTracks, RemovedLike};
+use crate::viewmodel::SessionVm;
+
+type IdsFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>>;
+type MutationFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>>>>;
+
+/// Where the liked ids come from and where a like goes.
+///
+/// A seam, for the same reason [`crate::viewmodel::PlayerBackend`] is one: the
+/// in-flight guard, the latest-wins cancellation and the revert-on-refusal path
+/// are all consequences of *when* a response arrives and *what* it said, and
+/// none of them is reachable against a live service inside `cargo test`.
+/// Production is [`LiveLikes`]; the headless suite supplies its own.
+///
+/// The token is a parameter rather than state, because the session can change
+/// under a long-lived entity and a client built once would keep using the token
+/// the app started with.
+pub trait LikesBackend: 'static {
+    /// Every liked track id, newest first.
+    fn liked_ids(&self, token: AccessToken) -> IdsFuture;
+
+    /// Like or unlike one track. `liked` is the state being asked for, not the
+    /// state being left, so the two directions are one call site here and one
+    /// branch in the implementation.
+    fn set_liked(&self, token: AccessToken, track_id: String, liked: bool) -> MutationFuture;
+}
+
+/// The real service.
+pub struct LiveLikes;
+
+impl LikesBackend for LiveLikes {
+    fn liked_ids(&self, token: AccessToken) -> IdsFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            // `account()` first, and not for tidiness: every likes endpoint is
+            // addressed by a uid the client learns only from account status, and
+            // a client that has not asked refuses with `RequiresAccount` before
+            // a request goes out — which would render as a failure and read as a
+            // bug for a user who is plainly signed in.
+            api.account().await?;
+            api.liked_track_ids().await
+        })
+    }
+
+    fn set_liked(&self, token: AccessToken, track_id: String, liked: bool) -> MutationFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            api.account().await?;
+
+            if liked {
+                api.like_track(&track_id).await
+            } else {
+                api.unlike_track(&track_id).await
+            }
+        })
+    }
+}
+
+/// A like landed, optimistically. `liked` is the state the id is now in.
+///
+/// Emitted before the request goes out, because the whole point of the
+/// optimistic toggle is that the answer is on screen in the frame the click
+/// happened in.
+#[derive(Debug, Clone)]
+pub struct LikeChanged {
+    pub id: String,
+    pub liked: bool,
+}
+
+/// The service refused a like, and this ViewModel has already put its own state
+/// back. `attempted` is the state that was asked for and did not happen, so a
+/// subscriber can tell a refused like from a refused unlike without keeping a
+/// copy of what it emitted.
+#[derive(Debug, Clone)]
+pub struct LikeRefused {
+    pub id: String,
+    pub attempted: bool,
+}
+
+impl EventEmitter<LikeChanged> for LikesVm {}
+impl EventEmitter<LikeRefused> for LikesVm {}
+
+/// The one answer to "is this track id liked", for every surface that draws a
+/// heart.
+///
+/// Installed as a global that wraps the entity, the way [`SessionVm`] is: a
+/// global holding the set directly would not be tracked, and a view reading it
+/// in `render` would silently never repaint.
+///
+/// It does **not** implement `Render`. That absence is the whole of what makes
+/// it a ViewModel rather than a view.
+pub struct LikesVm {
+    state: LikedTracks,
+    backend: Rc<dyn LikesBackend>,
+    /// Retained: dropping a `Task` cancels the work. Also the in-flight guard's
+    /// other half — the `Loading` state is what [`Self::ensure_loaded`] tests,
+    /// and this is what keeps the fetch alive long enough for that to be true.
+    load_task: Option<Task<()>>,
+    /// One in-flight mutation per track id.
+    ///
+    /// Keyed by id rather than kept as one field, so a like on track A cannot
+    /// cancel a like on track B. Inserting drops whatever was there for that id,
+    /// and dropping a GPUI task cancels it — which is where latest-wins comes
+    /// from, with no generation counter and nothing to compare a late response
+    /// against.
+    tasks: HashMap<String, Task<()>>,
+    /// Retained: binding a `Subscription` to `_` drops it immediately and
+    /// delivery stops with no error, no warning and no panic.
+    session_watch: Option<Subscription>,
+}
+
+impl LikesVm {
+    pub fn new(backend: Rc<dyn LikesBackend>) -> Self {
+        Self {
+            state: LikedTracks::Idle,
+            backend,
+            load_task: None,
+            tasks: HashMap::new(),
+            session_watch: None,
+        }
+    }
+
+    pub fn state(&self) -> &LikedTracks {
+        &self.state
+    }
+
+    // --- Commands ---------------------------------------------------------
+
+    /// Command: make sure the liked ids are loaded, and load them if not.
+    ///
+    /// Idempotent by design. Collection asks on every open, the session watch
+    /// asks on every sign-in, and both may happen in the same frame; a second
+    /// call while a first is in flight must issue no second request. `Loading`
+    /// is what makes that true, so it is set *before* the spawn rather than
+    /// inside the task.
+    ///
+    /// A previous `Failed` is not sticky, which is what makes this the retry as
+    /// well as the load: nothing else has to exist for a failed set to be asked
+    /// for again.
+    pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_loaded() || self.state.is_loading() {
+            return;
+        }
+
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            // Anonymous: no request is issued at all, and no state is claimed.
+            // Every heart in the app reads unliked, which is the truth.
+            return;
+        };
+
+        self.state = LikedTracks::Loading;
+        cx.notify();
+
+        let backend = self.backend.clone();
+
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            let ids = backend.liked_ids(token).await;
+
+            this.update(cx, |this, cx| {
+                this.state = match ids {
+                    Ok(ids) => LikedTracks::loaded(ids),
+                    // A failure is a state, never an unwrap, and never an empty
+                    // library.
+                    Err(_) => LikedTracks::Failed,
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Command: watch the session, so the set follows the account.
+    ///
+    /// Called once from the app's construction site, after the session global is
+    /// installed. Reacts to the *transitions*, not the state: signing in loads,
+    /// signing out drops everything, and an unrelated notify on `SessionVm` — of
+    /// which there are many, since it also carries the playback limit — must not
+    /// re-issue a fetch.
+    pub fn watch_session(&mut self, cx: &mut Context<Self>) {
+        let session = SessionVm::global(cx);
+        let mut was_authenticated = session.read(cx).is_authenticated();
+
+        self.session_watch = Some(cx.observe(&session, move |this, session, cx| {
+            let is_authenticated = session.read(cx).is_authenticated();
+
+            if is_authenticated && !was_authenticated {
+                this.ensure_loaded(cx);
+            } else if was_authenticated && !is_authenticated {
+                this.clear(cx);
+            }
+
+            was_authenticated = is_authenticated;
+        }));
+    }
+
+    /// Command: forget everything this account liked.
+    ///
+    /// Both task fields go too. Dropping them cancels the work, which is what
+    /// stops a response for the previous account from landing on the next one.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.load_task = None;
+        self.tasks.clear();
+        self.state = LikedTracks::Idle;
+        cx.notify();
+    }
+
+    /// Command: like the track if it is not liked, unlike it if it is.
+    ///
+    /// The whole mutation happens before the first await — flip, notify, emit,
+    /// *then* spawn — so the heart answers in the frame the click happened in
+    /// rather than a round trip later. The task is keyed by the track id, so
+    /// inserting it drops any in-flight request for the same id and cancels it:
+    /// a double activation is latest-wins for free.
+    ///
+    /// A no-op when the set is not loaded or the session is anonymous. In
+    /// neither case is there a truthful optimistic state to show.
+    pub fn toggle(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            return;
+        };
+
+        // What the click asks for, which is the opposite of what is true now.
+        let liked = !self.state.contains(track_id);
+
+        // `removed` is kept for the refusal path only: putting the id back at
+        // its own index is the difference between a revert and a reorder, and on
+        // a newest-first list a reorder is a visible lie.
+        let (next, removed) = if liked {
+            match self.state.with(track_id) {
+                Some(next) => (next, None),
+                None => return,
+            }
+        } else {
+            match self.state.without(track_id) {
+                Some((next, removed)) => (next, Some(removed)),
+                None => return,
+            }
+        };
+
+        self.state = next;
+        cx.notify();
+
+        let id = track_id.to_string();
+        cx.emit(LikeChanged {
+            id: id.clone(),
+            liked,
+        });
+
+        let backend = self.backend.clone();
+        let request_id = id.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            if backend.set_liked(token, request_id, liked).await.is_ok() {
+                return;
+            }
+
+            this.update(cx, |this, cx| this.revert(&id, liked, removed.as_ref(), cx))
+                .ok();
+        });
+
+        self.tasks.insert(track_id.to_string(), task);
+    }
+
+    /// Put one id back the way it was, and say so.
+    ///
+    /// One id and nothing else: a refused like on track A must leave a
+    /// successful like on track B alone, which is why the revert is expressed as
+    /// `with`/`restoring` on the *current* state rather than as a saved snapshot
+    /// of the whole set being put back.
+    fn revert(
+        &mut self,
+        id: &str,
+        attempted: bool,
+        removed: Option<&RemovedLike>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state = match removed {
+            // The attempt was a removal, so the id goes back at its index.
+            Some(removed) => self.state.restoring(removed),
+            // The attempt was an addition, so taking it out again is the
+            // revert. `without` answering `None` means the id is already gone —
+            // a sign-out, a refetch — and there is nothing to undo.
+            None => match self.state.without(id) {
+                Some((next, _)) => next,
+                None => return,
+            },
+        };
+
+        cx.notify();
+        cx.emit(LikeRefused {
+            id: id.to_string(),
+            attempted,
+        });
+    }
+}
+
+#[cfg(test)]
+impl LikesVm {
+    /// Put a loaded set in place with no network round-trip.
+    pub fn load_for_test(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.state = LikedTracks::loaded(ids);
+        cx.notify();
+    }
+
+    /// Whether a mutation is still in flight for `id`. Used to assert that a
+    /// rejected activation spawns nothing at all.
+    pub fn has_task_for(&self, id: &str) -> bool {
+        self.tasks.contains_key(id)
+    }
+}
+
+/// Discovery for the liked set: a global that *wraps* the entity rather than
+/// holding the data, exactly as `SessionVm` does.
+///
+/// Globals are not auto-tracked — a view reading one in `render` does not
+/// re-render when it mutates. Wrapping an entity keeps the auto-tracking, while
+/// the global saves every row, every search result and the player bar from being
+/// handed the entity by whatever happens to own them.
+struct GlobalLikes(Entity<LikesVm>);
+
+impl Global for GlobalLikes {}
+
+impl LikesVm {
+    /// Install the liked set as the app-wide source of truth.
+    pub fn set_global(likes: Entity<Self>, cx: &mut App) {
+        cx.set_global(GlobalLikes(likes));
+    }
+
+    /// The app-wide liked set. Panics if it was never installed, which would be
+    /// a startup-order bug rather than anything a user can cause.
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalLikes>().0.clone()
+    }
+}

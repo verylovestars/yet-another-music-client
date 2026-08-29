@@ -164,8 +164,8 @@ the `shared` array of `the_two_palettes_agree_only_where_the_design_says_they_do
 (`theme.rs:220-226`) and in `design-system`'s closed list of theme-independent tokens. One value is
 correct rather than lazy: the heart is drawn on `bg-surface` (`#FFFFFF` / `#1C1B19`), on `bg-sunken`
 (`#F4F4F4` / `#232220`) and on `bg-player` (`#1F1D1A` / `#0F0E0D`), and `#E5342A` clears 3:1 on all
-six — 4.32:1 on white, 3.93:1 on `#F4F4F4`, 3.98:1 on `#1C1B19`, 3.89:1 on `#1F1D1A`, 4.47:1 on
-`#0F0E0D`. A themed pair would need a second value with no surface asking for one.
+six — 4.32:1 on white, 3.93:1 on `#F4F4F4`, 3.98:1 on `#1C1B19`, 3.68:1 on `#232220`, 3.89:1 on
+`#1F1D1A`, 4.46:1 on `#0F0E0D`. A themed pair would need a second value with no surface asking for one.
 
 `design/ym-app-design.md` is updated to name the token and the glyph, because `design-system`'s first
 requirement checks the code against the design, and a token the design does not name has nowhere to

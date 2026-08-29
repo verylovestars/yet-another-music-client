@@ -47,6 +47,16 @@ GRAVITY_ICONS = {
     "Pause": "pause",
     "Play": "play",
 }
+
+# gravity-ui icons written a second time as a solid silhouette. The sprite sheet
+# does carry a filled heart family (`liked_xxs`, `liked_xs`, `liked_m`), and one
+# `SPRITE_ICONS` entry would pull one in, but those are drawn at 20 and 24 in a
+# different family: a toggle between two silhouettes that do not agree visibly
+# jumps under the pointer. Deriving the filled state from the outlined state's
+# own outer contour is what makes the two states one shape.
+GRAVITY_FILLED = {
+    "Heart": "heart-filled",
+}
 GRAVITY_SOURCE = ROOT / "tools/icons/gravity_ui.rs"
 
 
@@ -228,6 +238,35 @@ def from_sprite() -> None:
         write(stem, view_box, defs + body)
 
 
+def outer_contour(body: str) -> str:
+    """`body` with its path's first subpath kept and every later one dropped.
+
+    A gravity-ui outline glyph is a single `<path>` carrying two subpaths under
+    `fill-rule="evenodd"`: the outer silhouette, and the inner hole that turns
+    it from a solid shape into an outline. Dropping the second fills the shape
+    in, and because the first is copied out byte for byte the filled glyph's
+    edge lands exactly on the outlined glyph's outer edge -- which is the whole
+    point, since anything else would make a toggle between the two states jump.
+
+    The subpath split is a scan for the moveto commands, `M` and `m`, which are
+    the only two letters in a `d` string that can begin a subpath. Both the
+    count and the presence of the path data are asserted rather than assumed: a
+    future icon update that reshapes the glyph should stop the script here
+    rather than quietly emit half a heart.
+    """
+    data = re.search(r'\bd="([^"]+)"', body)
+    if data is None:
+        raise SystemExit("the glyph to fill has no path data")
+
+    subpaths = re.findall(r"[Mm][^Mm]*", data.group(1))
+    if len(subpaths) != 2:
+        raise SystemExit(
+            "expected a silhouette and one hole, found %d subpaths" % len(subpaths)
+        )
+
+    return body[: data.start(1)] + subpaths[0] + body[data.end(1) :]
+
+
 def from_gravity() -> None:
     if not GRAVITY_SOURCE.exists():
         print(f"skipping gravity icons, {GRAVITY_SOURCE} not found")
@@ -242,6 +281,8 @@ def from_gravity() -> None:
         body = re.search(r'body: r#"(.*?)"#,', blob, re.S).group(1)
         view_box = re.search(r'view_box: "([^"]+)"', blob).group(1)
         write(GRAVITY_ICONS[name], view_box, body)
+        if name in GRAVITY_FILLED:
+            write(GRAVITY_FILLED[name], view_box, outer_contour(body))
 
 
 def from_inline() -> None:

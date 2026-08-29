@@ -229,27 +229,36 @@ pub fn format_duration(duration: Duration) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// The glyph, its colour and the name its element id is built from, for one
+/// trailing control.
+///
+/// Lifted out of `render` so the choice is a value a test can read: the liked
+/// and the unliked state have to differ in *both* the glyph and the colour, and
+/// nothing about an element tree built inside `render` says so out loud.
+///
+/// Both controls are one 16 px glyph, and each sets its own colour: `svg()`
+/// rasterises to an alpha mask tinted by the element's own computed text colour
+/// and inherits none, so a glyph that names no colour paints nothing at all.
+///
+/// One `liked` flag chooses the glyph and the colour together, rather than two
+/// branches that could disagree. The filled heart is `heart`'s own outer
+/// contour with the inner cut dropped (`tools/icons/extract.py`), so the two
+/// states are one silhouette and the toggle does not move under the pointer.
+fn trailing_glyph(
+    trailing: TrailingControl,
+    tokens: &theme::Tokens,
+) -> (AppIcon, Hsla, &'static str) {
+    match trailing {
+        TrailingControl::Like { liked: true } => (AppIcon::HeartFilled, tokens.like_active, "like"),
+        TrailingControl::Like { liked: false } => (AppIcon::Heart, tokens.text_tertiary, "like"),
+        TrailingControl::Remove => (AppIcon::X, tokens.text_tertiary, "remove"),
+    }
+}
+
 impl RenderOnce for TrackRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        // Both controls are one 16 px glyph, and each sets its own colour:
-        // `svg()` rasterises to an alpha mask tinted by the element's own
-        // computed text colour and inherits none, so a glyph that names no
-        // colour paints nothing at all.
-        let (glyph, glyph_color, control) = match self.trailing {
-            // The design gives no filled heart, so a liked track is the accent
-            // colour on the same glyph.
-            TrailingControl::Like { liked } => (
-                AppIcon::Heart,
-                if liked {
-                    tokens.accent
-                } else {
-                    tokens.text_tertiary
-                },
-                "like",
-            ),
-            TrailingControl::Remove => (AppIcon::X, tokens.text_tertiary, "remove"),
-        };
+        let (glyph, glyph_color, control) = trailing_glyph(self.trailing, &tokens);
         let activate_id = ElementId::Name(format!("{}-activate", self.id).into());
         let control_id = ElementId::Name(format!("{}-{control}", self.id).into());
         // Derived from the row's own id so two rows in one window do not collide.
@@ -396,7 +405,6 @@ impl RenderOnce for TrackRow {
                 h_flex()
                     .id(control_id)
                     .flex_none()
-                    .cursor_pointer()
                     // Test-only handle on this element's painted bounds. A no-op
                     // outside `cfg(any(test, feature = "test-support"))`
                     // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
@@ -406,8 +414,16 @@ impl RenderOnce for TrackRow {
                     // read one — `cargo test -p ui` has no window at all.
                     .debug_selector(move || format!("{selector_id}-trailing"))
                     .child(svg().path(glyph.path()).size(HEART).text_color(glyph_color))
+                    // The cursor and the hover response live here, beside the
+                    // click, rather than on the chain above: a control that
+                    // advertises a click it does not have is a defect, and the
+                    // row is rendered without this callback on every surface
+                    // that has nothing for the control to do.
                     .when_some(self.on_trailing_click, |this, handler| {
-                        this.on_click(move |event, window, cx| handler(event, window, cx))
+                        this.cursor_pointer()
+                            .rounded(theme::RADIUS_S)
+                            .hover(|this| this.bg(tokens.hover_overlay))
+                            .on_click(move |event, window, cx| handler(event, window, cx))
                     }),
             )
             .child(
@@ -624,6 +640,69 @@ mod tests {
         assert!(row.cover.is_none());
         assert!(row.duration.is_none());
         assert!(!row.provisional);
+    }
+
+    /// The two like states must differ in the glyph *and* in the colour. A
+    /// branch that collapsed to one glyph would leave the state readable only
+    /// as a tint, which is what this row used to do and what the like control
+    /// exists to fix; a branch that collapsed to one colour would draw a filled
+    /// heart in the resting grey. Neither failure is visible in a passing build
+    /// any other way.
+    #[test]
+    fn the_two_like_states_differ_in_both_glyph_and_colour() {
+        let tokens = theme::Tokens::light();
+
+        let (liked_glyph, liked_colour, liked_control) =
+            trailing_glyph(TrailingControl::Like { liked: true }, &tokens);
+        let (unliked_glyph, unliked_colour, unliked_control) =
+            trailing_glyph(TrailingControl::Like { liked: false }, &tokens);
+
+        assert_eq!(liked_glyph, AppIcon::HeartFilled);
+        assert_eq!(unliked_glyph, AppIcon::Heart);
+        assert_ne!(
+            liked_glyph, unliked_glyph,
+            "both like states draw the same glyph"
+        );
+
+        assert_eq!(liked_colour, tokens.like_active);
+        assert_eq!(unliked_colour, tokens.text_tertiary);
+        assert_ne!(
+            liked_colour, unliked_colour,
+            "both like states draw the same colour"
+        );
+
+        // The liked colour is its own token, not the accent the row used to
+        // borrow: the accent already means transport and active elsewhere.
+        assert_ne!(
+            liked_colour, tokens.accent,
+            "the liked heart is painted in the accent again"
+        );
+
+        // And both are still the same control, so the id the click and the test
+        // selector are built from does not depend on the state.
+        assert_eq!(liked_control, "like");
+        assert_eq!(unliked_control, "like");
+    }
+
+    /// The dark palette has to make the same two choices, because the glyph is
+    /// chosen from the flag and the colour from the palette, and only one of
+    /// those two is appearance-dependent.
+    #[test]
+    fn the_like_states_stay_distinct_in_the_dark_palette() {
+        let tokens = theme::Tokens::dark();
+
+        let (liked_glyph, liked_colour, _) =
+            trailing_glyph(TrailingControl::Like { liked: true }, &tokens);
+        let (unliked_glyph, unliked_colour, _) =
+            trailing_glyph(TrailingControl::Like { liked: false }, &tokens);
+
+        assert_ne!(liked_glyph, unliked_glyph);
+        assert_ne!(liked_colour, unliked_colour);
+        assert_eq!(
+            liked_colour,
+            theme::Tokens::light().like_active,
+            "the liked colour is theme-independent"
+        );
     }
 
     /// `liked(..)` must stay a view of the same field the trailing control

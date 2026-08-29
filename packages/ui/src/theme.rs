@@ -108,6 +108,19 @@ pub struct Tokens {
     pub text_on_dark: Hsla,
     pub text_on_dark_dim: Hsla,
     pub accent: Hsla,
+    /// The liked state of a like control, and nothing else.
+    ///
+    /// Theme-independent on purpose: the heart is drawn on `bg_surface`, on
+    /// `bg_sunken` and on the always-dark `bg_player`, and one value clears
+    /// WCAG's 3:1 for a graphical object on all six of those grounds — 4.32:1
+    /// on `#FFFFFF`, 3.93:1 on `#F4F4F4`, 3.98:1 on `#1C1B19`, 3.68:1 on
+    /// `#232220`, 3.89:1 on `#1F1D1A` and 4.47:1 on `#0F0E0D`. A themed pair
+    /// would need a second value that no surface is asking for.
+    ///
+    /// Separate from [`Tokens::accent`], which already means transport and
+    /// active — the play button, the selected tab pill, the progress fill. A
+    /// liked row painted in the accent reads as a selected row.
+    pub like_active: Hsla,
     pub logo: Hsla,
     pub border_hairline: Hsla,
     pub divider: Hsla,
@@ -134,6 +147,7 @@ impl Tokens {
             text_on_dark: rgb(0xF2F0EC).into(),
             text_on_dark_dim: rgb(0x9C978E).into(),
             accent: rgb(0xFED42B).into(),
+            like_active: rgb(0xE5342A).into(),
             logo: rgb(0xD3C417).into(),
             border_hairline: rgba(0x0000001A).into(),
             divider: rgba(0x00000014).into(),
@@ -160,6 +174,7 @@ impl Tokens {
             text_on_dark: rgb(0xF2F0EC).into(),
             text_on_dark_dim: rgb(0x9C978E).into(),
             accent: rgb(0xFED42B).into(),
+            like_active: rgb(0xE5342A).into(),
             logo: rgb(0xD3C417).into(),
             border_hairline: rgba(0xFFFFFF1F).into(),
             divider: rgba(0xFFFFFF14).into(),
@@ -221,6 +236,7 @@ mod tests {
             (light.text_on_dark, dark.text_on_dark),
             (light.text_on_dark_dim, dark.text_on_dark_dim),
             (light.accent, dark.accent),
+            (light.like_active, dark.like_active),
             (light.logo, dark.logo),
             (light.transparent, dark.transparent),
         ];

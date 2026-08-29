@@ -16,6 +16,7 @@
 mod app_vm;
 mod collection_vm;
 mod home_vm;
+mod likes_vm;
 mod player_vm;
 mod preferences_vm;
 mod search_history_vm;
@@ -27,6 +28,11 @@ pub use collection_vm::CollectionVm;
 #[cfg(test)]
 pub(crate) use collection_vm::UNLIKE_FAILED;
 pub use home_vm::HomeVm;
+/// The seam the headless suite implements. Production only ever needs
+/// [`LiveLikes`], so naming the trait outside tests would be noise.
+#[cfg(test)]
+pub(crate) use likes_vm::LikesBackend;
+pub use likes_vm::{LikeChanged, LikeRefused, LikesVm, LiveLikes};
 pub use player_vm::{LiveBackend, PlayerVm};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveBackend`], so naming the trait outside tests would be noise.

@@ -16,7 +16,8 @@ use cover::{CoverCache, LiveCoverSource};
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
-    AppVm, CollectionVm, LiveBackend, PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
+    AppVm, CollectionVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm, RouteChanged,
+    SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Search, Settings};
 
@@ -172,6 +173,15 @@ impl AppLayout {
         // stops the sound; an anonymous session is still allowed to play the
         // previews the service grants it.
         player_vm.update(cx, |player, cx| player.watch_session(cx));
+
+        // The one answer to "is this track id liked", read by Collection's
+        // rows, the search results and the player bar. A global for the same
+        // reason the session is one: three unrelated surfaces need it and none
+        // of them owns it. Installed before the watch is armed, because the
+        // watch reads the session global and loads through this entity.
+        let likes = cx.new(|_| LikesVm::new(Rc::new(LiveLikes)));
+        LikesVm::set_global(likes.clone(), cx);
+        likes.update(cx, |likes, cx| likes.watch_session(cx));
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would

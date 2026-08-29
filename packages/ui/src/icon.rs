@@ -5,8 +5,9 @@ use gpui_component::IconNamed;
 /// file. Names are the design's (`design/ym-app-design.md` §10).
 ///
 /// `tools/icons/extract.py` regenerates all of them: most are flattened out of
-/// `tools/icons/sprite.svg`, four come from the gravity-ui export, and the rest
-/// are hand-authored there because no source draws them.
+/// `tools/icons/sprite.svg`, three come from the gravity-ui export, one — the
+/// filled heart — is derived from the outlined heart's own outer contour, and
+/// the rest are hand-authored there because no source draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppIcon {
     ArrowRight,
@@ -16,6 +17,7 @@ pub enum AppIcon {
     ChevronDown,
     Globe,
     Heart,
+    HeartFilled,
     House,
     ListMusic,
     LogOut,
@@ -44,6 +46,7 @@ impl AppIcon {
         Self::ChevronDown,
         Self::Globe,
         Self::Heart,
+        Self::HeartFilled,
         Self::House,
         Self::ListMusic,
         Self::LogOut,
@@ -73,6 +76,7 @@ impl IconNamed for AppIcon {
             Self::ChevronDown => "icons/chevron-down.svg",
             Self::Globe => "icons/globe.svg",
             Self::Heart => "icons/heart.svg",
+            Self::HeartFilled => "icons/heart-filled.svg",
             Self::House => "icons/house.svg",
             Self::ListMusic => "icons/list-music.svg",
             Self::LogOut => "icons/log-out.svg",
@@ -133,5 +137,68 @@ mod tests {
         for file in Assets.list("icons/").expect("the asset source answered") {
             assert!(named.contains(&file), "{file} is embedded but unreachable");
         }
+    }
+
+    /// The filled heart is the outlined heart's own outer contour with the
+    /// inner hole dropped, so the two states of the like control are one
+    /// silhouette and a toggle between them cannot move a pixel. `extract.py`
+    /// derives it that way, but the script runs when somebody remembers it and
+    /// this test runs on every `cargo test`, so the guarantee is asserted here:
+    /// the filled glyph must be exactly one subpath, and that subpath must be
+    /// byte-identical to the outlined glyph's first one. Editing either file's
+    /// path data by hand fails here.
+    #[test]
+    fn the_two_hearts_are_one_silhouette() {
+        let outline_file = read_icon(AppIcon::Heart);
+        let filled_file = read_icon(AppIcon::HeartFilled);
+        let outline = subpaths(&outline_file);
+        let filled = subpaths(&filled_file);
+
+        assert_eq!(
+            outline.len(),
+            2,
+            "heart.svg is no longer a silhouette plus one hole"
+        );
+        assert_eq!(
+            filled.len(),
+            1,
+            "heart-filled.svg is no longer a single contour"
+        );
+        assert_eq!(
+            filled[0], outline[0],
+            "the filled heart's contour has drifted from the outlined heart's \
+             outer contour; regenerate both with tools/icons/extract.py"
+        );
+    }
+
+    /// One icon file's text, as embedded.
+    fn read_icon(icon: AppIcon) -> String {
+        let bytes = Assets
+            .load(&icon.path())
+            .expect("the asset source answered")
+            .unwrap_or_else(|| panic!("{icon:?} is not embedded"));
+
+        String::from_utf8(bytes.to_vec()).expect("an icon file is UTF-8")
+    }
+
+    /// The subpaths of the single `<path>` in an icon file, in document order.
+    ///
+    /// `M` and `m` are the only commands that can begin a subpath, so splitting
+    /// on them is the whole parse this needs — these files are one flat `d`
+    /// string of arcs and curves and nothing else.
+    fn subpaths(svg: &str) -> Vec<&str> {
+        let data = svg
+            .split_once(" d=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .expect("the icon file carries path data")
+            .0;
+
+        data.match_indices(['M', 'm'])
+            .map(|(start, _)| start)
+            .chain(std::iter::once(data.len()))
+            .collect::<Vec<_>>()
+            .windows(2)
+            .map(|bounds| &data[bounds[0]..bounds[1]])
+            .collect()
     }
 }

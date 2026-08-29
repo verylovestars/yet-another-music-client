@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use yandex_music::YandexMusicClient;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
+use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_file_info::GetFileInfoOptions;
 use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
@@ -339,15 +340,38 @@ impl YMApi {
         .await?
     }
 
+    /// Add a track to the account's liked tracks.
+    ///
+    /// The mirror image of [`YMApi::unlike_track`]: same guards, same detached
+    /// client, the other endpoint. The revision the service returns is
+    /// discarded — nothing in this app tracks library revisions.
+    pub async fn like_track(&self, track_id: &str) -> Result<(), ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let track_id = track_id.to_string();
+        let client = self.detached();
+
+        run(async move {
+            client
+                .add_liked_tracks(&AddLikedTracksOptions::new(uid, [track_id]))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(())
+        })
+        .await?
+    }
+
     /// Remove a track from the account's liked tracks.
     ///
-    /// The only mutation this crate wraps. `add_liked_tracks` stays unwrapped
-    /// until a surface exists that can reach it: every row in the collection is
-    /// by construction already liked, so the only transition reachable from
-    /// there is removal.
-    ///
-    /// The revision the service returns is discarded — nothing in this app
-    /// tracks library revisions.
+    /// The mirror image of [`YMApi::like_track`]. The revision the service
+    /// returns is discarded — nothing in this app tracks library revisions.
     pub async fn unlike_track(&self, track_id: &str) -> Result<(), ApiError> {
         self.require_account()?;
 
@@ -803,6 +827,10 @@ mod tests {
         ));
         assert!(matches!(
             api.unlike_track("42").await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.like_track("42").await,
             Err(ApiError::RequiresAccount)
         ));
     }
