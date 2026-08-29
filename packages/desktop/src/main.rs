@@ -29,6 +29,7 @@ mod headless;
 mod model;
 mod viewmodel;
 mod views;
+mod windowed;
 
 /// The key context the shell dispatches its own chords in.
 const KEY_CONTEXT: &str = "Music";

@@ -4,8 +4,8 @@ use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px, size, svg,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
@@ -19,6 +19,7 @@ use super::{route_page, windowed_route_page};
 use crate::copy::RETRY;
 use crate::model::{CollectionTab, LibraryState, track_count};
 use crate::viewmodel::{CollectionVm, LikesVm, PlayerVm, SessionVm};
+use crate::windowed::ItemSizes;
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Коллекция";
@@ -109,56 +110,27 @@ pub struct Collection {
     _typing: Subscription,
 }
 
-/// The windowed list's per-item sizes, and the shape they were built for.
+/// The header item's height: the toolbar, the filter field beneath it, the gaps
+/// the scrolling column used to draw between them, the notice line when there
+/// is one, and the no-match block when the filter leaves nothing to list.
 ///
-/// `v_virtual_list` takes one `Size` per item and derives its item count from
-/// the vector's length, so the vector *is* the list's structure. Keeping the
-/// inputs beside it is what makes the memo checkable: if the row count or the
-/// notice has not changed, the same allocation is handed back.
-#[derive(Default)]
-struct ItemSizes {
-    rows: usize,
-    notice: bool,
-    no_matches: bool,
-    sizes: Rc<Vec<Size<Pixels>>>,
-}
+/// Making that block an item rather than a sibling is what keeps the shipped
+/// requirement that the toolbar scrolls away with the list — and the field,
+/// which the design draws inside the same scroll area, scrolls with it for the
+/// same reason. A windowed list is told each item's height before it is built,
+/// so the block's height has to be derivable without laying it out, which is
+/// what this is.
+fn header_height(notice: bool, no_matches: bool) -> Pixels {
+    let mut header = TOOLBAR_HEIGHT + BODY_GAP + FILTER_HEIGHT + BODY_GAP;
 
-impl ItemSizes {
-    /// Sizes for `rows` track rows below the header block, sharing the previous
-    /// allocation when nothing about the shape moved.
-    fn get(&mut self, rows: usize, notice: bool, no_matches: bool) -> Rc<Vec<Size<Pixels>>> {
-        if self.sizes.is_empty()
-            || self.rows != rows
-            || self.notice != notice
-            || self.no_matches != no_matches
-        {
-            // Item 0 is the header block: the toolbar, the filter field beneath
-            // it, the gaps the scrolling column used to draw between them, the
-            // notice line when there is one, and the no-match block when the
-            // filter leaves nothing to list. Making it an item rather than a
-            // sibling is what keeps the shipped requirement that the toolbar
-            // scrolls away with the list — and the field, which the design draws
-            // inside the same scroll area, scrolls with it for the same reason.
-            let mut header = TOOLBAR_HEIGHT + BODY_GAP + FILTER_HEIGHT + BODY_GAP;
-            if notice {
-                header += NOTICE_HEIGHT;
-            }
-            if no_matches {
-                header += NO_MATCHES_HEIGHT;
-            }
-
-            let mut sizes = Vec::with_capacity(rows + 1);
-            sizes.push(size(px(0.), header));
-            sizes.extend(std::iter::repeat_n(size(px(0.), TRACK_ROW_HEIGHT), rows));
-
-            self.rows = rows;
-            self.notice = notice;
-            self.no_matches = no_matches;
-            self.sizes = Rc::new(sizes);
-        }
-
-        Rc::clone(&self.sizes)
+    if notice {
+        header += NOTICE_HEIGHT;
     }
+    if no_matches {
+        header += NO_MATCHES_HEIGHT;
+    }
+
+    header
 }
 
 impl Collection {
@@ -341,9 +313,12 @@ impl Render for Collection {
             // not, which is hydration, not a failed search.
             let no_matches = filtered && visible_rows.is_empty();
 
-            let sizes = self
-                .item_sizes
-                .get(visible_rows.len(), notice.is_some(), no_matches);
+            let sizes = self.item_sizes.get(
+                &[header_height(notice.is_some(), no_matches)],
+                visible_rows.len(),
+                TRACK_ROW_HEIGHT,
+                &[],
+            );
             let list_scroll = self.list_scroll.clone();
             let input = self.input.clone();
 
@@ -820,11 +795,29 @@ pub(crate) const COPY: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    use gpui::Size;
+
     use super::*;
 
     /// The header item with neither a notice nor a no-match block: the toolbar,
     /// the filter field, and the body gap below each.
     const HEADER_BLOCK: Pixels = px(34. + 19. + 34. + 19.);
+
+    /// The size vector this list's shape produces, so a test reads as the row
+    /// count and the two header inputs it is really about.
+    fn sizes_for(
+        memo: &mut ItemSizes,
+        rows: usize,
+        notice: bool,
+        no_matches: bool,
+    ) -> Rc<Vec<Size<Pixels>>> {
+        memo.get(
+            &[header_height(notice, no_matches)],
+            rows,
+            TRACK_ROW_HEIGHT,
+            &[],
+        )
+    }
 
     /// The vector `v_virtual_list` consumes is one `Size` per item, so rebuilding
     /// it in `render` would be a row-count-sized allocation on every frame. The
@@ -834,8 +827,8 @@ mod tests {
     fn the_size_vector_is_not_rebuilt_per_frame() {
         let mut memo = ItemSizes::default();
 
-        let first = memo.get(1370, false, false);
-        let second = memo.get(1370, false, false);
+        let first = sizes_for(&mut memo, 1370, false, false);
+        let second = sizes_for(&mut memo, 1370, false, false);
 
         assert!(
             Rc::ptr_eq(&first, &second),
@@ -848,7 +841,7 @@ mod tests {
     #[test]
     fn the_size_vector_is_one_header_plus_every_row() {
         let mut memo = ItemSizes::default();
-        let sizes = memo.get(1370, false, false);
+        let sizes = sizes_for(&mut memo, 1370, false, false);
 
         assert_eq!(sizes.len(), 1371);
         assert_eq!(sizes[0].height, HEADER_BLOCK);
@@ -862,15 +855,15 @@ mod tests {
     fn a_changed_shape_rebuilds_the_size_vector() {
         let mut memo = ItemSizes::default();
 
-        let base = memo.get(10, false, false);
-        let more_rows = memo.get(11, false, false);
+        let base = sizes_for(&mut memo, 10, false, false);
+        let more_rows = sizes_for(&mut memo, 11, false, false);
         assert!(
             !Rc::ptr_eq(&base, &more_rows),
             "a new row count reused sizes"
         );
         assert_eq!(more_rows.len(), 12);
 
-        let with_notice = memo.get(11, true, false);
+        let with_notice = sizes_for(&mut memo, 11, true, false);
         assert!(
             !Rc::ptr_eq(&more_rows, &with_notice),
             "the notice appearing reused the sizes that had no room for it"
@@ -881,7 +874,7 @@ mod tests {
             "the header item must make room for the notice line"
         );
 
-        let with_no_matches = memo.get(0, false, true);
+        let with_no_matches = sizes_for(&mut memo, 0, false, true);
         assert!(
             !Rc::ptr_eq(&with_notice, &with_no_matches),
             "the no-match block appearing reused sizes with no room for it"
@@ -898,7 +891,7 @@ mod tests {
     #[test]
     fn an_empty_list_still_has_a_header_item() {
         let mut memo = ItemSizes::default();
-        let sizes = memo.get(0, false, false);
+        let sizes = sizes_for(&mut memo, 0, false, false);
 
         assert_eq!(sizes.len(), 1);
         assert_eq!(sizes[0].height, HEADER_BLOCK);

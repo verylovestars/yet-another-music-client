@@ -4551,6 +4551,71 @@ async fn an_anonymous_queue_row_draws_no_like_control(cx: &mut TestAppContext) {
     );
 }
 
+/// The panel's per-frame row count stays bounded as its pages accumulate.
+///
+/// This is the only check that catches the queue list silently regressing to a
+/// full build, and it is the reason the list is windowed at all: a play-all
+/// over the liked collection paged its way to hundreds of fetched titles, and
+/// the panel laid out a `TrackRow` — cover, hover ramp and heart — for every
+/// one of them on every frame it was open, which is the same cost that froze
+/// Collection before its own list was windowed.
+#[gpui::test]
+async fn the_queue_panel_builds_a_bounded_number_of_rows(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    likes_for_search(cx);
+    cx.update(gpui_component::init);
+    backend.offer("0", PlaybackLimit::Full);
+
+    let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
+    *backend.metadata.borrow_mut() = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(200)))
+        .collect();
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(ids.into(), 0, cx);
+            player.toggle_queue(cx);
+        });
+    });
+
+    let vm = player.clone();
+    let (view, cx) = cx.add_window_view(move |_, _| Player::new(player));
+    cx.run_until_parked();
+
+    let at_one_page = view.read_with(cx, |view, _| view.queue_built_rows());
+    assert!(
+        at_one_page > 0,
+        "the builder was never asked for a row, so this test is measuring nothing"
+    );
+
+    // Four more pages fetched, which is what a scroll through the panel buys.
+    for _ in 0..4 {
+        cx.update(|_, cx| vm.update(cx, |vm, cx| vm.extend_queue(cx)));
+        cx.run_until_parked();
+    }
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.queue().len() > crate::viewmodel::QUEUE_PAGE,
+            "the pages did not accumulate, so the count below proves nothing"
+        );
+    });
+
+    let at_five_pages = view.read_with(cx, |view, _| view.queue_built_rows());
+    assert!(
+        at_five_pages < 30,
+        "the panel built {at_five_pages} rows for an area that can show about \
+         six — the window bound is gone"
+    );
+    assert_eq!(
+        at_one_page, at_five_pages,
+        "the fetched rows grew and the per-frame row count went from \
+         {at_one_page} to {at_five_pages} — the cost is a function of the queue \
+         rather than of the panel"
+    );
+}
+
 /// A liked set that failed to load draws no heart in the queue panel.
 ///
 /// The defect this pins is a heart that is clickable and permanently dead:
