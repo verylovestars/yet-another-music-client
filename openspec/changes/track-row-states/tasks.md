@@ -28,24 +28,24 @@
 
 ## 3. The row's hover form
 
-- [ ] 3.1 Add the cover overlay to `TrackRow::render`: an absolutely positioned child filling the cover
+- [x] 3.1 Add the cover overlay to `TrackRow::render`: an absolutely positioned child filling the cover
   box at `bg(cover_scrim)` with a centred white `AppIcon::Play` at 20 px, built at `opacity(0.)` and
   raised by `group_hover(TRACK_ROW_GROUP, ..)`. Build it only when `on_activate` is some, so an
   unactivatable row draws no affordance. `cargo check -p ui`.
-- [ ] 3.2 Brighten the trailing control on group hover: `text_tertiary` → `text_secondary` for the
+- [x] 3.2 Brighten the trailing control on group hover: `text_tertiary` → `text_secondary` for the
   unliked `heart` and for `Remove`; leave `HeartFilled`/`like_active` and `Absent` untouched.
   `cargo check -p ui`.
-- [ ] 3.3 Rebuild the trailing cell as a `relative()` box of width `DURATION_SLOT` holding the duration
+- [x] 3.3 Rebuild the trailing cell as a `relative()` box of width `DURATION_SLOT` holding the duration
   text and a 16 px `AppIcon::Ellipsis`, absolutely positioned over each other and right-aligned; flip
   their opacities under `group_hover`. Draw the ellipsis only when the row was given a menu callback.
   `cargo check -p ui`.
-- [ ] 3.4 Add `menu_open: bool` to the builder. When set, apply 3.1–3.3's refinements unconditionally
+- [x] 3.4 Add `menu_open: bool` to the builder. When set, apply 3.1–3.3's refinements unconditionally
   instead of under `group_hover`, and draw the ellipsis in `text_primary` rather than
   `text_secondary`. `cargo check -p ui`.
-- [ ] 3.5 Add `on_menu(impl Fn(Point<Pixels>, &ClickEvent, &mut Window, &mut App))` to the builder,
+- [x] 3.5 Add `on_menu(impl Fn(Point<Pixels>, &ClickEvent, &mut Window, &mut App))` to the builder,
   fired from the ellipsis with the trigger's window-space right edge. It must not fire the row's
   activate callback. `cargo clippy -p ui`.
-- [ ] 3.6 Extend `packages/ui/src/track_row.rs`'s test module: the row's height is `ROW_HEIGHT` in all
+- [x] 3.6 Extend `packages/ui/src/track_row.rs`'s test module: the row's height is `ROW_HEIGHT` in all
   three states; the trailing control's x is identical in all three; a row with no menu callback builds
   no ellipsis; a row with no activate callback builds no scrim. `cargo test -p ui`.
 - [ ] 3.7 Run `cargo run -p desktop` and hover a row in Collection's `Треки`. The scrim, the play glyph,
