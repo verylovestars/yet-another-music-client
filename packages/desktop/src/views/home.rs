@@ -6,7 +6,8 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{
-    AppIcon, BorderedButton, PROVISIONAL_NOTE, ShelfCard, TrackRow, TypeScaleExt as _, theme,
+    AppIcon, BorderedButton, LoadingLine, PROVISIONAL_NOTE, SPINNER_SIZE_SMALL, ShelfCard,
+    TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::CoverSize;
 
@@ -354,13 +355,11 @@ fn shelf_section(
             .collect(),
     };
 
-    let status = if shelf.is_loading() {
-        Some(SHELF_LOADING)
-    } else if shelf.has_failed() {
-        Some(SHELF_FAILED)
-    } else {
-        None
-    };
+    // Loading and failure both speak in the section head, and they say it
+    // differently: work in flight is the design's spinner beside its hint
+    // (§12.3), a failure is a line of copy beside a retry.
+    let hint = shelf.is_loading().then_some(SHELF_LOADING);
+    let status = shelf.has_failed().then_some(SHELF_FAILED);
     let provisional = shelf.entries().is_none();
 
     v_flex()
@@ -397,6 +396,11 @@ fn shelf_section(
                     h_flex()
                         .items_center()
                         .gap(theme::SPACE_S)
+                        .when_some(hint, |this, hint| {
+                            this.child(
+                                LoadingLine::new("shelf-spinner", hint).size(SPINNER_SIZE_SMALL),
+                            )
+                        })
                         .when_some(status, |this, status| {
                             this.child(
                                 div()
@@ -470,13 +474,8 @@ fn recent_section(
     let retry_vm = vm.clone();
     let app = app.clone();
 
-    let status = if recent.is_loading() {
-        Some(RECENT_LOADING)
-    } else if recent.has_failed() {
-        Some(RECENT_FAILED)
-    } else {
-        None
-    };
+    let hint = recent.is_loading().then_some(RECENT_LOADING);
+    let status = recent.has_failed().then_some(RECENT_FAILED);
     let provisional = recent.contexts().is_none();
 
     let body = match recent.contexts() {
@@ -611,6 +610,11 @@ fn recent_section(
                     h_flex()
                         .items_center()
                         .gap(theme::SPACE_S)
+                        .when_some(hint, |this, hint| {
+                            this.child(
+                                LoadingLine::new("recent-spinner", hint).size(SPINNER_SIZE_SMALL),
+                            )
+                        })
                         .when_some(status, |this, status| {
                             this.child(
                                 div()

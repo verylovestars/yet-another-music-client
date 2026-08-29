@@ -10,13 +10,14 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, FILTER_HEIGHT,
-    FILTER_PLACEHOLDER, FilterField, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
+    FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, SkeletonList,
+    TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 use super::{route_page, windowed_route_page};
-use crate::copy::RETRY;
+use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, LibraryState, track_count};
 use crate::viewmodel::{CollectionVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
@@ -28,7 +29,6 @@ const TITLE: &str = "Коллекция";
 const PLAY_ALL: &str = "Слушать всё";
 
 /// Copy this change adds beyond the design, recorded in its `design.md`.
-const LOADING: &str = "Загружаем треки";
 const EMPTY_TITLE: &str = "В коллекции пока нет треков";
 const EMPTY_DETAIL: &str = "Отмечайте треки сердечком, чтобы они появились здесь";
 const FAILED_TITLE: &str = "Не удалось загрузить коллекцию";
@@ -704,26 +704,20 @@ fn body(
     }
 
     if library.is_loading() {
-        return div()
-            .type_scale(theme::TEXT_BODY)
-            .text_color(tokens.text_secondary)
-            .child(LOADING)
-            .into_any_element();
+        // The rows in the shape they will land in (design §12.1), with no
+        // sentence beside them: the skeleton already says the list is coming,
+        // and it says it in the place the list will occupy.
+        return SkeletonList::new("collection-skeleton", SKELETON_ROWS).into_any_element();
     }
 
     if library.has_failed() {
-        return v_flex()
-            .w_full()
-            .items_start()
-            .gap(theme::SPACE_S)
-            .child(
-                div()
-                    .type_scale(theme::TEXT_BODY_MEDIUM)
-                    .text_color(tokens.text_primary)
-                    .child(FAILED_TITLE),
-            )
-            .child(
-                BorderedButton::new("collection-retry", RETRY).on_click(cx.listener(
+        // `cloud-off` and a retry (design §12.4). The icon and the action are
+        // what separate this from the empty collection below it; the wording
+        // alone never was enough.
+        return EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
+            .detail(CONNECTION_HINT)
+            .action(
+                PillButton::primary("collection-retry", RETRY).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.vm.update(cx, |vm, cx| vm.retry(cx));
                         // A retry loads the list again, so the offset the
@@ -736,8 +730,12 @@ fn body(
     }
 
     if library.is_empty_collection() {
-        // Empty, and not offered a retry: nothing failed.
-        return two_lines(EMPTY_TITLE, EMPTY_DETAIL, &tokens).into_any_element();
+        // The `heart` specimen (design §12.4), and no action: nothing failed,
+        // so there is nothing to retry, and the detail line already says what
+        // fills the list.
+        return EmptyState::new(AppIcon::Heart, EMPTY_TITLE)
+            .detail(EMPTY_DETAIL)
+            .into_any_element();
     }
 
     // A loaded, non-empty list is not reachable here: `render` sends that case
@@ -779,12 +777,12 @@ fn two_lines(
 
 #[cfg(test)]
 pub(crate) const COPY: &[&str] = &[
-    LOADING,
     NO_MATCHES,
     NO_MATCHES_DETAIL,
     EMPTY_TITLE,
     EMPTY_DETAIL,
     FAILED_TITLE,
+    CONNECTION_HINT,
     RETRY,
     ANONYMOUS_TITLE,
     SIGN_IN,

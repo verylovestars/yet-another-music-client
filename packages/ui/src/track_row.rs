@@ -16,7 +16,9 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// Hover group, so the row's fill reacts wherever in the row the pointer is.
 const TRACK_ROW_GROUP: &str = "track-row";
 
-const COVER: gpui::Pixels = px(40.);
+/// The cover box, 40x40 (design §4.3). Public so the skeleton that stands in
+/// for this row draws the same box rather than a second 40 of its own.
+pub const COVER: gpui::Pixels = px(40.);
 const HEART: gpui::Pixels = px(16.);
 
 /// The width reserved for the duration, whether or not there is a duration.

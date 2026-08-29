@@ -8,13 +8,16 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, FilterChip, PROVISIONAL_NOTE,
-    PageContainer, PageContent, PageHeader, SEARCH_PLACEHOLDER, SearchField, ShelfCard,
-    TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, theme,
+    AppIcon, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState, FilterChip,
+    LoadingLine, PROVISIONAL_NOTE, SKELETON_ROWS, PageContainer, PageContent, PageHeader, PillButton,
+    SEARCH_PLACEHOLDER, SearchField, ShelfCard, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
+    TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use crate::copy::RETRY;
+// The failure detail is shared: the remedy is the same on every surface that
+// can fail, so `copy.rs` owns the sentence and this view names it locally.
+use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
 use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
 use crate::windowed::{ItemSizes, reached_end};
@@ -28,19 +31,22 @@ const POPULAR_TITLE: &str = "Часто ищут";
 /// Copy this change adds beyond what the design draws. Recorded in the change's
 /// `design.md`; every string here is reproduced from that table verbatim.
 const RESULTS_TITLE: &str = "Треки";
-const PENDING: &str = "Ищем…";
 const EMPTY_TITLE: &str = "Ничего не нашлось";
 const EMPTY_DETAIL: &str = "Попробуйте другой запрос";
+/// The empty state's one action (design §12.4): it clears the field, which
+/// returns the route to its idle body rather than re-running the same query
+/// that already matched nothing.
+const EMPTY_CLEAR: &str = "Очистить запрос";
 const FAILED_TITLE: &str = "Не удалось выполнить поиск";
-const FAILED_DETAIL: &str = "Проверьте подключение и попробуйте ещё раз";
 const PROVISIONAL_TITLE: &str = "Пока ищем только треки";
 /// `{}` takes the selected chip's own label, so the body names the filter the
 /// user picked rather than apologising in general.
 const PROVISIONAL_DETAIL: &str = "Фильтр «{}» ещё не готов";
 /// The extension footer's two strings, and the only copy paging adds.
 ///
-/// Deliberately not `PENDING`: `"Ищем…"` describes a screen with no rows on it,
-/// and reusing it under twenty visible results would say the wrong thing.
+/// A footer says what a whole-screen state cannot: the skeleton list the
+/// pending state renders describes a screen with no rows on it, and drawing it
+/// under twenty visible results would claim the results were gone.
 const MORE_LOADING: &str = "Загружаем ещё";
 const MORE_FAILED: &str = "Не удалось загрузить ещё";
 
@@ -370,13 +376,15 @@ impl Search {
         match state {
             SearchState::Idle => children.extend(self.discovery_body(&tokens, cx)),
 
-            SearchState::Pending => children.push(
-                div()
-                    .type_scale(theme::TEXT_BODY)
-                    .text_color(tokens.text_secondary)
-                    .child(PENDING)
-                    .into_any_element(),
-            ),
+            // The rows in the shape they will arrive in, in the place they
+            // will arrive at (design §12.1) — not a sentence saying they are
+            // coming. It covers the debounce wait as well as the request, so
+            // the block does not blink between keystrokes.
+            SearchState::Pending => {
+                children.push(
+                    SkeletonList::new("search-skeleton", SKELETON_ROWS).into_any_element(),
+                );
+            }
 
             // Unreachable in practice: `render` routes the results state to the
             // windowed body before this is called, because a list whose length
@@ -385,8 +393,24 @@ impl Search {
             // the window down, and an empty body is a screen someone can report.
             SearchState::Results { .. } => {}
 
+            // Nothing matched, which is not a failure: the `search-x` icon and
+            // an action that clears the query, never a retry — re-running a
+            // query that matched nothing matches nothing again.
             SearchState::Empty => {
-                children.push(notice(EMPTY_TITLE, EMPTY_DETAIL.into(), &tokens).into_any_element());
+                let input = self.input.clone();
+
+                children.push(
+                    EmptyState::new(AppIcon::SearchX, EMPTY_TITLE)
+                        .detail(EMPTY_DETAIL)
+                        .action(PillButton::secondary("search-clear", EMPTY_CLEAR).on_click(
+                            move |_, window, cx| {
+                                input.update(cx, |input, cx| {
+                                    input.set_value(SharedString::default(), window, cx);
+                                });
+                            },
+                        ))
+                        .into_any_element(),
+                );
             }
 
             // Not a failure and not an empty result: nothing was asked. The same
@@ -396,16 +420,17 @@ impl Search {
                     .into_any_element(),
             ),
 
+            // A failure, and drawn as one: `cloud-off` and a retry, which is a
+            // different icon and a different action from the empty state above
+            // it. The two must never render alike — that is how an outage ends
+            // up telling someone their query has no answer.
             SearchState::Failed(_) => {
                 let view = cx.entity();
 
                 children.push(
-                    v_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(theme::SPACE_S)
-                        .child(notice(FAILED_TITLE, FAILED_DETAIL.into(), &tokens))
-                        .child(BorderedButton::new("search-retry", RETRY).on_click(
+                    EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
+                        .detail(FAILED_DETAIL)
+                        .action(PillButton::primary("search-retry", RETRY).on_click(
                             move |_, _, cx| {
                                 view.update(cx, |this, cx| this.retry(cx));
                             },
@@ -642,12 +667,7 @@ impl Search {
 
         match more {
             MoreState::Loading => footer
-                .child(
-                    div()
-                        .type_scale(theme::TEXT_BODY)
-                        .text_color(tokens.text_secondary)
-                        .child(MORE_LOADING),
-                )
+                .child(LoadingLine::new("search-more-spinner", MORE_LOADING).centered())
                 .into_any_element(),
 
             MoreState::Failed(_) => {
@@ -1113,7 +1133,7 @@ pub(crate) const COPY: &[&str] = &[
     HISTORY_CLEAR,
     POPULAR_TITLE,
     RESULTS_TITLE,
-    PENDING,
+    EMPTY_CLEAR,
     EMPTY_TITLE,
     EMPTY_DETAIL,
     FAILED_TITLE,

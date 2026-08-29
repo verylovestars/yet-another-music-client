@@ -14,9 +14,12 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// row (§6): padding `[8,14]`, `radius-m`, a 1 px `border-hairline` and a
 /// 13/normal label.
 ///
-/// It is the only secondary-button geometry the design gives, so every
-/// secondary action in the app — retry, sign in, sign out — reuses it rather
-/// than inventing a shape.
+/// The design gives one other button geometry, §12.4's [`crate::PillButton`],
+/// and the two do not overlap: this one is a control on a surface that has
+/// other content — a settings row, a notice with a list behind it — and the
+/// pill is the action on a surface that has nothing else on it at all. A
+/// secondary action anywhere else in the app reuses this rather than inventing
+/// a third shape.
 #[derive(IntoElement)]
 pub struct BorderedButton {
     id: ElementId,

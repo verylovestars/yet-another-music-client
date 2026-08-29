@@ -73,6 +73,13 @@ pub const TEXT_HERO: TypeScale = TypeScale::new(26., FontWeight::BOLD, 1.15);
 pub const TEXT_PAGE_TITLE: TypeScale = TypeScale::new(18., FontWeight::BOLD, 1.2);
 /// Shelf and section titles (§4.2, §4.3).
 pub const TEXT_SECTION_TITLE: TypeScale = TypeScale::new(15., FontWeight::BOLD, 1.2);
+/// The title of a loading, empty or failure state (§12.4).
+///
+/// The one row the loaders-and-empty-states board adds to the scale. It is a
+/// token rather than a literal at the component because the design names it,
+/// and it is not folded into [`TEXT_BODY_STRONG`] because 14 and 13 are a
+/// visible pixel apart at the one place a screen has nothing else on it.
+pub const TEXT_STATE_TITLE: TypeScale = TypeScale::new(14., FontWeight::SEMIBOLD, 1.2);
 /// Emphatic body: an active tab, a pill label, a name (§5, §6, §7).
 pub const TEXT_BODY_STRONG: TypeScale = TypeScale::new(13., FontWeight::SEMIBOLD, 1.35);
 /// Row primary text (§4.3).

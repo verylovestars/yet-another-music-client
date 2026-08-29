@@ -170,9 +170,172 @@ SUN_MOON = (
 # A person: head and shoulders, both filled, neither overlapping the other.
 USER = disc(8, 5.1, 2.9) + "M2.7 14.6C2.7 10.9 5.1 9.2 8 9.2C10.9 9.2 13.3 10.9 13.3 14.6Z"
 
+
+def polygon(points: list[tuple[float, float]]) -> str:
+    """A closed subpath through `points`, wound clockwise on screen.
+
+    Winding matters for the icons written with `fill-rule="nonzero"`: there a
+    subpath adds to the shape when it turns the same way as the others and cuts
+    a hole when it turns the other way. Screen coordinates put y downwards, so
+    a clockwise outline has a positive signed area, and the points are reversed
+    when they came out the other way round.
+    """
+    area = sum(
+        x1 * y2 - x2 * y1
+        for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1])
+    )
+    ordered = points if area > 0 else points[::-1]
+    return "M" + "L".join(f"{x:.3f} {y:.3f}" for x, y in ordered) + "Z"
+
+
+def hole(cx: float, cy: float, r: float) -> str:
+    """[`disc`] wound the other way, so `fill-rule="nonzero"` cuts it out."""
+    return (
+        f"M{cx - r:g} {cy:g}"
+        f"A{r:g} {r:g} 0 0 0 {cx + r:g} {cy:g}"
+        f"A{r:g} {r:g} 0 0 0 {cx - r:g} {cy:g}Z"
+    )
+
+
+def cross(cx: float, cy: float, arm: float, width: float) -> str:
+    """An X as one twelve-point subpath, not two crossing bars.
+
+    Two bars would overlap at their centre, and an overlap is exactly what
+    neither fill rule renders the way it looks: `evenodd` cancels it to a hole
+    and `nonzero` needs both bars wound alike. One simple polygon has no
+    overlap to resolve, so it draws the same under either rule.
+    """
+    h = width / 2
+    plus = [
+        (-h, -arm), (h, -arm), (h, -h), (arm, -h), (arm, h), (h, h),
+        (h, arm), (-h, arm), (-h, h), (-arm, h), (-arm, -h), (-h, -h),
+    ]
+    k = math.sqrt(0.5)
+    return polygon([(cx + (x - y) * k, cy + (x + y) * k) for x, y in plus])
+
+
+def stroke(x1: float, y1: float, x2: float, y2: float, width: float) -> str:
+    """A straight bar of `width` between two points, with flat ends.
+
+    [`bar`] is the same shape with round caps and only ever vertical; this one
+    runs at any angle, which is what a magnifier's handle and a slash need.
+    """
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy)
+    nx, ny = -dy / length * width / 2, dx / length * width / 2
+    return polygon(
+        [(x1 + nx, y1 + ny), (x2 + nx, y2 + ny), (x2 - nx, y2 - ny), (x1 - nx, y1 - ny)]
+    )
+
+
+def annulus_sector(
+    cx: float, cy: float, r_out: float, r_in: float, start: float, sweep: float
+) -> str:
+    """Part of a ring: `sweep` degrees of it, from `start`, drawn as one subpath.
+
+    The spinner (design §12.2) is an arc, and an arc is the one shape a stroke
+    would be the obvious way to draw and the one GPUI cannot render -- it keeps
+    only the alpha channel, so an unfilled path with a stroke rasterises to
+    nothing. Written as a filled area instead: out along the outer radius, in
+    across the end, back along the inner radius.
+    """
+    def at(radius: float, degrees: float) -> tuple[float, float]:
+        angle = math.radians(degrees)
+        return cx + radius * math.cos(angle), cy - radius * math.sin(angle)
+
+    large = 1 if abs(sweep) > 180 else 0
+    # y points down, so a positive (counter-clockwise) sweep is sweep-flag 0.
+    out_flag, in_flag = (0, 1) if sweep > 0 else (1, 0)
+    ox, oy = at(r_out, start)
+    oex, oey = at(r_out, start + sweep)
+    iex, iey = at(r_in, start + sweep)
+    ix, iy = at(r_in, start)
+    return (
+        f"M{ox:.3f} {oy:.3f}"
+        f"A{r_out:g} {r_out:g} 0 {large} {out_flag} {oex:.3f} {oey:.3f}"
+        f"L{iex:.3f} {iey:.3f}"
+        f"A{r_in:g} {r_in:g} 0 {large} {in_flag} {ix:.3f} {iy:.3f}Z"
+    )
+
+
+def circle_top_meet(
+    c1: tuple[float, float, float], c2: tuple[float, float, float]
+) -> tuple[float, float]:
+    """The higher of the two points where two overlapping circles meet."""
+    (x1, y1, r1), (x2, y2, r2) = c1, c2
+    d = math.hypot(x2 - x1, y2 - y1)
+    if not abs(r1 - r2) < d < r1 + r2:
+        raise SystemExit("the cloud's circles must overlap to share an outline")
+    along = (d * d + r1 * r1 - r2 * r2) / (2 * d)
+    half = math.sqrt(r1 * r1 - along * along)
+    ux, uy = (x2 - x1) / d, (y2 - y1) / d
+    bx, by = x1 + along * ux, y1 + along * uy
+    return min(
+        ((bx - uy * half, by + ux * half), (bx + uy * half, by - ux * half)),
+        key=lambda p: p[1],
+    )
+
+
+def cloud(
+    left: tuple[float, float, float],
+    top: tuple[float, float, float],
+    right: tuple[float, float, float],
+    base: float,
+) -> str:
+    """Three bumps over a flat base, traced as **one** subpath.
+
+    Not three overlapping discs and a rectangle: that is a union, and a union
+    written as separate subpaths is drawn as its own cancellation under
+    `evenodd`. Tracing the outline instead means the shape has no interior
+    edges at all, which is what lets `cloud-off`'s slash cut a clean gap
+    through it -- the slash is the only overlap in the file, and it is there on
+    purpose.
+    """
+    def foot(circle: tuple[float, float, float], side: int) -> tuple[float, float]:
+        cx, cy, r = circle
+        dy = base - cy
+        if abs(dy) >= r:
+            raise SystemExit("a cloud bump must reach its base line")
+        return cx + side * math.sqrt(r * r - dy * dy), base
+
+    start = foot(left, -1)
+    end = foot(right, 1)
+    m1 = circle_top_meet(left, top)
+    m2 = circle_top_meet(top, right)
+    arcs = [(left[2], m1), (top[2], m2), (right[2], end)]
+    # Left to right over the top: clockwise on a y-down screen, so sweep-flag 1.
+    path = f"M{start[0]:.3f} {start[1]:.3f}"
+    for r, (x, y) in arcs:
+        path += f"A{r:g} {r:g} 0 0 1 {x:.3f} {y:.3f}"
+    return path + "Z"
+
+
+# The magnifier of `search` with an X in its lens (design §12.4). `nonzero`,
+# because the handle overlaps the lens: under `evenodd` that overlap would be
+# subtracted and the handle would meet the lens across a notch.
+SEARCH_X = (
+    disc(6.7, 6.7, 4.9)
+    + hole(6.7, 6.7, 3.5)
+    + stroke(9.4, 9.4, 14.3, 14.3, 1.7)
+    + cross(6.7, 6.7, 1.85, 1.25)
+)
+
+# A cloud with a slash through it (design §12.4). `evenodd`, and the one file
+# that uses the rule for what it does rather than in spite of it: the slash
+# overlaps the cloud, so the rule turns it into a gap across the silhouette,
+# and the two ends that reach past the cloud stay filled.
+CLOUD_OFF = cloud((5.0, 8.4, 2.9), (8.4, 7.0, 3.6), (11.6, 8.8, 2.5), 11.2) + stroke(
+    2.9, 2.9, 13.1, 13.1, 1.6
+)
+
+# The spinner (design §12.2): three quarters of a ring whose inner radius is
+# 0.8 of its outer, rotated by an animation rather than by a second file.
+LOADER_ARC = annulus_sector(8, 8, 7, 5.6, 90, 270)
+
 # Icons with no sprite/gravity-ui source: hand-authored to match the gravity-ui
-# style (16x16 viewBox, single evenodd path, solid fill -- GPUI needs a filled
-# alpha mask, not a stroked outline). stem -> (view_box, path `d`).
+# style (16x16 viewBox, one filled path, solid fill -- GPUI needs a filled alpha
+# mask, not a stroked outline). stem -> (view_box, path `d`) and optionally a
+# fill rule, which is `evenodd` unless the glyph says otherwise.
 INLINE_ICONS = {
     "globe": (
         "0 0 16 16",
@@ -197,6 +360,9 @@ INLINE_ICONS = {
         "M8 1.4L15.2 8H13.3V14.6H9.7V10.1H6.3V14.6H2.7V8H0.8Z",
     ),
     "user": ("0 0 16 16", USER),
+    "search-x": ("0 0 16 16", SEARCH_X, "nonzero"),
+    "cloud-off": ("0 0 16 16", CLOUD_OFF),
+    "loader-arc": ("0 0 16 16", LOADER_ARC),
 }
 
 
@@ -287,10 +453,12 @@ def from_gravity() -> None:
 
 
 def from_inline() -> None:
-    for stem, (view_box, d) in INLINE_ICONS.items():
+    for stem, entry in INLINE_ICONS.items():
+        view_box, d = entry[0], entry[1]
+        rule = entry[2] if len(entry) > 2 else "evenodd"
         body = (
-            '<path fill="currentColor" fill-rule="evenodd" d="%s" clip-rule="evenodd"/>'
-            % d
+            '<path fill="currentColor" fill-rule="%s" d="%s" clip-rule="%s"/>'
+            % (rule, d, rule)
         )
         write(stem, view_box, body)
 
