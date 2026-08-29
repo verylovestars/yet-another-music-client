@@ -105,16 +105,16 @@
 
 ## 7. Behaviour tests
 
-- [ ] 7.1 In `packages/desktop/src/headless.rs`: a resting row's trailing cell is not a menu trigger —
+- [x] 7.1 In `packages/desktop/src/headless.rs`: a resting row's trailing cell is not a menu trigger —
   clicking where the ellipsis will be, with the pointer not over the row, opens nothing.
-- [ ] 7.2 Activating a menu item fires that item's callback and not the row's activate callback, and
+- [x] 7.2 Activating a menu item fires that item's callback and not the row's activate callback, and
   closes the menu.
-- [ ] 7.3 `Нравится` and the row's heart route to the same `LikesVm` command, and the heart reflects the
+- [x] 7.3 `Нравится` and the row's heart route to the same `LikesVm` command, and the heart reflects the
   result without a second request.
-- [ ] 7.4 Opening a menu on a second row closes the first.
-- [ ] 7.5 A Home row and a search-history row draw no ellipsis on hover and keep their trailing cell as
+- [x] 7.4 Opening a menu on a second row closes the first.
+- [x] 7.5 A Home row and a search-history row draw no ellipsis on hover and keep their trailing cell as
   it is today.
-- [ ] 7.6 `cargo test --workspace`.
+- [x] 7.6 `cargo test --workspace`.
 
 ## 8. Close out
 

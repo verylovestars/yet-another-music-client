@@ -418,6 +418,11 @@ impl RenderOnce for TrackRow {
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
         let selector_id = self.id.clone();
+        // Same purpose as the trailing control's selector: absence is a claim
+        // this widget makes -- a row with no menu paints no trigger at all --
+        // and only a test with a window can observe a box that is not there.
+        let trigger_selector = self.id.clone();
+        let popup_selector = self.id.clone();
         let on_trailing_click = self.on_trailing_click;
 
         h_flex()
@@ -731,6 +736,7 @@ impl RenderOnce for TrackRow {
                                 .items_center()
                                 .justify_end()
                                 .cursor_pointer()
+                                .debug_selector(move || format!("{trigger_selector}-trigger"))
                                 .child(svg().path(AppIcon::Ellipsis.path()).size(HEART).text_color(
                                     if menu_open {
                                         tokens.text_primary
@@ -797,6 +803,9 @@ impl RenderOnce for TrackRow {
                                                                 on_escape(window, cx);
                                                             }
                                                         })
+                                                    })
+                                                    .debug_selector(move || {
+                                                        format!("{popup_selector}-popup")
                                                     })
                                                     .child(TrackRowMenu::new(menu)),
                                             ),

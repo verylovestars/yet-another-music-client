@@ -61,6 +61,17 @@ const SHARE: &str = "Поделиться";
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TrackMenuState {
     open: Option<SharedString>,
+    /// The row whose menu a press just dismissed, if the press has not yet been
+    /// answered by that row's own trigger.
+    ///
+    /// A press on the ellipsis of an *open* menu lands outside the popup, so it
+    /// fires the popup's dismissal first and the trigger's click second. Without
+    /// this, the dismissal closes the menu and the click reopens it, and the
+    /// ellipsis is a control that visibly does nothing. Stamped by
+    /// [`TrackMenuState::close_row`] and consumed by the next toggle for that
+    /// same row; a toggle for any other row ignores and clears it, because that
+    /// press was a dismissal of one menu *and* an opening of another.
+    just_dismissed: Option<SharedString>,
     /// Where focus was before the menu took it, so closing gives it back.
     ///
     /// The menu takes focus because Escape has to reach it: gpui dispatches
@@ -98,6 +109,12 @@ impl TrackMenuState {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
+        // The press that got here already closed this row's menu through the
+        // popup's own dismissal, so there is nothing left for the click to do.
+        if self.just_dismissed.take().as_ref() == Some(&row) {
+            return false;
+        }
+
         if self.is_open(&row) {
             return self.close_focused(window, cx);
         }
@@ -146,11 +163,26 @@ impl TrackMenuState {
             return false;
         }
 
-        self.close_focused(window, cx)
+        let closed = self.close_focused(window, cx);
+        self.just_dismissed = Some(row.clone());
+        closed
     }
 
     pub fn open_row(&self) -> Option<&SharedString> {
         self.open.as_ref()
+    }
+
+    /// Stamp `row` as just dismissed by a press, for the test that drives the
+    /// two handlers in the order the window does.
+    #[cfg(test)]
+    fn mark_dismissed(&mut self, row: SharedString) {
+        self.just_dismissed = Some(row);
+    }
+
+    /// Answer whether a trigger click for `row` should act, consuming the stamp.
+    #[cfg(test)]
+    fn consume_dismissal(&mut self, row: &SharedString) -> bool {
+        self.just_dismissed.take().as_ref() != Some(row)
     }
 }
 
@@ -318,6 +350,44 @@ mod tests {
 
         assert!(!state.is_open(&first));
         assert!(state.is_open(&second));
+    }
+
+    /// A press on the ellipsis of an open menu is one press that reaches two
+    /// handlers: the popup's dismissal, then the trigger's click. Without the
+    /// stamp the second undoes the first and the ellipsis never closes
+    /// anything.
+    #[test]
+    fn the_trigger_does_not_reopen_what_the_press_just_dismissed() {
+        let mut state = TrackMenuState::default();
+        let row = SharedString::from("liked-1");
+
+        state.toggle(row.clone());
+        assert!(state.is_open(&row));
+
+        // What the popup's `on_mouse_down_out` does, followed by what the
+        // trigger's `on_click` does, in that order.
+        state.mark_dismissed(row.clone());
+        assert!(
+            !state.consume_dismissal(&row),
+            "the press reopened the menu"
+        );
+    }
+
+    /// A press on a *different* row's trigger is a dismissal of one menu and an
+    /// opening of another, so the stamp must not swallow it.
+    #[test]
+    fn a_dismissal_of_one_row_does_not_swallow_another_rows_trigger() {
+        let mut state = TrackMenuState::default();
+        let first = SharedString::from("liked-1");
+        let second = SharedString::from("liked-2");
+
+        state.toggle(first.clone());
+        state.mark_dismissed(first);
+
+        assert!(
+            state.consume_dismissal(&second),
+            "the second row was swallowed"
+        );
     }
 
     /// The album action needs both a navigator and an album, and each half

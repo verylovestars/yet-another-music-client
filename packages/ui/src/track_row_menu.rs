@@ -144,9 +144,11 @@ impl RenderOnce for TrackRowMenu {
             previous_group = Some(item.group);
 
             let on_click = item.on_click;
+            let selector = item.id.clone();
             menu = menu.child(
                 h_flex()
                     .id(item.id)
+                    .debug_selector(move || format!("{selector}"))
                     .w_full()
                     .items_center()
                     .gap(theme::SPACE_S)

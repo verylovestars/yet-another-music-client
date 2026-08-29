@@ -273,6 +273,19 @@ the menu's own row. A menu opened on the last visible row SHALL be fully visible
 - **THEN** the menu closes
 - **AND** the click does not activate whatever was under it
 
+#### Scenario: The trigger of an open menu closes it
+
+- **WHEN** a menu is open and the user activates that row's own `⋯`
+- **THEN** the menu closes and stays closed
+- **AND** it does not reopen — the press lands outside the popup and so is a
+  dismissal as well as a trigger activation, and the two SHALL NOT cancel out
+
+#### Scenario: A press on another row's trigger is both
+
+- **WHEN** a menu is open and the user activates the `⋯` of a row that popup is
+  not covering
+- **THEN** the first menu closes and the second opens from the one press
+
 #### Scenario: Esc
 
 - **WHEN** a menu is open and the user presses Esc
