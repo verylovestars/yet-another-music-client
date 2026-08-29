@@ -127,13 +127,25 @@ A like control SHALL render the `heart` glyph in the surface's dim text colour w
 
 ### Requirement: The control is offered only where a real track and an account are both present
 
-A like control SHALL be rendered on a surface only when that surface holds a service track id, the session is `Authenticated`, and the liked set has loaded — a control that cannot answer or change the account's likes SHALL be absent rather than drawn. It SHALL be offered on `TrackRow`s in Collection's `Треки` tab and in search results, and in the player bar's NowPlaying zone. It SHALL NOT be offered on a row that stands in for content that does not exist, and SHALL NOT be offered in the player's queue panel. When the session is `Anonymous` the control SHALL be removed rather than disabled, dimmed or rendered inert.
+A like control SHALL be rendered on a surface only when that surface holds a service track id, the session is `Authenticated`, and the liked set has loaded — a control that cannot answer or change the account's likes SHALL be absent rather than drawn. It SHALL be offered on every surface that renders a track the service knows: `TrackRow`s in Collection's `Треки` tab, in search results, on the album and playlist screen and in the player's queue panel, and the player bar's NowPlaying zone. It SHALL NOT be offered on a row that stands in for content that does not exist. When the session is `Anonymous` the control SHALL be removed rather than disabled, dimmed or rendered inert.
 
 #### Scenario: Search results offer the toggle
 
 - **WHEN** search results render for an authenticated session
 - **THEN** each result row's like control reflects that track's membership in the liked set
 - **AND** activating it toggles that track's like
+
+#### Scenario: The album and playlist screen offers the toggle
+
+- **WHEN** an album or a playlist opens for an authenticated session whose liked set has loaded
+- **THEN** each track row's like control reflects that track's membership in the liked set
+- **AND** activating it toggles that track's like without starting playback
+
+#### Scenario: The queue panel offers the toggle
+
+- **WHEN** the queue panel is open for an authenticated session whose liked set has loaded
+- **THEN** each queued row's like control reflects that track's membership in the liked set
+- **AND** activating it toggles that track's like without skipping to that track
 
 #### Scenario: The player bar offers the toggle
 
