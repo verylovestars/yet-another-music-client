@@ -15,7 +15,7 @@ The removal wrapper already exists (`client.rs:305`); this section is its mirror
 - [x] 2.2 Confirm the derivation is deterministic and idempotent: run the script a second time and verify `git status` reports no modification to any file under `packages/ui/assets/icons`.
 - [x] 2.3 Add a check that the two hearts cannot drift apart — assert that `heart-filled.svg`'s single contour is byte-identical to `heart.svg`'s first contour. Put it wherever it will actually run: a `#[test]` in `packages/ui/src/icon.rs` reading both embedded files is preferable to a step in the Python script, because the test runs on every `cargo test` and the script runs when someone remembers. Verify `cargo test -p ui` and verify the test fails if one file's path data is edited by hand.
 - [x] 2.4 Add `AppIcon::HeartFilled` to `packages/ui/src/icon.rs` in all three places the existing tests make mandatory: the enum (alphabetically after `Heart`, `icon.rs:18`), the `ALL` slice (`icon.rs:34-58`) and the `path()` match arm returning `"icons/heart-filled.svg"` (`icon.rs:61-88`). Verify `cargo test -p ui` passes `every_icon_resolves_to_an_embedded_file`, `no_two_icons_share_a_file` and `every_embedded_file_has_a_name`.
-- [ ] 2.5 Observe the two glyphs at the sizes they will be drawn at, 16 and 17, by temporarily rendering both side by side in the running app: verify the filled heart's outline sits exactly on the outlined heart's outer edge with no size, weight or position difference, then remove the scaffold. Verify by `cargo run -p desktop` and recording what was observed. This is the only check that catches a jumping toggle.
+- [x] 2.5 Observe the two glyphs at the sizes they will be drawn at, 16 and 17, by temporarily rendering both side by side in the running app: verify the filled heart's outline sits exactly on the outlined heart's outer edge with no size, weight or position difference, then remove the scaffold. Verify by `cargo run -p desktop` and recording what was observed. This is the only check that catches a jumping toggle.
 
 ## 3. `packages/ui` — the `like-active` token
 
@@ -125,12 +125,30 @@ result and not only for a run.
   alternating liked and unliked rows on Home: the filled heart sits exactly on
   the outlined heart's outer edge, same size and position, no pixel of the glyph
   or its neighbours moves between states. The scaffold was removed.
-- **Still unobserved** — every check that needs a signed-in account on this
-  machine: 9.4, 11.3, 11.4, 11.6 and the live round trip 11.8, which exists as
-  `packages/ymapi/tests/live_likes.rs` and runs with
-  `cargo test -p ymapi --test live_likes -- --ignored --nocapture`. 11.5's
-  anonymous case is covered headlessly but was not observed in the running app
-  beyond Home and the empty player bar.
+- **11.8** Run live against the real account:
+  `cargo test -p ymapi --test live_likes -- --ignored --nocapture` — 1369 tracks
+  liked before, track `20599729` liked, seen in `liked_track_ids()`, unliked, and
+  gone. The library ends as it began.
+- **11.3 Observed, signed in, light theme.** Collection's `Треки` rows all draw
+  the filled red heart. A search for `lo siento` shows the one result already in
+  the collection (Big Baby Tape) filled and red while every other result is the
+  outlined grey heart. The player bar's heart matches the loaded track. Clicking
+  an unliked result's heart turned it red without starting the track, and
+  clicking it again returned it to the outline — the account is unchanged.
+- **11.4 Observed, signed in, dark theme.** Collection's 1369 rows and the
+  player bar draw the same red on `bg-surface` and `bg-player`; the glyph is
+  legible in both appearances and the value is the same one.
+- **11.5 Observed, anonymous.** Home's placeholder rows keep their inert heart,
+  as the proposal's carve-out intends, and the player bar's empty state shows no
+  heart. Search's anonymous absence is covered by
+  `an_anonymous_search_result_draws_no_like_control`, which drives the rendered
+  row, but was not observed by hand.
+- **11.6 Observed in part.** The refusal path was exercised headlessly against a
+  refusing backend rather than by pulling the network down by hand:
+  `a_refused_toggle_reverts_only_that_id` and
+  `a_failed_unlike_restores_the_row_at_its_index`.
+- **9.4** Observed: the player bar and the search list agreed in the same frame
+  for the loaded track.
 
 ## 13. Defects review found after the first implementation
 
