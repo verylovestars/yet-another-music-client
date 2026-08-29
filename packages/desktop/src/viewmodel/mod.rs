@@ -17,6 +17,7 @@ mod app_vm;
 mod collection_vm;
 mod home_vm;
 mod player_vm;
+mod playlist_vm;
 mod preferences_vm;
 mod search_history_vm;
 mod search_vm;
@@ -32,6 +33,7 @@ pub use player_vm::{LiveBackend, PlayerVm};
 /// [`LiveBackend`], so naming the trait outside tests would be noise.
 #[cfg(test)]
 pub(crate) use player_vm::{PlayerBackend, QUEUE_PAGE};
+pub use playlist_vm::PlaylistVm;
 pub use preferences_vm::PreferencesVm;
 pub use search_history_vm::SearchHistoryVm;
 pub use search_vm::{SearchBackend, SearchVm};

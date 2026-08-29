@@ -19,8 +19,8 @@ use gpui::{
 use std::time::Duration;
 use ui::theme::Tokens;
 use ymapi::{
-    AccessToken, AccountSummary, Activation, PlaybackLimit, StreamQuality, StreamSource,
-    TrackSummary,
+    AccessToken, AccountSummary, Activation, ContextRef, PlaybackLimit, StreamQuality,
+    StreamSource, TrackSummary,
 };
 
 use crate::features::{
@@ -28,15 +28,16 @@ use crate::features::{
 };
 use crate::model::{
     self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, MoreState, PlayState,
-    PreferencesStore, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState, Session,
-    ShelfState, ThemeMode, WaveState, track_count,
+    PreferencesStore, RecentState, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState,
+    Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend,
     SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
-    AccountAction, Collection, Home, QualityControl, Search, account_row, quality_control,
+    AccountAction, Collection, Home, Playlist, QualityControl, Search, account_row,
+    quality_control,
 };
 
 /// What a [`Probe`] reads during `render`.
@@ -3912,7 +3913,7 @@ async fn signing_in_while_home_is_open_updates_the_feed(cx: &mut TestAppContext)
 /// `signing_in_while_home_is_open_updates_the_feed` already relies on.
 #[gpui::test]
 async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestAppContext) {
-    let (session, player) = cx.update(|cx| {
+    let (session, player, app) = cx.update(|cx| {
         // The route's header renders a real gpui-component input, which reads the
         // widget library's theme — the same `init` the app runs at startup.
         gpui_component::init(cx);
@@ -3921,11 +3922,12 @@ async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestA
         SessionVm::set_global(session.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let app = cx.new(|_| AppVm::new());
 
-        (session, player)
+        (session, player, app)
     });
 
-    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(player, cx));
+    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(app, player, cx));
     cx.run_until_parked();
 
     // Anonymous at construction, which is every cold launch: the keychain has not
@@ -3952,6 +3954,61 @@ async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestA
     });
 }
 
+/// The view asks for the *history* again too, not only the shelf.
+///
+/// Both sections are account-bound and both are reloaded from the same session
+/// observation, so this pins the half a test of the shelf alone cannot see: a
+/// reload that forgot the rail would leave a signed-in user looking at the four
+/// designed rows forever, which is also the correct anonymous rendering — the
+/// same "looks deliberate" failure mode that hid the missing shelf reload.
+#[gpui::test]
+async fn the_home_view_reloads_the_history_when_the_session_settles(cx: &mut TestAppContext) {
+    let (session, player, app) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let app = cx.new(|_| AppVm::new());
+
+        (session, player, app)
+    });
+
+    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(app, player, cx));
+    cx.run_until_parked();
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).recent(), RecentState::Placeholder),
+            "the rail should start on the designed rows while the session is unknown"
+        );
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            home.vm().read(cx).recent().is_loading(),
+            "the session settled and the view never asked for the history again, \
+             so a signed-in user keeps the designed rows forever"
+        );
+    });
+
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+
+    home.read_with(cx, |home, cx| {
+        assert!(
+            matches!(home.vm().read(cx).recent(), RecentState::Placeholder),
+            "signing out left the previous account's history on screen"
+        );
+    });
+}
+
 /// Signing out drops the shelf back to the designed cards, in place.
 ///
 /// The same observation runs in both directions, so this also pins that
@@ -3960,18 +4017,19 @@ async fn the_home_view_reloads_the_shelf_when_the_session_settles(cx: &mut TestA
 /// entries cannot land after the session has gone.
 #[gpui::test]
 async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAppContext) {
-    let (session, player) = cx.update(|cx| {
+    let (session, player, app) = cx.update(|cx| {
         gpui_component::init(cx);
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let app = cx.new(|_| AppVm::new());
 
-        (session, player)
+        (session, player, app)
     });
 
-    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(player, cx));
+    let (home, cx) = cx.add_window_view(move |_, cx| Home::new(app, player, cx));
 
     cx.update(|_, cx| {
         session.update(cx, |session, cx| {
@@ -4843,4 +4901,158 @@ async fn a_duration_wider_than_the_slot_moves_only_its_own_control(cx: &mut Test
         "the overlong duration did not grow its slot ({overlong:?} against {first:?}), so it is \
          being clipped instead — which would draw a different, wrong duration"
     );
+}
+
+// --- The playlist screen ----------------------------------------------------
+
+/// Opening an entity from Home navigates and leaves the player alone.
+///
+/// The card stands for a playlist or an album, and playing one is decided on the
+/// screen it opens — so the queue, the current track and the transport must be
+/// exactly as they were.
+#[gpui::test]
+async fn opening_a_recent_card_navigates_without_touching_the_player(cx: &mut TestAppContext) {
+    use crate::model::Route;
+
+    let (app, player) = cx.update(|cx| {
+        // The player watches the session, so the global has to exist before one
+        // is built — the same order `AppLayout::new` installs them in.
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session, cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        let app = cx.new(|_| AppVm::new());
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        (app, player)
+    });
+
+    let context = ContextRef::Playlist {
+        uid: 139954184,
+        kind: 1632,
+    };
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["1".to_string(), "2".to_string()].into(), 0, cx);
+        });
+    });
+    let before = player.read_with(cx, |player, _| player.queue().len());
+
+    cx.update(|cx| {
+        app.update(cx, |app, cx| app.navigate(Route::Context(context), cx));
+    });
+
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.route(), Route::Context(context));
+        assert_eq!(
+            app.rail_route(),
+            Route::Home,
+            "the rail must keep lighting where the card was activated from"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue().len(),
+            before,
+            "opening an entity changed the queue"
+        );
+    });
+}
+
+/// A second arrival shows the second entity, with nothing of the first left —
+/// including at the first frame, which is what a cache without the identity as
+/// its key gets wrong.
+#[gpui::test]
+async fn arriving_at_a_second_entity_shows_none_of_the_first(cx: &mut TestAppContext) {
+    let (app, player) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session, cx);
+
+        let app = cx.new(|_| AppVm::new());
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        (app, player)
+    });
+
+    let (playlist, cx) =
+        cx.add_window_view(move |window, cx| Playlist::new(app, player, window, cx));
+
+    let first = ContextRef::Playlist {
+        uid: 139954184,
+        kind: 1632,
+    };
+    let second = ContextRef::Album { id: 43481949 };
+
+    cx.update(|window, cx| {
+        playlist.update(cx, |playlist, cx| playlist.open(first, window, cx));
+    });
+    playlist.read_with(cx, |playlist, cx| {
+        let vm = playlist.vm().read(cx);
+        assert_eq!(vm.context(), Some(first));
+        assert!(vm.detail().is_loading());
+    });
+
+    cx.update(|window, cx| {
+        playlist.update(cx, |playlist, cx| playlist.open(second, window, cx));
+    });
+    playlist.read_with(cx, |playlist, cx| {
+        let vm = playlist.vm().read(cx);
+        assert_eq!(vm.context(), Some(second));
+        assert!(
+            vm.detail().is_loading(),
+            "the second arrival must start pending rather than showing the first entity"
+        );
+        assert!(
+            vm.query().is_empty(),
+            "a query left over from the previous entity would hide most of this one"
+        );
+    });
+}
+
+/// The screen says what is wrong in words of its own, and its failure and its
+/// empty state do not read as each other.
+#[gpui::test]
+async fn the_playlist_screen_distinguishes_empty_from_failed(_cx: &mut TestAppContext) {
+    let copy = crate::views::playlist_copy();
+
+    assert!(copy.contains(&"Здесь пока нет треков"));
+    assert!(copy.contains(&"Ничего не нашлось"));
+    assert!(copy.contains(&"Не удалось загрузить"));
+    // The retry belongs to the failure and to nothing else on this screen.
+    assert!(copy.contains(&"Повторить"));
+
+    for line in ["Здесь пока нет треков", "Ничего не нашлось"] {
+        assert!(!line.contains("Не удалось"), "{line} reads as a failure");
+    }
+}
+
+/// Playing a row queues the **whole** entity from that row, so a filtered view
+/// does not shorten what plays.
+#[gpui::test]
+async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
+    let tracks = vec![
+        TrackSummary {
+            id: "1".to_string(),
+            title: "Memories".to_string(),
+            artists: "David Guetta".to_string(),
+            cover_uri: None,
+            duration: None,
+        },
+        TrackSummary {
+            id: "2".to_string(),
+            title: "Warm Static".to_string(),
+            artists: "Cloud Motel".to_string(),
+            cover_uri: None,
+            duration: None,
+        },
+    ];
+
+    // The filter selects positions in the entity, which is what a row hands back
+    // to the play command: filtering to the second track must still start the
+    // queue at index 1 of the entity rather than at index 0 of the view.
+    assert_eq!(crate::model::matching(&tracks, "warm"), [1]);
+    assert_eq!(crate::model::matching(&tracks, ""), [0, 1]);
 }

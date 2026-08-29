@@ -1,11 +1,21 @@
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    svg,
 };
-use gpui_component::v_flex;
+use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{TypeScaleExt as _, theme};
+use crate::{AppIcon, TypeScaleExt as _, theme};
+
+/// The handler shape every clickable widget in this package takes.
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The back glyph's size and the gap after it, from `Header Crumb` (`vNwhh`).
+const BACK_SIZE: gpui::Pixels = px(18.);
+const BACK_GAP: gpui::Pixels = theme::SPACE_S;
 
 /// Gap between the scroll area's children (design §4).
 ///
@@ -88,6 +98,10 @@ const HEADER_GAP: gpui::Pixels = px(12.);
 pub struct PageHeader {
     title: SharedString,
     below: Option<AnyElement>,
+    /// The leading control, set only by a route that is reached from content
+    /// rather than from the rail. `None` renders exactly the header every other
+    /// route has always rendered — no reserved space and no placeholder glyph.
+    back: Option<ClickHandler>,
 }
 
 impl PageHeader {
@@ -95,7 +109,18 @@ impl PageHeader {
         Self {
             title: title.into(),
             below: None,
+            back: None,
         }
+    }
+
+    /// Put a back control before the title, matching `Header Crumb` (`vNwhh`).
+    ///
+    /// The handler is the route's, not the header's: this widget holds no
+    /// navigation state and knows nothing about where "back" goes — the same
+    /// rule every other widget in this package follows.
+    pub fn back(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.back = Some(Rc::new(handler));
+        self
     }
 
     /// The slot under the title, optional. Exactly one route fills it: Search
@@ -129,16 +154,49 @@ impl RenderOnce for PageHeader {
             //
             // No background of its own: nothing passes underneath, so there is
             // nothing to conceal, and the content card's surface shows through.
-            .child(
-                div()
+            .child({
+                let title = div()
                     // Full width rather than `flex_1`, which on a column would
                     // mean vertical growth. The title no longer shares a row
                     // with anything, so there is nothing for it to yield to.
                     .w_full()
                     .type_scale(theme::TEXT_PAGE_TITLE)
                     .text_color(tokens.text_primary)
-                    .child(self.title),
-            )
+                    .child(self.title);
+
+                match self.back {
+                    // The row exists only when there is a control to put in it,
+                    // so a header without one is laid out exactly as it was: one
+                    // full-width title, no wrapper, no reserved inset.
+                    None => title.into_any_element(),
+                    Some(handler) => h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(BACK_GAP)
+                        .child(
+                            div()
+                                .id("page-back")
+                                .flex_none()
+                                .size(BACK_SIZE)
+                                .cursor_pointer()
+                                // A flat fill change, like every other hover in
+                                // this package: there are no transitions.
+                                .hover(|this| this.opacity(0.7))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::ArrowLeft.path())
+                                        .size(BACK_SIZE)
+                                        // An SVG rasterises to an alpha mask, so
+                                        // the glyph is tinted by the element's
+                                        // own text colour.
+                                        .text_color(tokens.text_secondary),
+                                )
+                                .on_click(move |event, window, cx| handler(event, window, cx)),
+                        )
+                        .child(title)
+                        .into_any_element(),
+                }
+            })
             .children(self.below)
     }
 }

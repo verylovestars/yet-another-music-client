@@ -12,8 +12,8 @@ use ymapi::CoverSize;
 
 use super::route_page;
 use crate::copy::RETRY;
-use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
-use crate::viewmodel::{HomeVm, PlayerVm, SessionVm};
+use crate::model::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, Route, ShelfState, WaveState};
+use crate::viewmodel::{AppVm, HomeVm, PlayerVm, SessionVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Главное";
@@ -41,6 +41,8 @@ const WAVE_LOADING: &str = "Включаем волну…";
 const WAVE_FAILED: &str = "Не удалось включить волну";
 const SHELF_LOADING: &str = "Собираем подборку…";
 const SHELF_FAILED: &str = "Не удалось загрузить подборку";
+const RECENT_LOADING: &str = "Смотрим историю прослушиваний…";
+const RECENT_FAILED: &str = "Не удалось загрузить историю";
 
 /// Hero geometry (§4.1).
 const HERO_HEIGHT: gpui::Pixels = px(126.);
@@ -52,21 +54,31 @@ const PILL_RADIUS: gpui::Pixels = px(20.);
 
 pub struct Home {
     vm: Entity<HomeVm>,
+    /// Navigation, held rather than reached for: a recent card opens the entity
+    /// it stands for, and this is the one command that does it.
+    app: Entity<AppVm>,
     /// Render-local, and the reason the body's offset survives navigating away:
     /// GPUI drops the element state of an element it did not render last frame.
     scroll_handle: ScrollHandle,
+    /// The recent rail's own horizontal offset, held for the same reason as the
+    /// body's — element state does not survive a frame the element missed, and
+    /// this rail is missed on every visit to another route.
+    rail_scroll: ScrollHandle,
     /// Retained: dropping a `Subscription` unsubscribes it.
     _session: Subscription,
 }
 
 impl Home {
-    pub fn new(player: Entity<PlayerVm>, cx: &mut Context<Self>) -> Self {
+    pub fn new(app: Entity<AppVm>, player: Entity<PlayerVm>, cx: &mut Context<Self>) -> Self {
         let vm = cx.new(|_| HomeVm::new(player.clone()));
         let session = SessionVm::global(cx);
 
         // Started from a command, not from `render`: a redraw requested during
         // the draw phase is silently discarded.
-        vm.update(cx, |vm, cx| vm.load_shelf(cx));
+        vm.update(cx, |vm, cx| {
+            vm.load_shelf(cx);
+            vm.load_recent(cx);
+        });
 
         // The shelf is account-bound, and this view is built once during
         // `AppLayout::new` (`main.rs:171`) — before `SessionVm::restore` has read
@@ -92,13 +104,22 @@ impl Home {
         let _session = cx.observe(&session, {
             let vm = vm.clone();
             move |_this: &mut Self, _session, cx| {
-                vm.update(cx, |vm, cx| vm.load_shelf(cx));
+                vm.update(cx, |vm, cx| {
+                    vm.load_shelf(cx);
+                    // Both, because both are account-bound and both are wrong
+                    // for the session that just ended. Loading only the shelf
+                    // here is the defect that kept a signed-in user's own shelf
+                    // off the screen entirely until it was noticed.
+                    vm.load_recent(cx);
+                });
             }
         });
 
         Self {
             vm,
+            app,
             scroll_handle: ScrollHandle::new(),
+            rail_scroll: ScrollHandle::new(),
             _session,
         }
     }
@@ -124,12 +145,13 @@ impl Render for Home {
             // notify repaints the feed. Both states are cheap to clone.
             let vm = self.vm.read(cx);
             let shelf = vm.shelf().clone();
+            let recent = vm.recent().clone();
             let wave = vm.wave().clone();
 
             vec![
                 hero(&wave, &self.vm, cx).into_any_element(),
                 shelf_section(&shelf, &self.vm, cx).into_any_element(),
-                recent_section(cx).into_any_element(),
+                recent_section(&recent, &self.vm, &self.app, &self.rail_scroll, cx).into_any_element(),
             ]
         })
     }
@@ -429,65 +451,184 @@ fn shelf_section(
         )
 }
 
-/// "Недавно прослушанное" (§4.3).
+/// "Недавно прослушанное" (§4.3), and the account's own listening.
 ///
-/// Placeholder content in both session states. `yandex-music` 0.7.0 has no
-/// play-history endpoint, and more importantly nothing in this app has been
-/// played — audio output is a non-goal — so any source would put tracks under a
-/// heading claiming the user listened to them.
-fn recent_section(cx: &mut Context<Home>) -> impl IntoElement + use<> {
+/// Two forms, chosen by what there is to show. With history: one horizontally
+/// scrolling rail of covered cards, as many as the service returned. Without —
+/// anonymous, in flight, failed, or an account that has played nothing — the four
+/// designed rows, marked provisional, which is the same rendering this section
+/// had before it had a source.
+fn recent_section(
+    recent: &RecentState,
+    vm: &Entity<HomeVm>,
+    app: &Entity<AppVm>,
+    rail_scroll: &ScrollHandle,
+    cx: &mut Context<Home>,
+) -> impl IntoElement + use<> {
     let tokens = theme::tokens(cx);
+    let retry_vm = vm.clone();
+    let app = app.clone();
 
-    // The index is the row's identity here, so activation names a row rather
-    // than a track that does not exist.
-    let column = |indices: std::ops::Range<usize>, cx: &mut Context<Home>| {
-        let children: Vec<_> = indices
-            .map(|index| {
-                let row = &DESIGNED_ROWS[index];
-
-                TrackRow::new(SharedString::from(row.title), row.title)
-                    .artist(row.artist)
-                    .duration(Some(row.duration()))
-                    .provisional(true)
-                    .on_activate(cx.listener(move |this, _, _, cx| {
-                        this.vm.update(cx, |vm, cx| vm.play_recent(index, cx));
-                    }))
-            })
-            .collect();
-
-        v_flex().flex_1().min_w_0().children(children)
+    let status = if recent.is_loading() {
+        Some(RECENT_LOADING)
+    } else if recent.has_failed() {
+        Some(RECENT_FAILED)
+    } else {
+        None
     };
+    let provisional = recent.contexts().is_none();
 
-    let half = DESIGNED_ROWS.len() / 2;
+    let body = match recent.contexts() {
+        Some(contexts) => {
+            let cards: Vec<_> = contexts
+                .iter()
+                .map(|context| {
+                    // Keyed by the identity, not by the title: two playlists may
+                    // share a title, and GPUI keeps hover and scroll state per
+                    // element id.
+                    ShelfCard::new(
+                        SharedString::from(format!("recent-{}", context.context.element_key())),
+                        context.title.clone(),
+                    )
+                    .subtitle(context.subtitle.clone())
+                    .width(SHELF_CARD_WIDTH)
+                    // The size is the slot's, not the entity's: 140 px is 280
+                    // device px at 2x, so `Card` (400x400) is the smallest named
+                    // size that is not soft. `ymapi::cover_url` is the one
+                    // resolver; the path is passed through unmodified.
+                    .cover(
+                        context
+                            .cover_uri
+                            .as_deref()
+                            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                    )
+                    // Opening it, not playing it: the card stands for a playlist
+                    // or an album, and the screen it opens is where playing one
+                    // is decided. The player, the queue and the transport are
+                    // untouched by this.
+                    .on_activate({
+                        let app = app.clone();
+                        let route = Route::Context(context.context);
+
+                        move |_, _, cx| {
+                            app.update(cx, |app, cx| app.navigate(route, cx));
+                        }
+                    })
+                    .into_any_element()
+                })
+                .collect();
+
+            let mut rail = h_flex()
+                .id("recent-rail")
+                .w_full()
+                .items_start()
+                .justify_start()
+                .gap(px(20.));
+
+            // GPUI converts a *vertical* wheel delta into horizontal travel on
+            // an element that scrolls only in x, unless this is set — and
+            // `Style::default()` leaves it `false`
+            // (`gpui-0.2.2/src/style.rs:741`, `src/elements/div.rs:2424-2437`).
+            // The listener is bubble-phase and does not stop propagation, so
+            // without this a wheel over the rail would scroll the page *and*
+            // drag the rail sideways at once. GPUI's own comment calls it
+            // "hijacked" (`src/style.rs:172-179`). There is no fluent setter for
+            // it in 0.2.2, so the refinement is written directly.
+            rail.style().restrict_scroll_to_axis = Some(true);
+
+            rail.overflow_x_scroll()
+                .track_scroll(rail_scroll)
+                .children(cards)
+                .into_any_element()
+        }
+
+        // The designed rows, unchanged: two columns of two. They are not
+        // reshaped into cards, because four fake covered cards in a rail read as
+        // real history at a glance, while these already read as the app's own
+        // filler and are marked as such.
+        None => {
+            let column = |indices: std::ops::Range<usize>, cx: &mut Context<Home>| {
+                let children: Vec<_> = indices
+                    .map(|index| {
+                        let row = &DESIGNED_ROWS[index];
+
+                        TrackRow::new(SharedString::from(row.title), row.title)
+                            .artist(row.artist)
+                            .duration(Some(row.duration()))
+                            .provisional(true)
+                            .on_activate(cx.listener(move |this, _, _, cx| {
+                                this.vm.update(cx, |vm, cx| vm.play_recent(index, cx));
+                            }))
+                    })
+                    .collect();
+
+                v_flex().flex_1().min_w_0().children(children)
+            };
+
+            let half = DESIGNED_ROWS.len() / 2;
+
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(theme::SPACE_L)
+                .child(column(0..half, cx))
+                .child(column(half..DESIGNED_ROWS.len(), cx))
+                .into_any_element()
+        }
+    };
 
     v_flex()
         .w_full()
         .gap(px(12.))
         .child(
             h_flex()
-                .items_baseline()
-                .gap(theme::SPACE_S)
+                .w_full()
+                .items_center()
+                .justify_between()
                 .child(
-                    div()
-                        .type_scale(theme::TEXT_SECTION_TITLE)
-                        .text_color(tokens.text_primary)
-                        .child(RECENT_TITLE),
+                    h_flex()
+                        .items_baseline()
+                        .gap(theme::SPACE_S)
+                        .child(
+                            div()
+                                .type_scale(theme::TEXT_SECTION_TITLE)
+                                .text_color(tokens.text_primary)
+                                .child(RECENT_TITLE),
+                        )
+                        // Marked exactly when the rows are ours. Real history
+                        // carries no marking, because it is the user's own.
+                        .when(provisional, |this| {
+                            this.child(
+                                div()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_tertiary)
+                                    .child(PROVISIONAL_NOTE),
+                            )
+                        }),
                 )
-                // Always marked: these four rows are designed content in both
-                // session states, because nothing in this app has been played.
                 .child(
-                    div()
-                        .type_scale(theme::TEXT_SMALL)
-                        .text_color(tokens.text_tertiary)
-                        .child(PROVISIONAL_NOTE),
+                    h_flex()
+                        .items_center()
+                        .gap(theme::SPACE_S)
+                        .when_some(status, |this, status| {
+                            this.child(
+                                div()
+                                    .type_scale(theme::TEXT_SMALL)
+                                    .text_color(tokens.text_secondary)
+                                    .child(status),
+                            )
+                        })
+                        // This section's own retry, separate from the shelf's:
+                        // the two requests fail independently, so one notice and
+                        // one button per section rather than one for the page.
+                        .when(recent.has_failed(), |this| {
+                            this.child(BorderedButton::new("recent-retry", RETRY).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    retry_vm.update(cx, |vm, cx| vm.retry_recent(cx));
+                                }),
+                            ))
+                        }),
                 ),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(theme::SPACE_L)
-                .child(column(0..half, cx))
-                .child(column(half..DESIGNED_ROWS.len(), cx)),
-        )
+        .child(body)
 }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ymapi::{ApiError, ShelfEntry, TrackSummary};
+use ymapi::{ApiError, RecentContext, ShelfEntry, TrackSummary};
 
 /// One of the design's six placeholder shelf cards (§4.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,11 +66,12 @@ impl DesignedRow {
 
 /// The four rows, verbatim from §4.3.
 ///
-/// Placeholder in both session states, and not because the endpoint is missing —
-/// though it is: `yandex-music` 0.7.0 has no play-history call at all. The
-/// reason is that with audio output a non-goal, nothing in this app has been
-/// played, so any source would put content under a heading that claims the user
-/// listened to it.
+/// No longer the *only* thing `"Недавно прослушанное"` can show — the account's
+/// own history reaches it through [`RecentState`] — but still what it shows when
+/// there is no history to show: anonymous, in flight, failed, and an account that
+/// has played nothing yet. They are marked provisional wherever they are drawn,
+/// because three of the four rows would otherwise read as claims about this
+/// user's listening.
 pub const DESIGNED_ROWS: &[DesignedRow] = &[
     DesignedRow {
         title: "Хмурый",
@@ -139,6 +140,61 @@ impl ShelfState {
         match result {
             Ok(entries) if entries.is_empty() => Self::Placeholder,
             Ok(entries) => Self::Loaded(entries),
+            Err(ApiError::RequiresAccount) => Self::Placeholder,
+            Err(_) => Self::Failed,
+        }
+    }
+}
+
+/// What `"Недавно прослушанное"` has to show.
+///
+/// The same four states as [`ShelfState`], and deliberately a separate type
+/// rather than a shared generic: the two differ in payload and in what they fall
+/// back to, and a `Section<T>` would earn nothing but a type parameter at every
+/// call site. What they *do* share is the rule that matters — `RequiresAccount`
+/// is not a failure — and that rule is written the same way in both because
+/// getting it wrong offers a retry button that can never succeed.
+#[derive(Debug, Clone)]
+pub enum RecentState {
+    /// The designed four rows. Anonymous sessions land here, so does an account
+    /// with no history yet, and so does a failure.
+    Placeholder,
+    Loading,
+    Loaded(Vec<RecentContext>),
+    /// The fetch failed and a retry is offered. The section still shows the
+    /// designed rows behind the notice.
+    Failed,
+}
+
+impl RecentState {
+    /// The account's own history, when that is what is showing.
+    #[must_use]
+    pub fn contexts(&self) -> Option<&[RecentContext]> {
+        match self {
+            Self::Loaded(contexts) if !contexts.is_empty() => Some(contexts),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    #[must_use]
+    pub fn has_failed(&self) -> bool {
+        matches!(self, Self::Failed)
+    }
+
+    /// The state a completed fetch lands in.
+    ///
+    /// An empty answer is the placeholder rendering rather than an empty rail: an
+    /// account that has played nothing yet gets the designed rows, marked
+    /// provisional, not a heading over blank space.
+    pub fn for_result(result: Result<Vec<RecentContext>, ApiError>) -> Self {
+        match result {
+            Ok(contexts) if contexts.is_empty() => Self::Placeholder,
+            Ok(contexts) => Self::Loaded(contexts),
             Err(ApiError::RequiresAccount) => Self::Placeholder,
             Err(_) => Self::Failed,
         }
@@ -406,6 +462,130 @@ mod tests {
                         .to_string()
                 ),
             ]
+        );
+    }
+
+    fn recent(title: &str) -> ymapi::RecentContext {
+        ymapi::RecentContext {
+            context: ymapi::ContextRef::Album { id: 1 },
+            title: title.to_string(),
+            subtitle: None,
+            cover_uri: None,
+        }
+    }
+
+    /// Signing in resolves it, so it is the anonymous rendering of the section
+    /// and not a failure with a retry that could never succeed.
+    #[test]
+    fn a_recent_fetch_that_needs_an_account_is_the_placeholder_state() {
+        let state = RecentState::for_result(Err(ApiError::RequiresAccount));
+
+        assert!(matches!(state, RecentState::Placeholder));
+        assert!(!state.has_failed());
+        assert!(state.contexts().is_none());
+    }
+
+    #[test]
+    fn a_real_recent_failure_is_a_failure() {
+        let state = RecentState::for_result(Err(ApiError::Service("500".to_string())));
+
+        assert!(state.has_failed());
+        assert!(state.contexts().is_none());
+    }
+
+    /// An account that has played nothing yet gets the designed rows, not a
+    /// heading over blank space.
+    #[test]
+    fn an_empty_history_falls_back_to_the_designed_rows() {
+        let state = RecentState::for_result(Ok(Vec::new()));
+
+        assert!(matches!(state, RecentState::Placeholder));
+        assert!(state.contexts().is_none());
+    }
+
+    /// The service's order is the only order the heading can honestly claim, so
+    /// nothing sorts, truncates or pads it.
+    #[test]
+    fn history_is_shown_in_the_order_it_arrived() {
+        let state = RecentState::for_result(Ok(vec![recent("Robotboy"), recent("GO")]));
+
+        let contexts = state.contexts().expect("history is showing");
+        assert_eq!(
+            contexts.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            ["Robotboy", "GO"]
+        );
+    }
+
+    /// The body the service actually sends for `play_contexts`, captured live on
+    /// 2026-08-29 and redacted: `invocationInfo` and `contentId` are `REDACTED`,
+    /// and the account's own library playlist — the one entity whose payload
+    /// carried a personal `uid`, login and name — is removed. What is left is
+    /// Yandex's own editorial playlists and public albums.
+    ///
+    /// This is the guard the reduction's unit tests cannot be: they drive the
+    /// wire structs directly and so can only assert what this code already
+    /// believes the shape to be. Only a captured body can catch the class of
+    /// defect that broke the shelf before it — a required field that is not
+    /// there, an object where a unit variant was modelled — where the symptom on
+    /// screen is the *correct-looking* placeholder rendering rather than an
+    /// error anybody would notice.
+    ///
+    /// Asserts the whole chain in order: the body deserialises, the entities
+    /// survive the reduction with their kinds and identities intact, `RecentState`
+    /// reports them as showing rather than falling back, and each `cover_uri`
+    /// resolves to a `400x400` address. The lone playlist is checked with its
+    /// `uid:kind` split apart, because that pair is what the next navigation is
+    /// built from.
+    const LIVE_PLAY_CONTEXTS: &str =
+        include_str!("../../../ymapi/fixtures/landing3_play_contexts.json");
+
+    #[test]
+    fn the_real_play_history_body_yields_drawable_cards() {
+        let response: ymapi::RecentResponse = serde_json::from_str(LIVE_PLAY_CONTEXTS)
+            .expect("the body the service actually sends must deserialise");
+
+        let state = RecentState::for_result(response.into_contexts());
+        let contexts = state
+            .contexts()
+            .expect("real history must replace the designed rows");
+
+        assert_eq!(
+            contexts
+                .iter()
+                .map(|context| (context.title.as_str(), context.subtitle.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("Robotboy", Some("Yung Lean")),
+                ("Авиарежим: плейлист в самолёт", Some("Музыкальная редакция")),
+                ("BLACK BOX 2", Some("JEEMBO")),
+                ("captivation", Some("LONOWN")),
+                ("i hate it 3", Some("телогниет, never goodbye")),
+                ("GO", Some("BenjaminGotBenz")),
+                ("Лучшее: Океан Ельзи", Some("Яндекс Музыка")),
+            ]
+        );
+
+        assert_eq!(
+            contexts[0].context,
+            ymapi::ContextRef::Album { id: 43481949 }
+        );
+        assert_eq!(
+            contexts[1].context,
+            ymapi::ContextRef::Playlist {
+                uid: 139954184,
+                kind: 1632
+            }
+        );
+
+        // Every card can draw artwork: a `None` here is a tinted square that
+        // looks exactly like the placeholder rendering this replaced.
+        assert!(
+            contexts.iter().all(|context| context
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Card))
+                .is_some_and(|url| url.contains("/400x400"))),
+            "every recent card must resolve a 400x400 cover"
         );
     }
 
