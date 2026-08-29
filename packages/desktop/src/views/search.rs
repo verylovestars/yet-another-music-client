@@ -18,7 +18,7 @@ use ymapi::{CoverSize, TrackSummary};
 
 use crate::copy::RETRY;
 use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
-use crate::viewmodel::{PlayerVm, SearchBackend, SearchHistoryVm, SearchVm};
+use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
 
 /// Copy the design draws.
 const TITLE: &str = "Поиск";
@@ -704,20 +704,40 @@ impl Search {
 
     /// One result row.
     ///
-    /// `query` is passed in rather than read here because this runs inside the
-    /// windowed list's builder, once per visible row per frame, and reading the
-    /// ViewModel per row would be a borrow per row.
-    fn result_row(&self, track: &TrackSummary, query: Option<&str>) -> impl IntoElement + use<> {
+    /// `query`, `liked` and `likeable` are all passed in rather than read here,
+    /// for the same reason: this runs inside the windowed list's builder, once
+    /// per visible row per frame, and reading a ViewModel per row would be a
+    /// borrow per row. The liked set and the session are read once for the whole
+    /// frame in [`Self::windowed_results`], and that read is what subscribes
+    /// this view to them — an explicit observation next to it would be dead
+    /// code.
+    ///
+    /// `likeable` is the session's answer, not the track's. An anonymous session
+    /// has no library to put anything in, so the heart is drawn with no click
+    /// handler at all — which is also what withholds the pointer cursor, since
+    /// `TrackRow` only claims one when a handler is attached. A control that
+    /// looks clickable and is not is worse than one that plainly is not.
+    fn result_row(
+        &self,
+        track: &TrackSummary,
+        query: Option<&str>,
+        liked: bool,
+        likeable: bool,
+    ) -> impl IntoElement + use<> {
         let player = self.player.clone();
         let history = self.history.clone();
         let query = query.map(str::to_string);
 
-        TrackRow::new(
+        let row = TrackRow::new(
             SharedString::from(format!("search-{}", track.id)),
             track.title.clone(),
         )
         .artist(track.artists.clone())
         .duration(track.duration)
+        // The one answer to "is this liked", the same one Collection and the
+        // player bar read, so the same track cannot disagree with itself across
+        // two surfaces that are on screen together.
+        .liked(liked)
         // The same widget, the same requested size and the same resolved
         // URL Collection uses, so a track already seen there is a cache hit
         // here rather than a second fetch of the same artwork.
@@ -764,7 +784,80 @@ impl Search {
                 let track = track.clone();
                 player.update(cx, |player, cx| player.play_track(track, cx));
             }
-        })
+        });
+
+        if !likeable {
+            return row;
+        }
+
+        row.on_trailing_click(self.like_toggle(&track.id))
+    }
+
+    /// One result row's like handler.
+    ///
+    /// A sibling of the activate target rather than a child of it, which is what
+    /// keeps the two intents separable: this fires the toggle and nothing else,
+    /// and in particular does not reach the player.
+    ///
+    /// Named rather than written inline so [`Self::result_like_at`] can hand a
+    /// test the very handler the row is built with, rather than a second copy of
+    /// it that could drift.
+    fn like_toggle(
+        &self,
+        track_id: &str,
+    ) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + use<> {
+        let id = track_id.to_string();
+
+        move |_, _, cx| {
+            let id = id.clone();
+            LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+        }
+    }
+
+    /// One result row's like handler, for a test that fires it without a
+    /// rendered element to click.
+    ///
+    /// Handed back rather than invoked, so the caller's borrow of the app ends
+    /// before the handler needs it mutably — the same shape as
+    /// [`Self::history_activation_at`]. `None` when the session cannot like,
+    /// which is exactly when the row is built with no handler at all.
+    #[cfg(test)]
+    pub(crate) fn result_like_at(&self, index: usize, cx: &App) -> Option<ClickHandler> {
+        if !SessionVm::global(cx).read(cx).is_authenticated() {
+            return None;
+        }
+
+        let id = self.vm.read(cx).state().rows().get(index)?.id.clone();
+
+        Some(Box::new(self.like_toggle(&id)))
+    }
+
+    /// Make sure the liked set is on its way, so the hearts drawn this frame are
+    /// answering from a real set rather than from `Idle`.
+    ///
+    /// Only from `Idle`, and deliberately: [`LikesVm::ensure_loaded`] treats a
+    /// previous `Failed` as retryable, so calling it unconditionally from
+    /// `render` would turn one failed fetch into one request per frame. A
+    /// failure is left for the next session transition or for Collection's own
+    /// retry to clear.
+    ///
+    /// Through `cx.defer`, because this runs inside `render` and updating
+    /// another entity there is a mutation during the draw phase.
+    fn ensure_likes_loaded(&self, cx: &mut Context<Self>) {
+        if !SessionVm::global(cx).read(cx).is_authenticated() {
+            return;
+        }
+
+        let likes = LikesVm::global(cx);
+        let state = likes.read(cx).state();
+
+        if state.is_loaded() || state.is_loading() || state.has_failed() {
+            return;
+        }
+
+        cx.defer(move |cx| {
+            likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
+        });
     }
 
     /// The results body: one windowed list, and the route's only scroller in
@@ -796,6 +889,17 @@ impl Search {
                 let scope = this.vm.read(cx).scope();
                 let query = this.vm.read(cx).committed_query().map(str::to_string);
                 let tokens = theme::tokens(cx);
+
+                // Hoisted out of the per-row build, like `query` and for the
+                // same reason: this closure runs once per frame but its body
+                // builds one element per visible row, and a ViewModel read
+                // inside that loop is a borrow per row. Cloning the state is a
+                // refcount bump — the ids and the membership set both live
+                // behind an `Rc` — and the membership answer is then a hash
+                // lookup per row rather than a scan.
+                let likes = LikesVm::global(cx);
+                let liked = likes.read(cx).state().clone();
+                let likeable = SessionVm::global(cx).read(cx).is_authenticated();
 
                 let tracks = state.rows();
                 let more = state.more().cloned().unwrap_or(MoreState::Exhausted);
@@ -843,9 +947,14 @@ impl Search {
                         }
 
                         match tracks.get(index - 1) {
-                            Some(track) => {
-                                this.result_row(track, query.as_deref()).into_any_element()
-                            }
+                            Some(track) => this
+                                .result_row(
+                                    track,
+                                    query.as_deref(),
+                                    liked.contains(&track.id),
+                                    likeable,
+                                )
+                                .into_any_element(),
                             None => this.footer_item(&more, &tokens),
                         }
                     })
@@ -918,6 +1027,12 @@ impl Render for Search {
     /// scroller in every state and never two.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = PageHeader::new(TITLE).below(SearchField::new(&self.input).tab_index(0));
+
+        // Search can be the first surface a signed-in user reaches, and the
+        // session watch only fires on a *transition* — an app that restored an
+        // authenticated session before this view existed produces none. Without
+        // this, every heart here would read unliked until Collection was opened.
+        self.ensure_likes_loaded(cx);
 
         let (form, rows, more) = {
             let state = self.vm.read(cx).state();

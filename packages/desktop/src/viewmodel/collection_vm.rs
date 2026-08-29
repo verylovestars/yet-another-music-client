@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{Context, Task};
-use ymapi::{AccessToken, TrackSummary, YMApi};
+use gpui::{Context, Subscription, Task};
+use ymapi::{TrackSummary, YMApi};
 
-use crate::model::{CollectionTab, LibraryState};
-use crate::viewmodel::SessionVm;
+use crate::model::{CollectionTab, LibraryState, LikedTracks, RemovedTrack};
+use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, SessionVm};
 
 /// How many ids one metadata request carries.
 ///
@@ -16,6 +17,11 @@ const BATCH: usize = 100;
 ///
 /// Route-scoped: the selected tab and the loaded library are meaningful only
 /// while Collection is open.
+///
+/// It does not fetch the liked ids. [`LikesVm`] owns that answer for the whole
+/// app, and this ViewModel hydrates metadata for the ids that entity publishes —
+/// which is what makes opening Collection one request rather than two, and what
+/// makes a heart toggled from search or the player bar agree with the row here.
 pub struct CollectionVm {
     tab: CollectionTab,
     library: LibraryState,
@@ -26,7 +32,20 @@ pub struct CollectionVm {
     /// Retained: dropping a `Task` cancels the work mid-flight. Reassigning is
     /// latest-wins, which is what a second load should be.
     task: Option<Task<()>>,
-    unlike_task: Option<Task<()>>,
+    /// Retained: waits for [`LikesVm`] to publish the ids when Collection was
+    /// opened while the fetch was still in flight. Binding a `Subscription` to
+    /// `_` drops it immediately and delivery stops with no error.
+    ids_watch: Option<Subscription>,
+    /// Retained for the same reason: these two are how a like made anywhere in
+    /// the app reaches this list.
+    like_changed: Option<Subscription>,
+    like_refused: Option<Subscription>,
+    /// How to undo each optimistic removal, keyed by the id it removed.
+    ///
+    /// Populated when a `LikeChanged { liked: false }` takes a row out and
+    /// consumed by the matching `LikeRefused`. Keyed rather than kept as one
+    /// field because two unlikes can be in flight at once.
+    restores: HashMap<String, RemovedTrack>,
 }
 
 impl Default for CollectionVm {
@@ -36,7 +55,10 @@ impl Default for CollectionVm {
             library: LibraryState::Idle,
             notice: None,
             task: None,
-            unlike_task: None,
+            ids_watch: None,
+            like_changed: None,
+            like_refused: None,
+            restores: HashMap::new(),
         }
     }
 }
@@ -73,19 +95,29 @@ impl CollectionVm {
 
     /// Command: load the account's liked tracks.
     ///
-    /// The order is forced: `account()` first, because `liked_track_ids()` is
-    /// addressed by a uid the client learns only from account status and would
-    /// otherwise refuse a signed-in user with `RequiresAccount` — which would
-    /// render as a failure and read as a bug.
+    /// The ids are not fetched here. [`LikesVm::ensure_loaded`] is asked for
+    /// them — idempotent, so an open that races the session watch or a second
+    /// open issues no second request — and this ViewModel hydrates metadata for
+    /// whatever that entity publishes. When the ids are already loaded the
+    /// hydration starts in this call; when they are still on their way it starts
+    /// from [`Self::ids_watch`] the moment they land, and until then the tab
+    /// renders its ordinary loading state.
     pub fn load_tracks(&mut self, cx: &mut Context<Self>) {
-        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+        // Armed here rather than in `new`, which has no context to arm them
+        // with: this ViewModel is constructed with `cx.new(|_| ..)`, and the
+        // first thing the view does with it is call this command.
+        self.watch_likes(cx);
+
+        if SessionVm::global(cx).read(cx).account_token().is_none() {
             // Anonymous: no request is issued at all, and the body is the
             // sign-in invitation rather than an empty list.
+            self.task = None;
+            self.ids_watch = None;
             self.library = LibraryState::Idle;
             self.notice = None;
             cx.notify();
             return;
-        };
+        }
 
         // Set and notified before the first await, so the pending form is
         // visible rather than appearing only once the network answers.
@@ -93,41 +125,65 @@ impl CollectionVm {
         self.notice = None;
         cx.notify();
 
-        self.task = Some(cx.spawn(async move |this, cx| {
-            let Some(ids) = load_ids(&token).await else {
-                this.update(cx, |this, cx| {
-                    this.library = LibraryState::Failed;
-                    cx.notify();
-                })
-                .ok();
-                return;
-            };
+        let likes = LikesVm::global(cx);
+        likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
 
-            let ids: Rc<[String]> = ids.into();
-
-            // The count is right from here on: it is the id list's length, not
-            // the number of hydrated rows.
-            let applied = this
-                .update(cx, |this, cx| {
-                    this.library = LibraryState::Loaded {
-                        ids: ids.clone(),
-                        rows: Vec::new().into(),
-                    };
-                    cx.notify();
-                })
-                .is_ok();
-
-            if !applied {
+        // The ids may already be there, may be in flight, or may have failed.
+        // The watch covers the second case and costs nothing in the other two:
+        // it acts only while this library is still `Loading`, so every later
+        // notify on `LikesVm` — of which a toggle produces one per click —
+        // falls through it.
+        self.ids_watch = Some(cx.observe(&likes, |this, likes, cx| {
+            if !this.library.is_loading() {
                 return;
             }
 
+            let published = likes.read(cx).state().clone();
+            this.hydrate(&published, cx);
+        }));
+
+        let published = likes.read(cx).state().clone();
+        self.hydrate(&published, cx);
+    }
+
+    /// Fill in the rows for a published set of liked ids.
+    ///
+    /// A set that has not answered yet leaves the tab loading; a set that failed
+    /// fails the tab, because the ids are the collection and there is nothing
+    /// partial to show without them.
+    fn hydrate(&mut self, published: &LikedTracks, cx: &mut Context<Self>) {
+        if published.has_failed() {
+            self.task = None;
+            self.library = LibraryState::Failed;
+            cx.notify();
+            return;
+        }
+
+        if !published.is_loaded() {
+            return;
+        }
+
+        // Shared, not copied. The count is right from here on: it is the id
+        // list's length, not the number of hydrated rows.
+        let ids = published.shared_ids();
+
+        self.library = LibraryState::Loaded {
+            ids: ids.clone(),
+            rows: Vec::new().into(),
+        };
+        cx.notify();
+
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            return;
+        };
+
+        self.task = Some(cx.spawn(async move |this, cx| {
             let Ok(api) = YMApi::authenticated(&token) else {
                 return;
             };
-            // The uid the batch calls need is cached by the account read above,
-            // and `tracks` needs no uid — but a fresh client does not carry it,
-            // so the metadata pass uses its own client and only id-addressed
-            // calls.
+            // `tracks` is addressed by ids alone and needs no uid, which is what
+            // lets the metadata pass use a fresh client that has never read
+            // account status.
             let mut rows: Vec<TrackSummary> = Vec::with_capacity(ids.len());
 
             for batch in ids.chunks(BATCH) {
@@ -167,72 +223,75 @@ impl CollectionVm {
     /// Command: forget the loaded library.
     ///
     /// Called when the session leaves `Authenticated`, so no track from the
-    /// previous account survives on screen or in state.
+    /// previous account survives on screen or in state. `LikesVm` drops its own
+    /// set on the same transition; the two do not fight, because this one owns
+    /// only the metadata it hydrated and never writes back to the set.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.task = None;
-        self.unlike_task = None;
+        self.ids_watch = None;
+        self.restores.clear();
         self.library = LibraryState::Idle;
         self.notice = None;
         cx.notify();
     }
 
-    /// Command: remove a track from the collection.
+    /// React to likes made anywhere in the app.
     ///
-    /// Removed from the list and the count immediately, and restored at its
-    /// original index if the service refuses. There is no undo affordance:
-    /// re-liking would need a wrapper this project declined to add, and a
-    /// disabled undo is worse than none.
-    pub fn unlike(&mut self, track_id: &str, cx: &mut Context<Self>) {
-        let Some((without, removed)) = self.library.without(track_id) else {
+    /// The heart in `Треки` is not a Collection command: it calls
+    /// [`LikesVm::toggle`], which owns the optimistic flip and the request, and
+    /// this list follows the events it emits. So an unlike made from the search
+    /// overlay or the player bar takes the row out of an open Collection too,
+    /// and a refusal puts it back — one path for all three surfaces rather than
+    /// three that can disagree.
+    ///
+    /// A like is deliberately not handled: splicing a row in would need metadata
+    /// this ViewModel has not fetched, and re-entering Collection reloads.
+    fn watch_likes(&mut self, cx: &mut Context<Self>) {
+        if self.like_changed.is_some() {
             return;
-        };
+        }
 
-        self.library = without;
-        self.notice = None;
-        cx.notify();
+        let likes = LikesVm::global(cx);
 
-        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
-            return;
-        };
-        let track_id = track_id.to_string();
-
-        self.unlike_task = Some(cx.spawn(async move |this, cx| {
-            let refused = match YMApi::authenticated(&token) {
-                Ok(mut api) => {
-                    // The uid this endpoint is addressed by comes from account
-                    // status, exactly as the read path does.
-                    api.account().await.is_err() || api.unlike_track(&track_id).await.is_err()
+        self.like_changed = Some(cx.subscribe(
+            &likes,
+            |this, _likes, LikeChanged { id, liked }, cx| {
+                if *liked {
+                    return;
                 }
-                Err(_) => true,
-            };
 
-            if !refused {
-                return;
-            }
+                let Some((without, removed)) = this.library.without(id) else {
+                    return;
+                };
 
-            this.update(cx, |this, cx| {
+                this.library = without;
+                this.notice = None;
+                this.restores.insert(id.clone(), removed);
+                cx.notify();
+            },
+        ));
+
+        self.like_refused = Some(cx.subscribe(
+            &likes,
+            |this, _likes, LikeRefused { id, attempted }, cx| {
+                if *attempted {
+                    return;
+                }
+
+                let Some(removed) = this.restores.remove(id) else {
+                    return;
+                };
+
                 this.library = this.library.restoring(&removed);
                 this.notice = Some(UNLIKE_FAILED);
                 cx.notify();
-            })
-            .ok();
-        }));
+            },
+        ));
     }
 }
 
 /// The message shown when the service refused an unlike.
 pub const UNLIKE_FAILED: &str = "Не удалось убрать трек из коллекции";
-
-/// Read account status, then the liked-track ids.
-///
-/// Two calls in this order because the second is addressed by a uid the first
-/// caches.
-async fn load_ids(token: &AccessToken) -> Option<Vec<String>> {
-    let mut api = YMApi::authenticated(token).ok()?;
-
-    api.account().await.ok()?;
-    api.liked_track_ids().await.ok()
-}
 
 #[cfg(test)]
 impl CollectionVm {
@@ -255,7 +314,10 @@ impl CollectionVm {
         cx.notify();
     }
 
+    /// Whether the load left work outstanding — either the wait for the ids or
+    /// the metadata hydration they start. Both are the same claim to a caller:
+    /// something is still on its way.
     pub fn has_task(&self) -> bool {
-        self.task.is_some()
+        self.task.is_some() || self.ids_watch.is_some()
     }
 }

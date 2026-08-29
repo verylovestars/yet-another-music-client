@@ -16,7 +16,7 @@ use ymapi::CoverSize;
 use super::{route_page, windowed_route_page};
 use crate::copy::RETRY;
 use crate::model::{CollectionTab, LibraryState, track_count};
-use crate::viewmodel::{CollectionVm, PlayerVm, SessionVm};
+use crate::viewmodel::{CollectionVm, LikesVm, PlayerVm, SessionVm};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Коллекция";
@@ -339,7 +339,7 @@ fn item(
     };
 
     let ids = library.queue_ids();
-    let unlike_id = track.id.clone();
+    let like_id = track.id.clone();
 
     TrackRow::new(
         SharedString::from(format!("liked-{}", track.id)),
@@ -365,9 +365,13 @@ fn item(
         this.player
             .update(cx, |player, cx| player.play_queue(queue, row_index, cx));
     }))
-    .on_trailing_click(cx.listener(move |this, _, _, cx| {
-        let id = unlike_id.clone();
-        this.vm.update(cx, |vm, cx| vm.unlike(&id, cx));
+    // The heart is not a Collection command. `LikesVm` owns the answer to "is
+    // this liked" for the whole app, so the toggle goes there and this list
+    // takes the row out when the event comes back — which is what makes an
+    // unlike made here, in search or on the player bar the same operation.
+    .on_trailing_click(cx.listener(move |_, _, _, cx| {
+        let id = like_id.clone();
+        LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
     }))
     .into_any_element()
 }

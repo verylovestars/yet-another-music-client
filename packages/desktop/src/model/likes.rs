@@ -58,6 +58,12 @@ impl LikedTracks {
     }
 
     /// Every liked id, in service order.
+    ///
+    /// Test-only: every production reader needs either the shared handle
+    /// ([`LikedTracks::shared_ids`]) or a membership answer
+    /// ([`LikedTracks::contains`]), so a borrowed slice has no caller outside
+    /// the tests that assert on order.
+    #[cfg(test)]
     #[must_use]
     pub fn ids(&self) -> &[String] {
         match self {
@@ -80,6 +86,10 @@ impl LikedTracks {
 
     /// How many tracks are liked, or `None` when nothing has loaded — which is
     /// not the same as zero and must not render as it.
+    ///
+    /// Test-only: Collection counts its own rows, so nothing in production asks
+    /// the liked set for a total.
+    #[cfg(test)]
     #[must_use]
     pub fn count(&self) -> Option<usize> {
         match self {
@@ -117,7 +127,11 @@ pub struct RemovedLike {
 }
 
 impl RemovedLike {
-    /// The id that was taken out, for the event that reports the refusal.
+    /// The id that was taken out.
+    ///
+    /// Test-only: the refusal event carries the id already, so the record is
+    /// only ever handed straight back to [`LikedTracks::restoring`].
+    #[cfg(test)]
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id

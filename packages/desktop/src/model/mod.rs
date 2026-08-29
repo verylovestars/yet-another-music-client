@@ -24,7 +24,7 @@ mod track_count;
 
 pub use collection::CollectionTab;
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, ShelfState, WaveState};
-pub use library::LibraryState;
+pub use library::{LibraryState, RemovedTrack};
 pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::{PlaybackFault, PlaybackNotice};

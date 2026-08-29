@@ -13,7 +13,7 @@ use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
 
 use crate::model::{PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
-use crate::viewmodel::{PlayerVm, SessionVm};
+use crate::viewmodel::{LikesVm, PlayerVm, SessionVm};
 
 /// Copy the design draws for the state with no track loaded (board
 /// "Player bar: состояния").
@@ -107,6 +107,48 @@ impl Player {
     fn sign_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
     }
+
+    /// Toggle the loaded track's like.
+    ///
+    /// The command lives on [`LikesVm`], because the bar is one of three
+    /// surfaces drawing this heart and the answer has to be the same in all
+    /// three. Updating a *different* entity from inside this one's context is
+    /// not re-entrant.
+    fn toggle_like(&mut self, id: &str, cx: &mut Context<Self>) {
+        LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(id, cx));
+    }
+
+    /// Make sure the liked set is on its way, so the heart drawn this frame is
+    /// answering from a real set rather than from `Idle`.
+    ///
+    /// The session watch armed in `AppLayout::new` loads on the transition to
+    /// `Authenticated`, which covers signing in while the app is running. This
+    /// covers the frame where the bar finds itself already signed in and no
+    /// transition is coming.
+    ///
+    /// Only from `Idle`, and deliberately: [`LikesVm::ensure_loaded`] treats a
+    /// previous `Failed` as retryable, so calling it unconditionally from
+    /// `render` would turn one failed fetch into one request per frame.
+    ///
+    /// Through `cx.defer`, because this runs inside `render` and updating
+    /// another entity there is a mutation during the draw phase — which GPUI
+    /// discards silently.
+    fn ensure_likes_loaded(&self, cx: &mut Context<Self>) {
+        if !SessionVm::global(cx).read(cx).is_authenticated() {
+            return;
+        }
+
+        let likes = LikesVm::global(cx);
+        let state = likes.read(cx).state();
+
+        if state.is_loaded() || state.is_loading() || state.has_failed() {
+            return;
+        }
+
+        cx.defer(move |cx| {
+            likes.update(cx, |likes, cx| likes.ensure_loaded(cx));
+        });
+    }
 }
 
 /// The fraction of `bounds`' width that `x` sits at, clamped to `0.0..=1.0`.
@@ -179,6 +221,53 @@ fn control(
         .child(svg().path(icon.path()).size(size).text_color(color))
 }
 
+/// Whether the NowPlaying zone draws a like control, and in which state.
+///
+/// Absent is a real answer and not a styling of Present: with no track loaded
+/// there is nothing to like, and an anonymous session has no library to put it
+/// in, so the control is *not rendered* rather than rendered dimmed or rendered
+/// inert. A disabled heart in the bar would advertise an account the user does
+/// not have.
+///
+/// `Present` carries the id it would toggle, because that is the only thing the
+/// click needs and carrying it here keeps the decision and the action from
+/// disagreeing about which track the heart belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LikeControl {
+    /// No control at all: no loaded track, or an anonymous session.
+    Absent,
+    /// A control for the loaded track. `liked` chooses both the glyph and the
+    /// tint, so the two cannot drift apart.
+    Present { id: String, liked: bool },
+}
+
+impl LikeControl {
+    /// The id to toggle and the state to draw, or `None` when there is no
+    /// control. Shaped for `when_some`, so absence is expressed by building no
+    /// element at all rather than by a second branch that builds a disabled one.
+    fn into_parts(self) -> Option<(String, bool)> {
+        match self {
+            Self::Absent => None,
+            Self::Present { id, liked } => Some((id, liked)),
+        }
+    }
+}
+
+/// Decide whether the like control exists this frame.
+///
+/// A pure function, like [`output_slot`] beside it, so the guard is checkable
+/// without a window — which is the only way to assert *absence* rather than
+/// assert that something inert was drawn.
+pub(crate) fn like_control(track: Option<&str>, authenticated: bool, liked: bool) -> LikeControl {
+    match (track, authenticated) {
+        (Some(id), true) => LikeControl::Present {
+            id: id.to_string(),
+            liked,
+        },
+        _ => LikeControl::Absent,
+    }
+}
+
 /// Which of the three mutually exclusive occupants the Output slot shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputSlot {
@@ -236,6 +325,20 @@ impl Render for Player {
         let notice = SessionVm::global(cx).read(cx).playback_notice();
         let tokens = theme::tokens(cx);
 
+        // Asked for here rather than in a constructor, because the bar outlives
+        // every session the app has and the set has to follow the account.
+        // Deferred, so the request leaves after the draw phase rather than
+        // during it.
+        self.ensure_likes_loaded(cx);
+
+        // Reading the liked set's entity is the subscription, exactly as the
+        // reads above are: a toggle made on any other surface repaints this
+        // heart with no observation registered anywhere.
+        let authenticated = SessionVm::global(cx).read(cx).is_authenticated();
+        let track_id = track.as_ref().map(|track| track.id.as_str());
+        let liked = track_id.is_some_and(|id| LikesVm::global(cx).read(cx).state().contains(id));
+        let like = like_control(track_id, authenticated, liked);
+
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::Play,
             PlayState::Playing => AppIcon::Pause,
@@ -254,7 +357,7 @@ impl Render for Player {
                     .px(theme::SPACE_M)
                     .rounded(theme::RADIUS_L)
                     .bg(tokens.bg_player)
-                    .child(now_playing(track.as_ref(), &tokens))
+                    .child(now_playing(track.as_ref(), like, &tokens, cx))
                     .child(transport(
                         play_icon,
                         position,
@@ -303,10 +406,16 @@ impl Render for Player {
     }
 }
 
-/// Cover, title, artist and the like indicator (design §8).
+/// Cover, title, artist and the like control (design §8).
+///
+/// Takes the control's decision rather than the raw flags, so the guard that
+/// says whether a heart exists at all is one pure function this cannot
+/// contradict, and takes a context because the heart is now a button.
 fn now_playing(
     track: Option<&ymapi::TrackSummary>,
+    like: LikeControl,
     tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
 ) -> impl IntoElement + use<> {
     // The states board's literals, not the `cover-placeholder` token: that token
     // is designed for cards on `bg-surface` and is themed, where this square sits
@@ -413,16 +522,20 @@ fn now_playing(
                         .child(artist),
                 ),
         )
-        .when(track.is_some(), |this| {
-            this.child(
-                // An indicator, not a button: `ymapi` exposes no like or unlike
-                // endpoint, so there is no click to offer. No cursor, no hover.
-                svg()
-                    .path(AppIcon::Heart.path())
-                    .size(px(17.))
-                    .flex_none()
-                    .text_color(tokens.text_on_dark_dim),
-            )
+        .when_some(like.into_parts(), |this, (id, liked)| {
+            // The same flag chooses the glyph and the tint, so there is one
+            // branch rather than two that can disagree. `control` is the
+            // transport's own hit target, which already carries the cursor and
+            // the hover ramp — the heart is a button now, not an indicator.
+            let (icon, color) = if liked {
+                (AppIcon::HeartFilled, tokens.like_active)
+            } else {
+                (AppIcon::Heart, tokens.text_on_dark_dim)
+            };
+
+            this.child(control("like", icon, px(17.), color).on_click(
+                cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_like(&id, cx)),
+            ))
         })
 }
 

@@ -406,9 +406,17 @@ async fn a_global_wrapping_an_entity_keeps_auto_tracking(cx: &mut TestAppContext
 /// click-through that used to need a mouse.
 #[gpui::test]
 async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+
     let (player_vm, _session) = cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
+
+        // The bar's NowPlaying zone reads the liked set to decide its heart, so
+        // that global has to stand before the view is built — exactly as it
+        // does in `AppLayout::new`.
+        let likes = cx.new(|_| LikesVm::new(FakeLikes::new(executor)));
+        LikesVm::set_global(likes, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
         // A track, because the transport does not start what it does not have.
@@ -446,6 +454,7 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
 /// changes what it renders — with no navigation and no restart.
 #[gpui::test]
 async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
+    let executor = cx.executor();
     let (collection_vm, player_vm, session) = cx.update(|cx| {
         // The route's header renders a real gpui-component input, which reads
         // the widget library's theme — the same `init` the app runs at startup.
@@ -453,6 +462,10 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
+
+        // Collection loads through the app-wide liked set, so the global it
+        // reads has to be there before the view's first `load_tracks`.
+        install_likes(executor, cx);
         (
             cx.new(|_| CollectionVm::new()),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
@@ -505,11 +518,16 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 /// closure was asked for, because that count *is* the per-frame element budget.
 #[gpui::test]
 async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
+    let executor = cx.executor();
     let (collection_vm, player_vm, session) = cx.update(|cx| {
         gpui_component::init(cx);
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
+
+        // Collection loads through the app-wide liked set, so the global it
+        // reads has to be there before the view's first `load_tracks`.
+        install_likes(executor, cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
@@ -593,11 +611,16 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 /// mechanism that used to guarantee it is gone.
 #[gpui::test]
 async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppContext) {
+    let executor = cx.executor();
     let (collection_vm, player_vm, session) = cx.update(|cx| {
         gpui_component::init(cx);
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
+
+        // Collection loads through the app-wide liked set, so the global it
+        // reads has to be there before the view's first `load_tracks`.
+        install_likes(executor, cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
@@ -649,6 +672,96 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
         gpui::Point::default(),
         "the list kept its old offset across a session change, so a reload can \
          land the user mid-library on a list they have never seen"
+    );
+}
+
+/// Unliking a row does not move the list, however deep the user has scrolled.
+///
+/// `collection-library` requires it, and this change moved the trigger: the row
+/// no longer goes because Collection removed it, but because `LikesVm` said so
+/// and an event arrived. A reset added anywhere on that new path would throw a
+/// reader of a long library back to the top for pressing one heart.
+#[gpui::test]
+async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        // Collection loads through the app-wide liked set, so the global it
+        // reads has to be there before the view's first `load_tracks`.
+        install_likes(executor, cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let likes = cx.update(|cx| LikesVm::global(cx));
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |_, cx| Collection::new(collection_vm, player_vm, cx)
+    });
+
+    // Signed in against an empty account, so the view's reload issues no
+    // metadata request; the rows and the ids are then put in by hand.
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    // Long enough that there is genuinely something to scroll: a library that
+    // fits the viewport has no offset to keep, and the test would pass on a
+    // clamp rather than on the behaviour.
+    let ids: Vec<String> = (0..200).map(|n| n.to_string()).collect();
+    let rows: Vec<ymapi::TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids.clone(), rows, cx));
+        likes.update(cx, |likes, cx| likes.load_for_test(ids, cx));
+    });
+    cx.run_until_parked();
+
+    // Scroll away from the top, the way a user reading their library would.
+    let offset = gpui::point(gpui::px(0.), gpui::px(-400.));
+    cx.update(|_, cx| {
+        collection.update(cx, |view, _| view.scroll_to_for_test(offset));
+    });
+
+    assert_ne!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        gpui::Point::default(),
+        "the test failed to move the offset, so it is not testing anything"
+    );
+
+    // The heart, through the command the row's `on_trailing_click` calls.
+    cx.update(|_, cx| likes.update(cx, |likes, cx| likes.toggle("3", cx)));
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.library().count(), Some(199), "the count did not drop");
+        assert!(
+            !vm.library().ids().iter().any(|id| id == "3"),
+            "the unliked row did not leave the list"
+        );
+    });
+    assert_eq!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        offset,
+        "unliking a row moved the list out from under the reader"
     );
 }
 
@@ -1498,6 +1611,10 @@ async fn activating_a_query_row_runs_the_ordinary_change_path(cx: &mut TestAppCo
     // `InputState` reads the library's theme, which is a global its own `init`
     // installs.
     cx.update(gpui_component::init);
+    // The liked set every heart reads, installed the way `AppLayout` installs
+    // it. Search draws a `TrackRow` per result, so the route cannot render at
+    // all without it.
+    likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
         Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
@@ -1623,6 +1740,10 @@ async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppC
     let (player, _engine, _backend) = wired_player(cx);
     let (backend, seen) = recording_backend(|_| Ok(found("Хмурый")));
     cx.update(gpui_component::init);
+    // The liked set every heart reads, installed the way `AppLayout` installs
+    // it. Search draws a `TrackRow` per result, so the route cannot render at
+    // all without it.
+    likes_for_search(cx);
 
     let app = cx.update(|cx| cx.new(|_| AppVm::new()));
 
@@ -2173,6 +2294,10 @@ async fn the_results_list_builds_a_bounded_number_of_rows(cx: &mut TestAppContex
     let (player, _engine, _backend) = wired_player(cx);
     let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
     cx.update(gpui_component::init);
+    // The liked set every heart reads, installed the way `AppLayout` installs
+    // it. Search draws a `TrackRow` per result, so the route cannot render at
+    // all without it.
+    likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
         Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
@@ -2228,6 +2353,10 @@ async fn the_results_body_installs_no_scroll_container_of_its_own(cx: &mut TestA
     let (player, _engine, _backend) = wired_player(cx);
     let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
     cx.update(gpui_component::init);
+    // The liked set every heart reads, installed the way `AppLayout` installs
+    // it. Search draws a `TrackRow` per result, so the route cannot render at
+    // all without it.
+    likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
         Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
@@ -2272,6 +2401,10 @@ async fn a_new_query_returns_the_body_to_the_top(cx: &mut TestAppContext) {
     let (player, _engine, _backend) = wired_player(cx);
     let (backend, _seen) = paging_backend(|_, page| Ok(page_of(page, 20)));
     cx.update(gpui_component::init);
+    // The liked set every heart reads, installed the way `AppLayout` installs
+    // it. Search draws a `TrackRow` per result, so the route cannot render at
+    // all without it.
+    likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
         Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
@@ -2306,6 +2439,131 @@ async fn a_new_query_returns_the_body_to_the_top(cx: &mut TestAppContext) {
         gpui::Point::default(),
         "a new query kept the old query's scroll offset"
     );
+}
+
+/// Activating a search result's heart likes the track and does **not** start
+/// it.
+///
+/// The same property `the_like_control_does_not_activate_the_row` pins inside
+/// the widget, checked here through the route that supplies both handlers: the
+/// heart is a sibling of the activate target rather than a child of it, so one
+/// activation can only ever reach one of them. Search is where this matters
+/// most, because unlike Collection the row's activation *plays* — a heart that
+/// leaked through would start music the user did not ask for.
+#[gpui::test]
+async fn liking_a_search_result_does_not_start_the_track(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, _seen) = recording_backend(|_| Ok(found("Хмурый")));
+    cx.update(gpui_component::init);
+    let likes_backend = likes_for_search(cx);
+
+    // Authenticated, because that is the only session the heart is a control
+    // in: an anonymous one has no library to put anything in, so the row is
+    // built with no handler at all.
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let (search, cx) = cx.add_window_view({
+        let player = player.clone();
+        move |window, cx| {
+            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        }
+    });
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    let toggle = cx
+        .update(|_, cx| search.read(cx).result_like_at(0, cx))
+        .expect("the one result the backend answered with");
+    cx.update(|window, cx| toggle(&gpui::ClickEvent::default(), window, cx));
+    cx.run_until_parked();
+
+    // Not vacuous: the handler really did fire, and the like really was asked
+    // for. A test that only asserted the absence of playback would pass just as
+    // well against a heart wired to nothing.
+    assert_eq!(
+        likes_backend.mutations(),
+        vec![("42".to_string(), true)],
+        "the heart did not ask for the like"
+    );
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.track().is_none(),
+            "liking a search result started playing it"
+        );
+    });
+}
+
+/// A like made from search is a like everywhere.
+///
+/// Asserted on the shared set rather than on a rendered Collection row, and
+/// deliberately: splicing a new row into an open list is out of scope, so what
+/// is checkable — and what actually matters — is that the one answer to "is
+/// this track liked" now says yes. Every surface reads that same set, so a
+/// second copy of the truth is what this forbids.
+///
+/// It also pins the load: nothing here calls `ensure_loaded` by hand, so a set
+/// that never left `Idle` would make `toggle` a no-op and fail this.
+#[gpui::test]
+async fn a_like_made_from_search_lands_in_the_shared_set(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let (backend, _seen) = recording_backend(|_| Ok(found("Хмурый")));
+    cx.update(gpui_component::init);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["7"]);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+    let (vm, likes) = cx.update(|_, cx| (search.read(cx).vm().clone(), LikesVm::global(cx)));
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    // The route asked for the set itself, with an authenticated session and
+    // nobody calling the command.
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(
+            liked_order(likes),
+            vec!["7".to_string()],
+            "opening search with a signed-in session did not load the liked set"
+        );
+    });
+
+    let toggle = cx
+        .update(|_, cx| search.read(cx).result_like_at(0, cx))
+        .expect("the one result the backend answered with");
+    cx.update(|window, cx| toggle(&gpui::ClickEvent::default(), window, cx));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().contains("42"),
+            "a like made from search is not in the set Collection reads"
+        );
+        // At the front, because the service's order is newest-first and the
+        // track was just liked.
+        assert_eq!(
+            liked_order(likes),
+            vec!["42".to_string(), "7".to_string()],
+            "the new like did not land at the head of the order"
+        );
+    });
 }
 
 // --- The player bar --------------------------------------------------------
@@ -4001,6 +4259,27 @@ type CollectionCommand = Box<dyn Fn(&mut Entity<CollectionVm>, &mut VisualTestCo
 fn collection_vm(
     cx: &mut TestAppContext,
 ) -> (Entity<CollectionVm>, Entity<SessionVm>, Entity<PlayerVm>) {
+    let (vm, session, player, _likes, _backend) = collection_vm_with_likes(cx);
+
+    (vm, session, player)
+}
+
+/// Everything a Collection test needs: the route's ViewModel, the session it is
+/// gated on, a player for activations, the liked set it now loads through and
+/// the fake behind that — which is what makes the request count observable.
+type CollectionFixture = (
+    Entity<CollectionVm>,
+    Entity<SessionVm>,
+    Entity<PlayerVm>,
+    Entity<LikesVm>,
+    Rc<FakeLikes>,
+);
+
+/// The same fixture, plus the liked set Collection now loads through and the
+/// fake behind it.
+fn collection_vm_with_likes(cx: &mut TestAppContext) -> CollectionFixture {
+    let executor = cx.executor();
+
     cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
@@ -4011,12 +4290,34 @@ fn collection_vm(
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
+        // Collection no longer fetches the liked ids itself, so this global is
+        // as mandatory here as the session is: `load_tracks` asks it for them.
+        let backend = install_likes(executor, cx);
+
         (
             cx.new(|_| CollectionVm::new()),
             session,
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            LikesVm::global(cx),
+            backend,
         )
     })
+}
+
+/// Install the app-wide liked set on a fake backend, with its session watch
+/// armed the way `main` arms it.
+///
+/// Every surface that draws a heart reads this global, and Collection's load
+/// goes through it, so a test that renders any of them must install it or panic
+/// on a global that was never set.
+fn install_likes(executor: BackgroundExecutor, cx: &mut gpui::App) -> Rc<FakeLikes> {
+    let backend = FakeLikes::new(executor);
+
+    let likes = cx.new(|_| LikesVm::new(backend.clone()));
+    LikesVm::set_global(likes.clone(), cx);
+    likes.update(cx, |likes, cx| likes.watch_session(cx));
+
+    backend
 }
 
 fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
@@ -4148,20 +4449,43 @@ async fn a_failed_load_is_a_state_not_a_panic(cx: &mut TestAppContext) {
 
 /// The row goes immediately and comes back at the same index if the service
 /// refuses.
+///
+/// Rewritten for this change rather than surviving it: the removal is no longer
+/// a Collection command at all. `LikesVm::toggle` owns the mutation and this
+/// list follows the events it emits, so the trigger moved from a direct call to
+/// a subscription — and the whole point of the rewrite is that the behaviour on
+/// either side of it is the same, restore index and Russian string included. It
+/// is also stronger than it was: the refusal path is now reachable from a test,
+/// so the restore itself is asserted here and not only in `model/library.rs`.
 #[gpui::test]
 async fn a_failed_unlike_restores_the_row_at_its_index(cx: &mut TestAppContext) {
-    let (vm, session, _player) = collection_vm(cx);
+    let (vm, session, _player, likes, backend) = collection_vm_with_likes(cx);
     let (ids, rows) = liked(&["1", "2", "3"]);
+    backend.answer_with(&["1", "2", "3"]);
+
+    // Anonymous, so this issues no request and hydrates nothing: what it is here
+    // for is arming the subscriptions, which is what the view's construction
+    // does in the app.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
 
     cx.update(|cx| {
         session.update(cx, |session, cx| {
             session.authenticate_for_test(account(), cx)
         });
-        vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    // The rows are put in by hand, because hydrating them is a metadata request
+    // no test has an account for. The ids came from the liked set for real.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    likes.read_with(cx, |likes, _| {
+        assert_eq!(liked_order(likes), ["1", "2", "3"]);
     });
 
+    backend.refuse.set(true);
+
     // The middle row, so a restore at the wrong index would be visible.
-    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike("2", cx)));
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
 
     vm.read_with(cx, |vm, _| {
         assert_eq!(
@@ -4170,13 +4494,135 @@ async fn a_failed_unlike_restores_the_row_at_its_index(cx: &mut TestAppContext) 
             "the row was not removed optimistically"
         );
         assert_eq!(vm.library().count(), Some(2), "the count did not drop");
+        assert_eq!(vm.notice(), None, "a notice appeared before any refusal");
     });
 
-    // The restore itself is a pure operation on `LibraryState`, so its index
-    // arithmetic is pinned by unit tests in `model/library.rs` rather than by
-    // waiting on a network request that a test has no account for. What this
-    // test owns is the optimistic half and the message.
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "2".to_string(), "3".to_string()],
+            "the refused unlike did not come back at its own index"
+        );
+        assert_eq!(
+            library_row_ids(vm.library()),
+            ["1", "2", "3"],
+            "the id came back at its index but the row did not"
+        );
+        assert_eq!(vm.notice(), Some(UNLIKE_FAILED));
+    });
+
     assert_eq!(UNLIKE_FAILED, "Не удалось убрать трек из коллекции");
+}
+
+/// The row ids a loaded library would actually draw, in order.
+fn library_row_ids(library: &LibraryState) -> Vec<&str> {
+    library.rows().iter().map(|row| row.id.as_str()).collect()
+}
+
+/// Opening Collection asks the liked set for its ids; it does not fetch its own.
+///
+/// This is the test the duplicate fetch dies on. Before this change the ids were
+/// read twice on every open — once by `LikesVm`, once by `CollectionVm` — and
+/// nothing but a request count could see it.
+#[gpui::test]
+async fn opening_collection_issues_one_liked_ids_request(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, backend) = collection_vm_with_likes(cx);
+    backend.answer_with(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "signing in did not load the liked ids"
+    );
+    likes.read_with(cx, |likes, _| assert!(likes.state().is_loaded()));
+
+    // The open. No parking afterwards: what the ids reach is asserted from the
+    // state the command left behind, and the metadata pass it starts is a
+    // request no test has an account for.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "opening Collection fetched the liked ids a second time"
+    );
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "2".to_string(), "3".to_string()],
+            "the ids the liked set published did not reach the library"
+        );
+        // The count is the id list's length from the first frame, not the
+        // number of rows that have been hydrated.
+        assert_eq!(vm.library().count(), Some(3));
+    });
+}
+
+/// Collection opened while the ids are still on their way renders its loading
+/// state and hydrates when they land — with no second request.
+///
+/// The interesting case, because the ids now arrive from somewhere else: a load
+/// that only looked at the set once would leave the tab loading forever.
+#[gpui::test]
+async fn collection_opened_while_the_ids_load_hydrates_when_they_arrive(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, backend) = collection_vm_with_likes(cx);
+    backend.answer_with(&["1", "2", "3"]);
+    // Long enough that the fetch is genuinely still in flight when Collection
+    // opens, rather than a task that never started.
+    backend.delay.set(Some(Duration::from_secs(5)));
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(likes.state().is_loading(), "the fetch already answered");
+    });
+
+    // The open, mid-fetch.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.library().is_loading(),
+            "an open during the id fetch did not render the loading state"
+        );
+        assert!(vm.has_task(), "nothing was left waiting for the ids");
+        assert!(!vm.library().has_failed());
+    });
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "opening Collection mid-fetch issued a second id request"
+    );
+
+    // The ids land.
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+
+    assert_eq!(backend.fetches.get(), 1, "the ids were fetched twice");
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.library().is_loading(), "the tab stayed loading");
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "2".to_string(), "3".to_string()],
+            "the ids that arrived did not start the hydration"
+        );
+        assert_eq!(vm.library().count(), Some(3));
+    });
 }
 
 #[gpui::test]
@@ -4197,6 +4643,82 @@ async fn signing_out_clears_the_loaded_library(cx: &mut TestAppContext) {
             "a row survived the sign-out"
         );
         assert_eq!(vm.notice(), None);
+    });
+}
+
+/// Signing out empties both the library and the liked set, and neither puts the
+/// other back.
+///
+/// Two ViewModels now clear on the same transition — `CollectionVm::clear`,
+/// driven by the view's session observation, and `LikesVm`'s own reset. Driven
+/// through the real view because that is what makes "both fire" a claim about
+/// the app rather than about two calls a test made in order.
+#[gpui::test]
+async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (collection_vm, player_vm, session, backend) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        let backend = install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+            backend,
+        )
+    });
+
+    // An empty account, so signing in hydrates without a metadata request.
+    backend.answer_with(&[]);
+    let likes = cx.update(|cx| LikesVm::global(cx));
+
+    let (_view, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |_, cx| Collection::new(collection_vm, player_vm, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(
+            !matches!(vm.library(), LibraryState::Idle),
+            "signing in with Collection open did not load through the liked set"
+        );
+    });
+    likes.read_with(cx, |likes, _| assert!(likes.state().is_loaded()));
+
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.library(), LibraryState::Idle),
+            "the previous account's library survived the sign-out"
+        );
+        assert_eq!(vm.notice(), None);
+    });
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.state().is_loaded(),
+            "the previous account's liked set survived the sign-out"
+        );
+        assert!(likes.state().ids().is_empty());
+        assert!(
+            !likes.state().is_loading(),
+            "the sign-out started a fetch for an account that is gone"
+        );
     });
 }
 
@@ -4943,18 +5465,36 @@ impl LikesBackend for FakeLikes {
 /// A `LikesVm` wired to a fake backend, with the session global it reads
 /// installed and its session watch armed.
 fn likes_vm(cx: &mut TestAppContext) -> (Entity<LikesVm>, Entity<SessionVm>, Rc<FakeLikes>) {
-    let backend = FakeLikes::new(cx.executor());
+    let executor = cx.executor();
 
     cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
-        let likes = cx.new(|_| LikesVm::new(backend.clone()));
-        LikesVm::set_global(likes.clone(), cx);
-        likes.update(cx, |likes, cx| likes.watch_session(cx));
+        let backend = install_likes(executor, cx);
 
-        (likes, session, backend)
+        (LikesVm::global(cx), session, backend)
     })
+}
+
+/// Install only the liked set, leaving whatever session global is already in
+/// place alone.
+///
+/// [`likes_vm`] installs a fresh `SessionVm` too, which is right for a test
+/// about `LikesVm` itself and wrong for a test about a view: `wired_player` has
+/// already installed the session those views read, and replacing it would
+/// silently detach the player from the session under test. Search needs the
+/// likes global because every result row is a `TrackRow` and every `TrackRow`
+/// draws a heart, so the route cannot render a result without one.
+fn likes_for_search(cx: &mut TestAppContext) -> Rc<FakeLikes> {
+    let backend = FakeLikes::new(cx.executor());
+
+    cx.update(|cx| {
+        let likes = cx.new(|_| LikesVm::new(backend.clone()));
+        LikesVm::set_global(likes, cx);
+    });
+
+    backend
 }
 
 fn liked_order(likes: &LikesVm) -> Vec<String> {
@@ -5306,4 +5846,108 @@ async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut Te
     );
 
     drop(subscriptions);
+}
+
+// --- The player bar's like control ------------------------------------------
+
+/// With nothing loaded there is nothing to like, so the bar draws no control at
+/// all.
+///
+/// Absent rather than inert: an empty bar showing a heart would offer an action
+/// against a track that does not exist. The guard is a pure function precisely
+/// so absence is assertable — a test that rendered the bar could only ever check
+/// that *something* was drawn.
+#[gpui::test]
+async fn the_player_bar_has_no_like_control_without_a_track(_cx: &mut TestAppContext) {
+    assert_eq!(
+        crate::features::like_control(None, true, false),
+        crate::features::LikeControl::Absent,
+        "the empty player bar offered a like"
+    );
+
+    // The liked flag cannot conjure a control either: no track outranks it.
+    assert_eq!(
+        crate::features::like_control(None, true, true),
+        crate::features::LikeControl::Absent
+    );
+}
+
+/// An anonymous session has no library to put a track in, so the bar draws no
+/// control — not a dimmed one, not a disabled one, none.
+#[gpui::test]
+async fn the_player_bar_has_no_like_control_for_an_anonymous_session(_cx: &mut TestAppContext) {
+    assert_eq!(
+        crate::features::like_control(Some("a"), false, false),
+        crate::features::LikeControl::Absent,
+        "an anonymous session was offered a like"
+    );
+
+    // A stale liked flag left over from a previous account does not bring it
+    // back either, which is what makes signing out safe.
+    assert_eq!(
+        crate::features::like_control(Some("a"), false, true),
+        crate::features::LikeControl::Absent
+    );
+}
+
+/// A loaded track on an authenticated session gets the control, and the liked
+/// flag chooses its state rather than its existence.
+#[gpui::test]
+async fn the_player_bar_draws_the_like_control_in_both_states(_cx: &mut TestAppContext) {
+    assert_eq!(
+        crate::features::like_control(Some("a"), true, false),
+        crate::features::LikeControl::Present {
+            id: "a".to_string(),
+            liked: false,
+        }
+    );
+
+    assert_eq!(
+        crate::features::like_control(Some("a"), true, true),
+        crate::features::LikeControl::Present {
+            id: "a".to_string(),
+            liked: true,
+        }
+    );
+}
+
+/// The bar's heart reads the shared set and its click writes back to it, so a
+/// like made here is the same like every other surface draws.
+#[gpui::test]
+async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.answer_with(&["a"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    // What `Render` derives: the loaded track's id, the session and the set.
+    let control = likes.read_with(cx, |likes, _| {
+        crate::features::like_control(Some("b"), true, likes.state().contains("b"))
+    });
+    assert_eq!(
+        control,
+        crate::features::LikeControl::Present {
+            id: "b".to_string(),
+            liked: false,
+        },
+        "a track outside the set drew as liked"
+    );
+
+    // What the click does, which is the command the control's id names.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("b", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.mutations(), [("b".to_string(), true)]);
+    likes.read_with(cx, |likes, _| {
+        assert!(likes.state().contains("b"), "the bar's like did not land");
+        assert!(
+            likes.state().contains("a"),
+            "the bar's like disturbed the set"
+        );
+    });
 }
