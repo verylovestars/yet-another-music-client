@@ -11,19 +11,19 @@
 
 ## 2. Tokens and assets
 
-- [ ] 2.1 Add `cover_scrim` (`#00000059`, identical in both appearances, like `like_active`) to
+- [x] 2.1 Add `cover_scrim` (`#00000059`, identical in both appearances, like `like_active`) to
   `theme::Tokens` in `packages/ui/src/theme.rs`, in the struct and both palettes. `cargo check -p ui`.
-- [ ] 2.2 Add the menu's shadow values as tokens beside it — colour `#00000033`, offset `(0, 10)`, blur
+- [x] 2.2 Add the menu's shadow values as tokens beside it — colour `#00000033`, offset `(0, 10)`, blur
   28 — and remove the corresponding literals from `theme.rs:8-11`'s untokenised list if they are
   named there. `cargo check -p ui`.
-- [ ] 2.3 Extract `ellipsis`, `heart-off`, `list-start`, `list-plus`, `disc-3`, `mic-vocal` and
+- [x] 2.3 Extract `ellipsis`, `heart-off`, `list-start`, `list-plus`, `disc-3`, `mic-vocal` and
   `share-2` from `tools/icons/sprite.svg` via `tools/icons/extract.py` into
   `packages/ui/assets/icons/`. For any the sprite does not carry, draw the glyph to the existing set's
   24-box / 2 px-stroke geometry and record its source in a comment beside the `AppIcon` variant.
-- [ ] 2.4 Add the seven `AppIcon` variants and their paths in `packages/ui/src/icon.rs`.
+- [x] 2.4 Add the seven `AppIcon` variants and their paths in `packages/ui/src/icon.rs`.
   `cargo test -p ui icon` — `every_embedded_file_has_a_name` and the no-two-share-a-file test are the
   gate.
-- [ ] 2.5 Review the 35 icons together in one screenshot before wiring any of them; a foreign-looking
+- [x] 2.5 Review the 35 icons together in one screenshot before wiring any of them; a foreign-looking
   glyph is cheapest to fix now.
 
 ## 3. The row's hover form

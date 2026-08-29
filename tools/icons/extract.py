@@ -40,6 +40,23 @@ SPRITE_ICONS = {
     # back in. `close_xxxs` is a single evenodd path at 18x18 with no clip, so
     # it flattens to a file with nothing else attached.
     "close_xxxs": "x",
+    # The track menu (design: Board - TrackRow States). The design file names
+    # these by their Lucide equivalents -- `ellipsis`, `heart-off`,
+    # `list-start`, `list-plus`, `disc-3`, `mic-vocal`, `share-2` -- because
+    # the mock-up was drawn with Lucide's library loaded. The sprite this app
+    # actually ships is Yandex's own, and it carries all seven at the same
+    # `_xxs` size the rest of the menu-scale icons come from, so the shipped
+    # glyphs are the reference app's rather than a lookalike of it. Both the
+    # `ellipsis` file name and the `share` one keep the design's word where it
+    # was already the sprite's word too.
+    "more_xxs": "ellipsis",
+    "dislike_xxs": "dislike",
+    "playNext_xxs": "play-next",
+    "addToPlaylist_xxs": "add-to-playlist",
+    "album_xxs": "album",
+    # A microphone, which is what the design asked for by naming `mic-vocal`.
+    "artist_xxs": "artist",
+    "share_xxs": "share",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined
