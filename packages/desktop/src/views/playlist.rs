@@ -9,12 +9,13 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, PageContainer,
-    PageContent, PageHeader, TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, theme,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, EmptyState, PageContainer, PageContent,
+    PageHeader, PillButton, SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
+    TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
-use crate::copy::RETRY;
+use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{LikedTracks, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
 
@@ -27,7 +28,6 @@ const PLAY: &str = "Слушать";
 const FILTER_PLACEHOLDER: &str = "Поиск трека в плейлисте";
 
 /// Copy this change adds beyond the design, recorded in its `design.md`.
-const LOADING: &str = "Загружаем…";
 const FAILED_TITLE: &str = "Не удалось загрузить";
 const EMPTY_TITLE: &str = "Здесь пока нет треков";
 const NO_MATCHES: &str = "Ничего не нашлось";
@@ -42,8 +42,8 @@ pub(crate) const COPY: &[&str] = &[
     ALBUM_KICKER,
     PLAY,
     FILTER_PLACEHOLDER,
-    LOADING,
     FAILED_TITLE,
+    CONNECTION_HINT,
     EMPTY_TITLE,
     NO_MATCHES,
     UNTITLED,
@@ -204,12 +204,15 @@ impl Render for Playlist {
         };
 
         let Some(detail) = detail.detail().cloned() else {
-            let notice = if self.vm.read(cx).detail().is_loading() {
-                LOADING
-            } else {
-                FAILED_TITLE
-            };
-            let failed = self.vm.read(cx).detail().has_failed();
+            // Loading and failed are the only two states with no detail, and
+            // they render nothing alike, so the branch below asks which one it
+            // is rather than treating "not loaded" as one thing.
+            let state = self.vm.read(cx).detail();
+            let loading = state.is_loading();
+            debug_assert!(
+                loading || state.has_failed(),
+                "a detail-less state that is neither loading nor failed reached the body"
+            );
             let retry_vm = self.vm.clone();
 
             // Not windowed: this body is a fixed amount of content, and
@@ -223,19 +226,32 @@ impl Render for Playlist {
                             .size_full()
                             .px(BODY_PADDING_X)
                             .pb(BODY_PADDING_BOTTOM)
-                            .gap(theme::SPACE_S)
-                            .child(
-                                div()
-                                    .type_scale(theme::TEXT_BODY)
-                                    .text_color(theme::tokens(cx).text_secondary)
-                                    .child(notice),
-                            )
-                            .when(failed, |this| {
-                                this.child(BorderedButton::new("playlist-retry", RETRY).on_click(
-                                    cx.listener(move |_, _, _, cx| {
-                                        retry_vm.update(cx, |vm, cx| vm.retry(cx));
-                                    }),
-                                ))
+                            .map(|this| {
+                                if loading {
+                                    // The tracks in the shape they will land in
+                                    // (design §12.1). The hero cannot be drawn
+                                    // yet — nothing is known about the entity —
+                                    // so the skeleton stands for the list alone.
+                                    this.child(SkeletonList::new(
+                                        "playlist-skeleton",
+                                        SKELETON_ROWS,
+                                    ))
+                                } else {
+                                    // `cloud-off` and a retry (design §12.4).
+                                    // The header above stays rendered, so the
+                                    // back control is still there to leave by.
+                                    this.child(
+                                        EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
+                                            .detail(CONNECTION_HINT)
+                                            .action(
+                                                PillButton::primary("playlist-retry", RETRY)
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        retry_vm
+                                                            .update(cx, |vm, cx| vm.retry(cx));
+                                                    })),
+                                            ),
+                                    )
+                                }
                             }),
                     ),
                 )
@@ -299,12 +315,24 @@ impl Render for Playlist {
                     div()
                         .px(BODY_PADDING_X)
                         .pb(BODY_PADDING_BOTTOM)
-                        .type_scale(theme::TEXT_BODY)
-                        .text_color(theme::tokens(cx).text_secondary)
-                        .child(if detail.tracks.is_empty() {
-                            EMPTY_TITLE
-                        } else {
-                            NO_MATCHES
+                        .map(|this| {
+                            if detail.tracks.is_empty() {
+                                // The entity itself is empty (design §12.4),
+                                // with no action: nothing failed, and nothing
+                                // this screen offers would put a track in it.
+                                this.child(EmptyState::new(AppIcon::ListMusic, EMPTY_TITLE))
+                            } else {
+                                // A filter that matched nothing is not an empty
+                                // screen: the list is right there behind the
+                                // field, and one line says so without pushing it
+                                // off the page.
+                                this.child(
+                                    div()
+                                        .type_scale(theme::TEXT_BODY)
+                                        .text_color(theme::tokens(cx).text_secondary)
+                                        .child(NO_MATCHES),
+                                )
+                            }
                         }),
                 )
             })

@@ -352,10 +352,11 @@ root — GPUI has no z-index.
 
 ## 10. Icon inventory used by the design
 
-All 24 files in `packages/ui/assets/icons`, which is the same set as `AppIcon`'s variants:
+All 27 files in `packages/ui/assets/icons`, which is the same set as `AppIcon`'s variants:
 `arrow-right`, `audio-lines`, `audio-waveform`, `check`, `chevron-down`, `globe`, `heart`,
 `heart-filled`, `house`, `list-music`, `log-out`, `pause`, `pause-filled`, `play`, `play-filled`,
-`repeat`, `search`, `settings`, `skip-back`, `skip-forward`, `sun-moon`, `user`, `volume-2`, `x`.
+`repeat`, `search`, `settings`, `skip-back`, `skip-forward`, `sun-moon`, `user`, `volume-2`, `x`,
+plus the three §12 adds: `search-x`, `cloud-off`, `loader-arc`.
 
 `heart-filled` is not drawn independently: it is **generated from `heart`'s own outer contour**,
 so the two glyphs share one silhouette and the like toggle cannot shift a pixel between states.
@@ -456,3 +457,114 @@ popular-queries endpoint behind this section in any session state. Cards, verbat
   shelf with a real source behind it; this section has no source in any session state, so a
   second inert affordance on top of six provisional cards would add a dead end and no
   information.
+
+---
+
+## 12. Loaders and empty states
+
+`Board - Loaders & Empty States` (`v22SB`), added to the `.pen` after §11. Six specimens in two
+rows of three — three loading forms, three empty forms. Every specimen is drawn inside a
+365×300 white card at radius 12 with a hairline border; **the card is the board's frame, not
+part of the component**. What the app renders is the card's *contents*, placed in whatever
+body already exists on the route.
+
+The board's copy is English (`"No results for “velvet undergound”"`, `"Loading more tracks…"`).
+It is a form specimen, not a copy source: the app's strings are Russian and already exist
+beside each surface (`views/search.rs:31-45`, `views/collection.rs:31-43`,
+`views/playlist.rs:30-33`). Copy is **not** taken from this board; geometry, colour and type
+are.
+
+### 12.1 Skeleton rows — initial load of a track list (`A8cv1v`)
+
+Four rows in a column, each the shape of a §4.3 TrackRow with every text and image replaced by
+a bar. Row: `h_flex gap 12, padding [8,0], items center`. In the app the row keeps
+`TrackRow`'s own metrics instead — `h 54`, `padding-x 10`, `gap 14` — because a skeleton that
+does not occupy the row it stands in makes the list jump when the real rows land.
+
+- cover: 40×40 rectangle, radius `radius-s` (6)
+- meta column: `v_flex gap 7`, two bars — title 10 high, subtitle 8 high, both radius 99
+- duration: 26×8 bar, radius 99, at the row's trailing edge
+
+Every bar is filled `#DCDCDC`, which is `cover-placeholder` in light. The dark value
+(`#2A2926`) follows automatically, so the skeleton is one token and no branch.
+
+The four rows carry **different bar widths** — title/subtitle 180/120, 220/90, 150/130,
+200/100 — so the block reads as text of varying length rather than as a striped pattern. The
+app repeats that cycle for lists longer than four.
+
+### 12.2 Loading more — a page in flight below existing rows (`scCQy`)
+
+Real rows, then one skeleton row, then a footer: `h_flex gap 10, padding [14,0], justify
+center, items center` holding a 18×18 spinner and a 12/normal `text-secondary` label. The
+spinner is an `accent` ring, `innerRadius 0.8` and `sweepAngle 270` — a three-quarter arc one
+eighth of its diameter thick, rotating.
+
+The skeleton row between the last real row and the footer is part of the specimen: an
+in-flight page shows one row of what is coming, not only a label.
+
+### 12.3 Shelf skeleton — initial load of a card shelf (`rWHKM`)
+
+`v_flex gap 16, padding 21`: a 140×12 header bar, then `h_flex gap 14` of three card
+skeletons, then an 8 px spacer, then the same spinner at 16 with a 12/normal `text-secondary`
+hint.
+
+Card skeleton: `v_flex gap 9` — a cover rectangle at the card's own width and 104 high at
+radius `radius-m` (8), a 70×10 bar, a 48×8 bar. A shelf skeleton in the app would draw that
+cover square at the ShelfCard's own width (§4.2) instead, because that component's square is
+its width and a 104 that disagreed would resize the shelf when the real cards arrive.
+
+**Home does not use this form**, and the spinner hint is the only half of §12.3 the app
+adopts. Home's shelf has six designed cards to draw while it waits, and `home-feed`'s spec
+forbids a skeleton-only section for that reason; replacing real content with its outline
+would be a regression. The skeleton shelf is therefore recorded here and built by whichever
+surface first has a card shelf with nothing to show.
+
+### 12.4 Empty state — the common form (`g3cg8o`, `wLlbq`, `HnM0j`)
+
+One shape for all three specimens, centred on both axes, `v_flex gap 8, padding 24`:
+
+1. **icon halo** — 56×56 circle filled `bg-sunken`, holding one 24×24 icon in `text-tertiary`
+2. a 6 px spacer
+3. **title** — 14/600 `text-primary`, one line
+4. **detail** — 12/normal `text-secondary`, line-height 1.45, centred, wrapped at **260 px**
+5. an 8 px spacer
+6. **actions** — `h_flex gap 10`, zero, one or two pill buttons
+
+Pill button: radius 99, padding [9,16], label 12/600 `text-primary` — the label colour is the
+same in both variants because `accent` is theme-independent and its foreground has to be too
+(the §11 chip states this rule already).
+
+- **primary**: fill `accent`, no border
+- **secondary**: fill `bg-sunken`, 1 px `border-hairline`
+
+This is a *second* button geometry beside §6's `BorderedButton` (radius `radius-m`, padding
+[8,14], 13/normal), and it does not replace it: the outlined button is a control on a settled
+surface, this pill is the call to action on a surface with nothing else on it.
+
+The 14/600 title is the one type row the board introduces that §1's scale does not carry.
+It is added to the scale rather than approximated with 13/600, since the board draws it at
+every one of the three specimens.
+
+The three specimens, and what each is for:
+
+| specimen | icon | title | detail | actions |
+| --- | --- | --- | --- | --- |
+| search, no results (`k3uJ8`) | `search-x` | the query, quoted | spelling / try another name | one secondary: clear the search |
+| collection, nothing liked (`VvEpE`) | `heart` | the collection is empty | how liking works | primary + secondary |
+| offline, load failed (`Vb3RE`) | `cloud-off` | could not load | offline, downloads still play | primary retry + secondary |
+
+The failure specimen is what fixes the rule the app already follows in `LibraryState` and
+`SearchState`: **a failure and an empty result are different renderings**. The board gives
+them different icons, different copy and different actions, and a surface that drew one for
+the other would tell a user their library is empty when the network is down.
+
+### 12.5 Icons the board adds
+
+`search-x` and `cloud-off`, both lucide 24×24 in the `.pen`; `heart` the board already had.
+Both are hand-authored into `tools/icons/extract.py`'s `INLINE_ICONS` in the gravity-ui style
+the rest of the set uses (16×16 viewBox, one filled evenodd path), because GPUI rasterises an
+SVG to an alpha mask and a stroked lucide outline would paint nothing.
+
+The spinner is a third file, `loader-arc`: the §12.2 ring drawn as a filled annulus sector —
+270° of a ring whose inner radius is 0.8 of its outer — rotated by an animation rather than
+by redrawing it.
