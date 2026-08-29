@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context as PollContext, Waker};
 
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription, Task};
 use ymapi::{AccessToken, ApiError, YMApi};
@@ -224,7 +225,26 @@ impl LikesVm {
     ///
     /// A no-op when the set is not loaded or the session is anonymous. In
     /// neither case is there a truthful optimistic state to show.
+    ///
+    /// Latest-wins is a **local** guarantee, not an end-to-end one: dropping
+    /// the superseded `Task` stops its revert from ever landing, but the
+    /// superseded request has already left for the service by the time the
+    /// second activation cancels it. Double-click fast enough — unlike, then
+    /// like, before the first response arrives — and both requests are in
+    /// flight; if the service happens to apply them out of order, the account
+    /// ends up unliked while this set (and every heart reading it) still says
+    /// liked, and there is no local state left to revert from. Closing that
+    /// gap needs a request id or a sequence number the service echoes back,
+    /// which does not exist yet.
     pub fn toggle(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        // A task that finished does not remove itself from `tasks` — dropping
+        // the `Task` from inside the closure it is running in would cancel
+        // that closure mid-execution. Draining here instead means the map
+        // never grows past the number of ids with a mutation truly in
+        // flight, and `has_task_for` never lies about an id whose request
+        // landed frames ago.
+        self.prune_finished_tasks();
+
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             return;
         };
@@ -300,6 +320,21 @@ impl LikesVm {
         cx.emit(LikeRefused {
             id: id.to_string(),
             attempted,
+        });
+    }
+
+    /// Drop every entry in `tasks` whose work already completed.
+    ///
+    /// Polled with a no-op waker rather than awaited: the executor drives a
+    /// spawned task to completion on its own, so this only asks whether that
+    /// has already happened — the same question an `.await` would ask,
+    /// without actually suspending here to wait for the answer. `Poll::Ready`
+    /// on a `Task<()>` is discarded on purpose; the only thing this method
+    /// reports is which ids are still in flight.
+    fn prune_finished_tasks(&mut self) {
+        self.tasks.retain(|_, task| {
+            let mut cx = PollContext::from_waker(Waker::noop());
+            Pin::new(task).poll(&mut cx).is_pending()
         });
     }
 }

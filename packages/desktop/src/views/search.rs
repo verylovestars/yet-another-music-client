@@ -712,11 +712,14 @@ impl Search {
     /// this view to them — an explicit observation next to it would be dead
     /// code.
     ///
-    /// `likeable` is the session's answer, not the track's. An anonymous session
-    /// has no library to put anything in, so the heart is drawn with no click
-    /// handler at all — which is also what withholds the pointer cursor, since
-    /// `TrackRow` only claims one when a handler is attached. A control that
-    /// looks clickable and is not is worse than one that plainly is not.
+    /// `likeable` is the *surface's* answer, not the track's: the session is
+    /// authenticated **and** the liked set is loaded. Both halves are required
+    /// because a heart can only act when both hold — an anonymous session has
+    /// no library to put anything in, and `LikesVm::toggle` is a silent no-op
+    /// against a set that is `Idle`, `Loading` or `Failed`, since it has no
+    /// membership to flip. When it does not hold the control is *absent*, not
+    /// dimmed and not drawn without a handler: a heart that is painted where it
+    /// cannot act is the defect, whether or not it also shows a cursor.
     fn result_row(
         &self,
         track: &TrackSummary,
@@ -734,10 +737,6 @@ impl Search {
         )
         .artist(track.artists.clone())
         .duration(track.duration)
-        // The one answer to "is this liked", the same one Collection and the
-        // player bar read, so the same track cannot disagree with itself across
-        // two surfaces that are on screen together.
-        .liked(liked)
         // The same widget, the same requested size and the same resolved
         // URL Collection uses, so a track already seen there is a cache hit
         // here rather than a second fetch of the same artwork.
@@ -787,10 +786,14 @@ impl Search {
         });
 
         if !likeable {
-            return row;
+            return row.trailing(TrailingControl::Absent);
         }
 
-        row.on_trailing_click(self.like_toggle(&track.id))
+        // The one answer to "is this liked", the same one Collection and the
+        // player bar read, so the same track cannot disagree with itself across
+        // two surfaces that are on screen together.
+        row.liked(liked)
+            .on_trailing_click(self.like_toggle(&track.id))
     }
 
     /// One result row's like handler.
@@ -822,7 +825,8 @@ impl Search {
     /// previous `Failed` as retryable, so calling it unconditionally from
     /// `render` would turn one failed fetch into one request per frame. A
     /// failure is left for the next session transition or for Collection's own
-    /// retry to clear.
+    /// retry to clear — and until it clears these rows carry no like control at
+    /// all, because a set that never loaded can answer no click.
     ///
     /// Through `cx.defer`, because this runs inside `render` and updating
     /// another entity there is a mutation during the draw phase.
@@ -882,7 +886,12 @@ impl Search {
                 // lookup per row rather than a scan.
                 let likes = LikesVm::global(cx);
                 let liked = likes.read(cx).state().clone();
-                let likeable = SessionVm::global(cx).read(cx).is_authenticated();
+                // Both halves of the one condition a heart is drawn under. The
+                // set's own state is half of it: `toggle` needs a loaded set to
+                // flip, so a row built while the set is `Idle`, `Loading` or
+                // `Failed` would carry a heart whose every click is swallowed.
+                let likeable =
+                    SessionVm::global(cx).read(cx).is_authenticated() && liked.is_loaded();
 
                 let tracks = state.rows();
                 let more = state.more().cloned().unwrap_or(MoreState::Exhausted);

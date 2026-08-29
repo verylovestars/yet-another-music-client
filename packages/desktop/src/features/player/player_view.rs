@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
 
-use crate::model::{PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
+use crate::model::{LikedTracks, PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
 use crate::viewmodel::{LikesVm, PlayerVm, SessionVm};
 
 /// Copy the design draws for the state with no track loaded (board
@@ -128,7 +128,9 @@ impl Player {
     ///
     /// Only from `Idle`, and deliberately: [`LikesVm::ensure_loaded`] treats a
     /// previous `Failed` as retryable, so calling it unconditionally from
-    /// `render` would turn one failed fetch into one request per frame.
+    /// `render` would turn one failed fetch into one request per frame. Until
+    /// something else clears it the bar draws no heart, because a set that
+    /// never loaded can answer no click.
     ///
     /// Through `cx.defer`, because this runs inside `render` and updating
     /// another entity there is a mutation during the draw phase — which GPUI
@@ -224,17 +226,21 @@ fn control(
 /// Whether the NowPlaying zone draws a like control, and in which state.
 ///
 /// Absent is a real answer and not a styling of Present: with no track loaded
-/// there is nothing to like, and an anonymous session has no library to put it
-/// in, so the control is *not rendered* rather than rendered dimmed or rendered
+/// there is nothing to like, an anonymous session has no library to put it in,
+/// and a liked set that has not loaded has no membership to flip — so in all
+/// three the control is *not rendered* rather than rendered dimmed or rendered
 /// inert. A disabled heart in the bar would advertise an account the user does
-/// not have.
+/// not have, and a heart drawn over an unloaded set would swallow every click
+/// in silence, because [`LikesVm::toggle`] is a no-op against a set that is not
+/// `Loaded`.
 ///
 /// `Present` carries the id it would toggle, because that is the only thing the
 /// click needs and carrying it here keeps the decision and the action from
 /// disagreeing about which track the heart belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LikeControl {
-    /// No control at all: no loaded track, or an anonymous session.
+    /// No control at all: no loaded track, an anonymous session, or a liked set
+    /// that is not loaded.
     Absent,
     /// A control for the loaded track. `liked` chooses both the glyph and the
     /// tint, so the two cannot drift apart.
@@ -258,11 +264,19 @@ impl LikeControl {
 /// A pure function, like [`output_slot`] beside it, so the guard is checkable
 /// without a window — which is the only way to assert *absence* rather than
 /// assert that something inert was drawn.
-pub(crate) fn like_control(track: Option<&str>, authenticated: bool, liked: bool) -> LikeControl {
-    match (track, authenticated) {
+///
+/// The whole liked set is taken rather than a pre-computed `liked` flag, so the
+/// two things the decision needs — is the set loaded, and is this id in it —
+/// come from one value and cannot be passed in disagreeing with each other.
+pub(crate) fn like_control(
+    track: Option<&str>,
+    authenticated: bool,
+    likes: &LikedTracks,
+) -> LikeControl {
+    match (track, authenticated && likes.is_loaded()) {
         (Some(id), true) => LikeControl::Present {
             id: id.to_string(),
-            liked,
+            liked: likes.contains(id),
         },
         _ => LikeControl::Absent,
     }
@@ -336,8 +350,8 @@ impl Render for Player {
         // heart with no observation registered anywhere.
         let authenticated = SessionVm::global(cx).read(cx).is_authenticated();
         let track_id = track.as_ref().map(|track| track.id.as_str());
-        let liked = track_id.is_some_and(|id| LikesVm::global(cx).read(cx).state().contains(id));
-        let like = like_control(track_id, authenticated, liked);
+        let likes = LikesVm::global(cx).read(cx).state().clone();
+        let like = like_control(track_id, authenticated, &likes);
 
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::Play,
@@ -859,6 +873,10 @@ fn queue_panel(
             )
             .artist(track.artists.clone())
             .duration(track.duration)
+            // Nothing in this panel can be liked — it is out of scope for the
+            // like control by design — so the row draws no trailing control at
+            // all rather than the default inert heart it used to.
+            .trailing(ui::TrailingControl::Absent)
         })
         .collect();
 

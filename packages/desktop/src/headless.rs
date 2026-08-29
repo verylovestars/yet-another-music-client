@@ -2517,6 +2517,195 @@ async fn liking_a_search_result_does_not_start_the_track(cx: &mut TestAppContext
     });
 }
 
+/// A likes backend whose id fetch always fails.
+///
+/// The only way to reach `LikedTracks::Failed` through the real load path:
+/// `FakeLikes` answers every fetch, and a state set by hand would not prove the
+/// view reads the state the load path actually produced.
+struct FailingLikes;
+
+impl LikesBackend for FailingLikes {
+    fn liked_ids(
+        &self,
+        _token: AccessToken,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
+        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    }
+
+    fn set_liked(
+        &self,
+        _token: AccessToken,
+        _track_id: String,
+        _liked: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    }
+}
+
+/// Install a liked set whose fetch fails, leaving whatever session global is
+/// already in place alone — the same division of labour [`likes_for_search`]
+/// makes, and for the same reason.
+fn failing_likes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let likes = cx.new(|_| LikesVm::new(Rc::new(FailingLikes)));
+        LikesVm::set_global(likes, cx);
+    });
+}
+
+/// A search route with one result on screen, and the handle its rows are found
+/// through.
+///
+/// Shared by the absence tests below, which differ only in the session and the
+/// liked set they set up first.
+/// Takes the player rather than building one, because the globals the route
+/// reads have to be installed in order: `wired_player` installs the session,
+/// the caller then installs the liked set and settles the session, and only
+/// then may the window be opened — a `Search` that rendered before the likes
+/// global existed would panic on the first row.
+fn search_with_one_result(
+    cx: &mut TestAppContext,
+    player: Entity<PlayerVm>,
+) -> &mut VisualTestContext {
+    let (backend, _seen) = recording_backend(|_| Ok(found("Хмурый")));
+    cx.update(gpui_component::init);
+
+    let (search, cx) = cx.add_window_view(move |window, cx| {
+        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+    });
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    cx
+}
+
+/// An anonymous session gets no heart in search results — no heart at all, not
+/// a heart without a handler.
+///
+/// Driven through the *rendered* row rather than through the builder, because
+/// the defect this pins was invisible to a builder assertion: withholding the
+/// callback removed the cursor and left the glyph, since `TrackRow` used to
+/// paint its trailing control unconditionally. `TrackRow` paints a
+/// `debug_selector` on that control, so the absence the guest-mode rule
+/// requires — "absent from the layout … not a greyed-out heart, not an inert
+/// heart" — is exactly the selector finding no bounds.
+///
+/// Not vacuous: the same selector is looked for again once the session is
+/// authenticated and the set has loaded, and it must be found. A misspelled
+/// selector or a route that drew no rows at all would fail that half.
+#[gpui::test]
+async fn an_anonymous_search_result_draws_no_like_control(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["42"]);
+
+    let cx = search_with_one_result(cx, player);
+
+    assert!(
+        cx.debug_bounds("search-42-trailing").is_none(),
+        "an anonymous session was drawn a like control in search results"
+    );
+
+    // The other half of the same rule: signing in brings it back with no
+    // restart and no re-navigation.
+    let session = cx.update(|_, cx| SessionVm::global(cx));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("search-42-trailing").is_some(),
+        "signing in did not bring the like control back, so the anonymous \
+         assertion above proves nothing"
+    );
+}
+
+/// A liked set that failed to load draws no heart in search results.
+///
+/// The defect this pins is a heart that is clickable and permanently dead:
+/// `LikesVm::toggle` is a silent no-op against a set that is not `Loaded`, and
+/// both `ensure_likes_loaded` guards return early once the set has `Failed`, so
+/// one failed fetch used to leave every row for the rest of the session with a
+/// pointer cursor, a hover ramp and a click that went nowhere. Absence is the
+/// fix: a control that cannot act is not drawn.
+#[gpui::test]
+async fn a_failed_liked_set_draws_no_like_control_in_search(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    failing_likes(cx);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let cx = search_with_one_result(cx, player);
+
+    // The route's own `ensure_likes_loaded` issued the fetch, and it failed.
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().has_failed(),
+            "the liked set did not reach its failed state, so this test is not \
+             about a failed set"
+        );
+    });
+
+    assert!(
+        cx.debug_bounds("search-42-trailing").is_none(),
+        "a failed liked set still drew a like control, which no click can act on"
+    );
+}
+
+/// The same rule while the set is still on its way: a heart drawn over a
+/// `Loading` set would swallow every click until the answer arrived.
+#[gpui::test]
+async fn a_loading_liked_set_draws_no_like_control_in_search(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&["42"]);
+    // Long enough that the fetch is genuinely in flight while the rows are
+    // drawn, rather than a task that never started.
+    likes_backend.delay.set(Some(Duration::from_secs(5)));
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let cx = search_with_one_result(cx, player);
+
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().is_loading(),
+            "the liked set is not in flight, so this test is not about loading"
+        );
+    });
+    assert!(
+        cx.debug_bounds("search-42-trailing").is_none(),
+        "a like control was drawn over a set that had not arrived"
+    );
+
+    // And it appears once the answer lands, in the same session and with no
+    // re-navigation.
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("search-42-trailing").is_some(),
+        "the like control did not appear once the liked set loaded"
+    );
+}
+
 /// A like made from search is a like everywhere.
 ///
 /// Asserted on the shared set rather than on a rendered Collection row, and
@@ -4535,6 +4724,145 @@ fn library_row_ids(library: &LibraryState) -> Vec<&str> {
     library.rows().iter().map(|row| row.id.as_str()).collect()
 }
 
+/// A metadata batch that lands after an unlike must not bring the row back.
+///
+/// Hydration is batched — 100 ids a request, so a 1370-track library is
+/// thirteen sequential round trips — and the list is on screen and clickable
+/// the whole time. The batches were requested from the id list as it stood when
+/// the load started, and publishing that snapshot again on every batch is how a
+/// row the user removed between two batches reappeared: the row came back, the
+/// count climbed back, and the resurrected row's heart said "liked" while the
+/// app-wide set said it was not, so pressing it liked the track again.
+///
+/// Two batches is the smallest library that can show it. The batch is landed
+/// through the same method the metadata task lands it through, because the
+/// batches themselves come from an authenticated `YMApi` no test has an account
+/// for.
+#[gpui::test]
+async fn a_batch_landing_after_an_unlike_does_not_bring_the_row_back(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, backend) = collection_vm_with_likes(cx);
+    let (ids, rows) = liked(&["1", "2", "3", "4"]);
+    backend.answer_with(&["1", "2", "3", "4"]);
+
+    // Anonymous, so this arms the subscriptions without issuing anything — the
+    // same thing constructing the view does in the app.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    // The state the moment the ids land: the count is right, no metadata has
+    // arrived, and the first batch is on its way.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, Vec::new(), cx)));
+
+    // Batch one answers.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.apply_batch_for_test(rows[..2].to_vec(), cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(library_row_ids(vm.library()), ["1", "2"]);
+    });
+
+    // The user unlikes a row they can see, while batch two is still in flight.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(library_row_ids(vm.library()), ["1"], "the row did not go");
+        assert_eq!(vm.library().count(), Some(3), "the count did not drop");
+    });
+
+    // Batch two answers. It was requested before the unlike, so it still
+    // carries the removed track.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.apply_batch_for_test(rows[2..].to_vec(), cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "3".to_string(), "4".to_string()],
+            "a metadata batch put the unliked id back in the library"
+        );
+        assert_eq!(
+            library_row_ids(vm.library()),
+            ["1", "3", "4"],
+            "the unliked row came back when the next batch landed"
+        );
+        assert_eq!(
+            vm.library().count(),
+            Some(3),
+            "the count climbed back up after the unlike"
+        );
+    });
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.state().contains("2"),
+            "the set and the list disagree about the track"
+        );
+    });
+}
+
+/// A refused unlike restores its row once, never twice.
+///
+/// The restore is index-addressed and unconditional, so if anything else has
+/// already put the id back — a reload, a hydration batch, a second delivery —
+/// restoring on top of it inserts a duplicate. The list keys its elements by
+/// track id, so that is two rows claiming one `ElementId`, not a cosmetic
+/// repeat. The refusal is held in flight on the test clock, and the list is
+/// reloaded with the id present underneath it.
+#[gpui::test]
+async fn a_refused_unlike_does_not_restore_a_row_that_is_already_back(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, backend) = collection_vm_with_likes(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+    backend.answer_with(&["1", "2", "3"]);
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_tracks(cx)));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids.clone(), rows.clone(), cx)));
+
+    // Refused, but not before the list has had time to change underneath it.
+    backend.refuse.set(true);
+    backend.delay.set(Some(Duration::from_millis(100)));
+
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            library_row_ids(vm.library()),
+            ["1", "3"],
+            "the row was not removed optimistically"
+        );
+    });
+
+    // The id is back before the refusal arrives — which is what a stale publish
+    // over a live list does.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.library().ids(),
+            ["1".to_string(), "2".to_string(), "3".to_string()],
+            "the refused unlike restored an id that was already there"
+        );
+        assert_eq!(
+            library_row_ids(vm.library()),
+            ["1", "2", "3"],
+            "two rows now share one track id, and so one ElementId"
+        );
+        assert_eq!(vm.library().count(), Some(3), "the count was inflated");
+    });
+}
+
 /// Opening Collection asks the liked set for its ids; it does not fetch its own.
 ///
 /// This is the test the duplicate fetch dies on. Before this change the ids were
@@ -5734,6 +6062,55 @@ async fn an_anonymous_toggle_mutates_nothing_and_issues_no_request(cx: &mut Test
     assert_eq!(backend.fetches.get(), 0);
 }
 
+/// A task that already finished must stop counting as in-flight, by the next
+/// activation if not sooner. Nothing prunes `tasks` besides `clear()`, so
+/// without draining finished entries `has_task_for` would keep answering
+/// `true` for an id whose mutation landed frames ago — and a later assertion
+/// that a *different* activation for that same id "spawned nothing" would
+/// pass no matter what that activation did, because the map was already
+/// lying before it ran.
+#[gpui::test]
+async fn a_finished_task_no_longer_counts_as_in_flight(cx: &mut TestAppContext) {
+    let (likes, session, _backend) = likes_vm(cx);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        likes.update(cx, |likes, cx| {
+            likes.load_for_test(vec!["1".to_string()], cx);
+        });
+    });
+
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("1", cx)));
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.has_task_for("1"),
+            "the activation did not spawn a task"
+        );
+    });
+
+    cx.run_until_parked();
+
+    // The request for "1" has already landed, but nothing has asked `tasks`
+    // to drop it yet — the stale entry is expected to survive until the next
+    // activation asks. A different id, so this activation cannot itself
+    // remove the entry under test; only pruning at the top of `toggle` can.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.has_task_for("1"),
+            "a finished task was never pruned from `tasks`"
+        );
+        assert!(
+            likes.has_task_for("2"),
+            "the new activation did not spawn a task"
+        );
+    });
+}
+
 /// Two activations of one id, faster than a response: the second cancels the
 /// first, so the final state is the last activation and not the last response to
 /// arrive.
@@ -5892,14 +6269,18 @@ async fn the_toggle_announces_the_change_first_and_the_refusal_after(cx: &mut Te
 #[gpui::test]
 async fn the_player_bar_has_no_like_control_without_a_track(_cx: &mut TestAppContext) {
     assert_eq!(
-        crate::features::like_control(None, true, false),
+        crate::features::like_control(None, true, &model::LikedTracks::loaded(Vec::new())),
         crate::features::LikeControl::Absent,
         "the empty player bar offered a like"
     );
 
-    // The liked flag cannot conjure a control either: no track outranks it.
+    // The liked set cannot conjure a control either: no track outranks it.
     assert_eq!(
-        crate::features::like_control(None, true, true),
+        crate::features::like_control(
+            None,
+            true,
+            &model::LikedTracks::loaded(vec!["a".to_string()])
+        ),
         crate::features::LikeControl::Absent
     );
 }
@@ -5909,15 +6290,19 @@ async fn the_player_bar_has_no_like_control_without_a_track(_cx: &mut TestAppCon
 #[gpui::test]
 async fn the_player_bar_has_no_like_control_for_an_anonymous_session(_cx: &mut TestAppContext) {
     assert_eq!(
-        crate::features::like_control(Some("a"), false, false),
+        crate::features::like_control(Some("a"), false, &model::LikedTracks::loaded(Vec::new())),
         crate::features::LikeControl::Absent,
         "an anonymous session was offered a like"
     );
 
-    // A stale liked flag left over from a previous account does not bring it
+    // A stale liked set left over from a previous account does not bring it
     // back either, which is what makes signing out safe.
     assert_eq!(
-        crate::features::like_control(Some("a"), false, true),
+        crate::features::like_control(
+            Some("a"),
+            false,
+            &model::LikedTracks::loaded(vec!["a".to_string()])
+        ),
         crate::features::LikeControl::Absent
     );
 }
@@ -5927,7 +6312,11 @@ async fn the_player_bar_has_no_like_control_for_an_anonymous_session(_cx: &mut T
 #[gpui::test]
 async fn the_player_bar_draws_the_like_control_in_both_states(_cx: &mut TestAppContext) {
     assert_eq!(
-        crate::features::like_control(Some("a"), true, false),
+        crate::features::like_control(
+            Some("a"),
+            true,
+            &model::LikedTracks::loaded(vec!["b".to_string()])
+        ),
         crate::features::LikeControl::Present {
             id: "a".to_string(),
             liked: false,
@@ -5935,11 +6324,100 @@ async fn the_player_bar_draws_the_like_control_in_both_states(_cx: &mut TestAppC
     );
 
     assert_eq!(
-        crate::features::like_control(Some("a"), true, true),
+        crate::features::like_control(
+            Some("a"),
+            true,
+            &model::LikedTracks::loaded(vec!["a".to_string()])
+        ),
         crate::features::LikeControl::Present {
             id: "a".to_string(),
             liked: true,
         }
+    );
+}
+
+/// A liked set that is not loaded gets no control either, whatever it says
+/// about membership.
+///
+/// The third absence, beside "no track" and "anonymous", and the one the defect
+/// was about: `LikesVm::toggle` needs a `Loaded` set to flip, so a heart drawn
+/// over `Idle`, `Loading` or `Failed` is a heart every click falls through. A
+/// pure function is what lets the three be asserted at all — `contains` answers
+/// `false` for all of them, so a decision taken from a pre-computed flag could
+/// not tell them apart from a loaded set the track is simply not in.
+#[gpui::test]
+async fn the_player_bar_has_no_like_control_until_the_liked_set_loads(_cx: &mut TestAppContext) {
+    for state in [
+        model::LikedTracks::Idle,
+        model::LikedTracks::Loading,
+        model::LikedTracks::Failed,
+    ] {
+        assert_eq!(
+            crate::features::like_control(Some("a"), true, &state),
+            crate::features::LikeControl::Absent,
+            "{state:?} drew a like control no click can act on"
+        );
+    }
+
+    // And the loaded set is what brings it back, including a loaded set this
+    // track is not in — which is the state that must stay distinguishable from
+    // the three above.
+    assert_eq!(
+        crate::features::like_control(Some("a"), true, &model::LikedTracks::loaded(Vec::new())),
+        crate::features::LikeControl::Present {
+            id: "a".to_string(),
+            liked: false,
+        },
+        "a loaded set was treated as an unloaded one"
+    );
+}
+
+/// The same rule through the rendered bar: a failed liked-id fetch leaves no
+/// heart in the player bar for the rest of the session.
+///
+/// Rendered rather than derived, because the guard and the paint used to
+/// disagree — the bar's own heart carries a `debug_selector`, so absence is the
+/// selector finding no bounds. The positive half is
+/// `the_player_bars_heart_reads_and_writes_the_shared_set`, which clicks that
+/// same selector and would fail if it never painted.
+#[gpui::test]
+async fn a_failed_liked_set_draws_no_like_control_in_the_player_bar(cx: &mut TestAppContext) {
+    let session = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        session
+    });
+    failing_likes(cx);
+
+    let player_vm = cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        // A track, because "no track" is a different absence and would make
+        // this pass for the wrong reason.
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+        player
+    });
+
+    let (_, cx) = cx.add_window_view(move |_, _| Player::new(player_vm));
+    cx.run_until_parked();
+
+    let likes = cx.update(|_, cx| LikesVm::global(cx));
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            likes.state().has_failed(),
+            "the bar never asked for the liked set, so this test is not about a \
+             failed one"
+        );
+    });
+
+    assert!(
+        cx.debug_bounds("player-like").is_none(),
+        "a failed liked set still drew the bar's heart, which no click can act on"
     );
 }
 
@@ -5978,7 +6456,7 @@ async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppC
     // session and the set. "42" is outside the answered set, so the heart is
     // drawn unliked and the click is a like rather than an unlike.
     let control = likes.read_with(cx, |likes, _| {
-        crate::features::like_control(Some("42"), true, likes.state().contains("42"))
+        crate::features::like_control(Some("42"), true, likes.state())
     });
     assert_eq!(
         control,

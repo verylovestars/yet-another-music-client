@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui::{Context, Subscription, Task};
 use ymapi::{TrackSummary, YMApi};
@@ -181,11 +180,16 @@ impl CollectionVm {
             let Ok(api) = YMApi::authenticated(&token) else {
                 return;
             };
+
+            // `ids` is the *request plan* and nothing else: which ids to ask
+            // about, in which batches. It is deliberately not published again —
+            // the list it describes is live, and a user can unlike a row
+            // between two batches. Each answered batch is spliced into whatever
+            // the library is by then instead.
+            //
             // `tracks` is addressed by ids alone and needs no uid, which is what
             // lets the metadata pass use a fresh client that has never read
             // account status.
-            let mut rows: Vec<TrackSummary> = Vec::with_capacity(ids.len());
-
             for batch in ids.chunks(BATCH) {
                 let Ok(answered) = api.tracks(batch).await else {
                     // A batch that failed leaves the rows that did arrive on
@@ -194,25 +198,29 @@ impl CollectionVm {
                     break;
                 };
 
-                rows.extend(answered);
-
-                let progress: Rc<[TrackSummary]> = rows.clone().into();
-                let ids = ids.clone();
-
-                if this
-                    .update(cx, |this, cx| {
-                        this.library = LibraryState::Loaded {
-                            ids,
-                            rows: progress,
-                        };
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
+                match this.update(cx, |this, cx| this.apply_batch(answered, cx)) {
+                    // The library was cleared, failed or reloaded underneath
+                    // this task. Publishing the rest would resurrect it.
+                    Ok(false) => return,
+                    Err(_) => return,
+                    Ok(true) => {}
                 }
             }
         }));
+    }
+
+    /// Splice one batch of freshly fetched metadata into the current library.
+    ///
+    /// `false` when there is no loaded library left to splice into, which ends
+    /// the hydration.
+    fn apply_batch(&mut self, answered: Vec<TrackSummary>, cx: &mut Context<Self>) -> bool {
+        let Some(next) = self.library.with_rows(answered) else {
+            return false;
+        };
+
+        self.library = next;
+        cx.notify();
+        true
     }
 
     /// Command: try the load again after a failure.
@@ -319,5 +327,19 @@ impl CollectionVm {
     /// something is still on its way.
     pub fn has_task(&self) -> bool {
         self.task.is_some() || self.ids_watch.is_some()
+    }
+
+    /// Land one hydration batch, exactly as the metadata task lands it.
+    ///
+    /// The batches themselves come from `YMApi::authenticated`, which no test
+    /// has an account for, so this is the seam that makes "a batch arrives"
+    /// reachable — the interesting case being a batch that arrives *after* the
+    /// user has changed the list it was requested from.
+    pub fn apply_batch_for_test(
+        &mut self,
+        answered: Vec<TrackSummary>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_batch(answered, cx)
     }
 }

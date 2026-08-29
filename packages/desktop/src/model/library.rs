@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ymapi::TrackSummary;
@@ -156,6 +157,15 @@ impl LibraryState {
             return self.clone();
         };
 
+        // Already there, so putting it back would put it back twice. The same
+        // guard `LikedTracks::restoring` carries, for the same reason: the two
+        // halves of one restore must not each insert the row. A duplicate id
+        // here is not a cosmetic double row — the list keys its elements by
+        // track id, so two rows would claim one `ElementId`.
+        if ids.iter().any(|id| id == &removed.id) {
+            return self.clone();
+        }
+
         let mut next_ids: Vec<String> = ids.to_vec();
         let at = removed.id_index.min(next_ids.len());
         next_ids.insert(at, removed.id.clone());
@@ -170,6 +180,77 @@ impl LibraryState {
             ids: next_ids.into(),
             rows: next_rows.into(),
         }
+    }
+
+    /// This library with a batch of freshly fetched metadata spliced in.
+    ///
+    /// Hydration arrives in batches while the list is on screen and being
+    /// mutated, so a batch must be *merged into whatever the library is now*
+    /// rather than published on top of the id list it was requested from.
+    /// Re-publishing that snapshot is how an unlike made between two batches
+    /// gets undone by the next one: the row reappears, the count climbs back,
+    /// and the heart on the resurrected row disagrees with the liked set.
+    ///
+    /// So the current `ids` are the authority here and are never rewritten:
+    ///
+    /// * a row whose id has since left the library is dropped,
+    /// * a row already hydrated is not added a second time,
+    /// * everything else is inserted at its position in `ids`, which is what
+    ///   keeps the rows in the requested order however the batches interleave.
+    ///
+    /// `None` when the library is not loaded — cleared, failed or reloaded
+    /// underneath the task — which is the caller's signal to stop hydrating.
+    #[must_use]
+    pub fn with_rows(&self, answered: Vec<TrackSummary>) -> Option<Self> {
+        let Self::Loaded { ids, rows } = self else {
+            return None;
+        };
+
+        // One pass to index the order, rather than a `position` scan per row:
+        // this runs once per batch on a list that reaches thousands of ids.
+        let order: HashMap<&str, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+
+        let capacity = rows.len() + answered.len();
+        // Deduplicated by position rather than by id, so nothing is cloned to
+        // key a set with.
+        let mut hydrated: HashSet<usize> = HashSet::with_capacity(capacity);
+        let mut merged: Vec<(usize, TrackSummary)> = Vec::with_capacity(capacity);
+
+        for row in rows.iter() {
+            let Some(&index) = order.get(row.id.as_str()) else {
+                continue;
+            };
+            if hydrated.insert(index) {
+                merged.push((index, row.clone()));
+            }
+        }
+
+        for row in answered {
+            let Some(&index) = order.get(row.id.as_str()) else {
+                // Unliked while this batch was in flight. Dropping it is the
+                // whole point: the id is gone from `ids`, so the row must not
+                // come back with it.
+                continue;
+            };
+            if hydrated.insert(index) {
+                merged.push((index, row));
+            }
+        }
+
+        merged.sort_by_key(|(index, _)| *index);
+
+        Some(Self::Loaded {
+            ids: Rc::clone(ids),
+            rows: merged
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect::<Vec<_>>()
+                .into(),
+        })
     }
 }
 
@@ -363,6 +444,128 @@ mod tests {
         assert!(hydrated(&["1"]).without("9").is_none());
         assert!(LibraryState::Idle.without("1").is_none());
         assert!(LibraryState::Failed.without("1").is_none());
+    }
+
+    /// The defect this guard exists for, in the model: hydration lands in
+    /// batches while the list is live, and a batch requested before an unlike
+    /// answers after it. Merging into the current library drops the row; the
+    /// old code re-published the snapshot the batch was requested from, and the
+    /// row came back.
+    #[test]
+    fn a_batch_that_lands_after_an_unlike_does_not_bring_the_row_back() {
+        let library = LibraryState::Loaded {
+            ids: ["1", "2", "3", "4"]
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .into(),
+            rows: vec![track("1"), track("2")].into(),
+        };
+
+        // The user unlikes a row whose metadata is still on its way.
+        let (library, _removed) = library.without("3").expect("in the library");
+
+        // The batch that was already in flight answers, and it still carries
+        // the unliked track.
+        let next = library
+            .with_rows(vec![track("3"), track("4")])
+            .expect("the library is loaded");
+
+        assert_eq!(
+            next.ids(),
+            ["1".to_string(), "2".to_string(), "4".to_string()],
+            "a metadata batch put an unliked id back in the library"
+        );
+        assert_eq!(
+            row_ids(&next),
+            ["1", "2", "4"],
+            "the unliked row came back when its batch landed"
+        );
+        assert_eq!(next.count(), Some(3), "the count climbed back up");
+    }
+
+    /// Batches arrive one after another and each one is spliced at its ids'
+    /// positions, so the rows stay in the requested order even when a batch
+    /// answers out of order or with holes.
+    #[test]
+    fn batches_are_spliced_at_their_positions_in_the_id_order() {
+        let library = LibraryState::Loaded {
+            ids: ["1", "2", "3", "4"]
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .into(),
+            rows: Vec::new().into(),
+        };
+
+        let library = library
+            .with_rows(vec![track("2"), track("4")])
+            .expect("loaded");
+        assert_eq!(row_ids(&library), ["2", "4"]);
+
+        let library = library
+            .with_rows(vec![track("3"), track("1")])
+            .expect("loaded");
+        assert_eq!(
+            row_ids(&library),
+            ["1", "2", "3", "4"],
+            "the rows were appended rather than spliced into the id order"
+        );
+    }
+
+    /// A batch that repeats a row the library already has adds nothing: two
+    /// rows with one track id would claim one `ElementId`.
+    #[test]
+    fn a_repeated_row_is_not_hydrated_twice() {
+        let library = hydrated(&["1", "2"]);
+
+        let next = library
+            .with_rows(vec![track("1"), track("2")])
+            .expect("loaded");
+
+        assert_eq!(row_ids(&next), ["1", "2"], "a row was hydrated twice");
+    }
+
+    /// No loaded library, nothing to splice into — which is what tells the
+    /// hydration task to stop rather than publish over a cleared route.
+    #[test]
+    fn a_batch_has_nowhere_to_land_before_a_load() {
+        for state in [
+            LibraryState::Idle,
+            LibraryState::Loading,
+            LibraryState::Failed,
+        ] {
+            assert!(state.with_rows(vec![track("1")]).is_none());
+        }
+    }
+
+    /// The refusal path's half of the same defect. If anything else has already
+    /// put the id back — a batch that landed in the meantime, a reload, a second
+    /// delivery of the event — restoring must not insert it a second time.
+    /// `LikedTracks::restoring` has carried this guard from the start.
+    #[test]
+    fn restoring_a_row_that_is_already_there_inserts_nothing() {
+        let library = hydrated(&["1", "2", "3"]);
+        let (_without, removed) = library.without("2").expect("in the library");
+
+        // `library` still has "2": the removal was undone by something else.
+        let restored = library.restoring(&removed);
+
+        assert_eq!(
+            restored.ids(),
+            ["1".to_string(), "2".to_string(), "3".to_string()],
+            "the id was restored on top of itself"
+        );
+        assert_eq!(
+            row_ids(&restored),
+            ["1", "2", "3"],
+            "a duplicate row was inserted, so two rows share one ElementId"
+        );
+        assert_eq!(restored.count(), Some(3), "the count was inflated");
+    }
+
+    fn row_ids(library: &LibraryState) -> Vec<&str> {
+        library.rows().iter().map(|row| row.id.as_str()).collect()
     }
 
     #[test]

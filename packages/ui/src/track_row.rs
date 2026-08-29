@@ -66,34 +66,49 @@ pub const DURATION_SLOT: gpui::Pixels = px(40.);
 /// `COVER` and `SPACE_XS`, and fails if either moves.
 pub const ROW_HEIGHT: gpui::Pixels = px(54.);
 
-/// Which 16 px control the row draws at its trailing edge.
+/// Which 16 px control the row draws at its trailing edge, or that it draws
+/// none.
 ///
-/// Two named controls rather than a free-form `trailing(AnyElement)` slot: a
+/// Named controls rather than a free-form `trailing(AnyElement)` slot: a
 /// windowed list is told [`ROW_HEIGHT`] in advance, and a free slot would let a
 /// caller put something taller than the row into it — the scroll extent would
-/// then drift with no panic and no warning. Neither of these can, because
+/// then drift with no panic and no warning. Neither drawn control can, because
 /// neither is taller than the 40 px cover beside it.
+///
+/// [`TrailingControl::Absent`] is a third answer rather than a styling of the
+/// other two. A row on a surface that cannot act — an anonymous session, a set
+/// that is not loaded, the player's queue panel — draws *no* control, because a
+/// greyed-out or inert heart still claims an action the row will not honour.
+/// Absence removes the glyph and its box: nothing is reserved where it would
+/// have been, and nothing else in the row moves, since the duration slot is
+/// pinned to the row's trailing edge by its own reservation rather than by
+/// whatever sits to its left.
 ///
 /// ```
 /// use ui::{TrackRow, TrailingControl};
 ///
-/// // One row type, two controls: a search-history row carries `x`, and
-/// // `liked(..)` is the same field seen through the default heart, so the two
-/// // knobs cannot disagree.
+/// // One row type, three answers: a search-history row carries `x`,
+/// // `liked(..)` is the same field seen through the default heart, and a row
+/// // with nothing to offer carries no control at all.
 /// let rows = vec![
 ///     TrackRow::new("history-0", "кино").trailing(TrailingControl::Remove),
 ///     TrackRow::new("track-0", "Хмурый").liked(true),
+///     TrackRow::new("queue-0", "Хмурый").trailing(TrailingControl::Absent),
 /// ];
 ///
-/// assert_eq!(rows.len(), 2);
+/// assert_eq!(rows.len(), 3);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrailingControl {
-    /// The design's default: a heart, filled with `accent` when liked.
+    /// The design's default: an outlined `heart` in the row's dim text colour,
+    /// and the filled `heart-filled` in `like-active` once the track is liked.
     Like { liked: bool },
     /// An `x`, for a row the user removes from a list rather than likes — the
     /// search-history rows (design §11).
     Remove,
+    /// No control at all: the row draws nothing at its trailing edge, and
+    /// leaves no gap or placeholder where a control would have been.
+    Absent,
 }
 
 /// One track: cover, title, artist, a trailing control and a duration
@@ -230,7 +245,11 @@ pub fn format_duration(duration: Duration) -> String {
 }
 
 /// The glyph, its colour and the name its element id is built from, for one
-/// trailing control.
+/// trailing control — or `None` when the row draws no control at all.
+///
+/// `None` is what makes absence a value rather than an element that happens not
+/// to be built: `render` builds the trailing child only when this answers, so a
+/// row with nothing to offer has no box, no glyph and no reserved gap.
 ///
 /// Lifted out of `render` so the choice is a value a test can read: the liked
 /// and the unliked state have to differ in *both* the glyph and the colour, and
@@ -247,24 +266,39 @@ pub fn format_duration(duration: Duration) -> String {
 fn trailing_glyph(
     trailing: TrailingControl,
     tokens: &theme::Tokens,
-) -> (AppIcon, Hsla, &'static str) {
+) -> Option<(AppIcon, Hsla, &'static str)> {
     match trailing {
-        TrailingControl::Like { liked: true } => (AppIcon::HeartFilled, tokens.like_active, "like"),
-        TrailingControl::Like { liked: false } => (AppIcon::Heart, tokens.text_tertiary, "like"),
-        TrailingControl::Remove => (AppIcon::X, tokens.text_tertiary, "remove"),
+        TrailingControl::Like { liked: true } => {
+            Some((AppIcon::HeartFilled, tokens.like_active, "like"))
+        }
+        TrailingControl::Like { liked: false } => {
+            Some((AppIcon::Heart, tokens.text_tertiary, "like"))
+        }
+        TrailingControl::Remove => Some((AppIcon::X, tokens.text_tertiary, "remove")),
+        TrailingControl::Absent => None,
     }
 }
 
 impl RenderOnce for TrackRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        let (glyph, glyph_color, control) = trailing_glyph(self.trailing, &tokens);
+        // `None` is the absent control, and it is answered here so the whole
+        // trailing child — box, glyph, id and test selector — is built or not
+        // built as one decision.
+        let trailing =
+            trailing_glyph(self.trailing, &tokens).map(|(glyph, glyph_color, control)| {
+                (
+                    glyph,
+                    glyph_color,
+                    ElementId::Name(format!("{}-{control}", self.id).into()),
+                )
+            });
         let activate_id = ElementId::Name(format!("{}-activate", self.id).into());
-        let control_id = ElementId::Name(format!("{}-{control}", self.id).into());
         // Derived from the row's own id so two rows in one window do not collide.
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
         let selector_id = self.id.clone();
+        let on_trailing_click = self.on_trailing_click;
 
         h_flex()
             .id(self.id)
@@ -401,31 +435,40 @@ impl RenderOnce for TrackRow {
                             ),
                     ),
             )
-            .child(
-                h_flex()
-                    .id(control_id)
-                    .flex_none()
-                    // Test-only handle on this element's painted bounds. A no-op
-                    // outside `cfg(any(test, feature = "test-support"))`
-                    // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
-                    // never enables the feature, so the app compiles the empty
-                    // branch. It is here because the guarantee this row now makes
-                    // is about a painted *x*, and only a test with a window can
-                    // read one — `cargo test -p ui` has no window at all.
-                    .debug_selector(move || format!("{selector_id}-trailing"))
-                    .child(svg().path(glyph.path()).size(HEART).text_color(glyph_color))
-                    // The cursor and the hover response live here, beside the
-                    // click, rather than on the chain above: a control that
-                    // advertises a click it does not have is a defect, and the
-                    // row is rendered without this callback on every surface
-                    // that has nothing for the control to do.
-                    .when_some(self.on_trailing_click, |this, handler| {
-                        this.cursor_pointer()
-                            .rounded(theme::RADIUS_S)
-                            .hover(|this| this.bg(tokens.hover_overlay))
-                            .on_click(move |event, window, cx| handler(event, window, cx))
-                    }),
-            )
+            // Built only when there *is* a control. An absent control leaves no
+            // box and no gap behind it, which is what "removed, not disabled"
+            // means in the layout rather than only in the paint — and the
+            // duration slot beside it does not move, because it is pinned to
+            // the row's trailing edge by its own reservation.
+            .when_some(trailing, |row, (glyph, glyph_color, control_id)| {
+                row.child(
+                    h_flex()
+                        .id(control_id)
+                        .flex_none()
+                        // Test-only handle on this element's painted bounds. A no-op
+                        // outside `cfg(any(test, feature = "test-support"))`
+                        // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
+                        // never enables the feature, so the app compiles the empty
+                        // branch. It is here because the guarantee this row now makes
+                        // is about a painted *x*, and only a test with a window can
+                        // read one — `cargo test -p ui` has no window at all. It is
+                        // also how *absence* is checkable: an absent control paints
+                        // no bounds for this selector to find.
+                        .debug_selector(move || format!("{selector_id}-trailing"))
+                        .child(svg().path(glyph.path()).size(HEART).text_color(glyph_color))
+                        // The cursor and the hover response live here, beside the
+                        // click, rather than on the chain above: a control that
+                        // advertises a click it does not have is a defect, and the
+                        // row is rendered without this callback on every surface
+                        // that has nothing for the control to do.
+                        .when_some(on_trailing_click, |this, handler| {
+                            this.cursor_pointer()
+                                .rounded(theme::RADIUS_S)
+                                .hover(|this| this.bg(tokens.hover_overlay))
+                                .on_click(move |event, window, cx| handler(event, window, cx))
+                        }),
+                )
+            })
             .child(
                 // The reservation, and the whole point of it: this box is drawn
                 // whether or not there is a duration, so the control beside it
@@ -515,6 +558,7 @@ mod tests {
             TrailingControl::Like { liked: false },
             TrailingControl::Like { liked: true },
             TrailingControl::Remove,
+            TrailingControl::Absent,
         ] {
             let row = TrackRow::new("t", "Хмурый").trailing(trailing);
 
@@ -653,9 +697,11 @@ mod tests {
         let tokens = theme::Tokens::light();
 
         let (liked_glyph, liked_colour, liked_control) =
-            trailing_glyph(TrailingControl::Like { liked: true }, &tokens);
+            trailing_glyph(TrailingControl::Like { liked: true }, &tokens)
+                .expect("the liked control draws a glyph");
         let (unliked_glyph, unliked_colour, unliked_control) =
-            trailing_glyph(TrailingControl::Like { liked: false }, &tokens);
+            trailing_glyph(TrailingControl::Like { liked: false }, &tokens)
+                .expect("the unliked control draws a glyph");
 
         assert_eq!(liked_glyph, AppIcon::HeartFilled);
         assert_eq!(unliked_glyph, AppIcon::Heart);
@@ -692,9 +738,11 @@ mod tests {
         let tokens = theme::Tokens::dark();
 
         let (liked_glyph, liked_colour, _) =
-            trailing_glyph(TrailingControl::Like { liked: true }, &tokens);
+            trailing_glyph(TrailingControl::Like { liked: true }, &tokens)
+                .expect("the liked control draws a glyph");
         let (unliked_glyph, unliked_colour, _) =
-            trailing_glyph(TrailingControl::Like { liked: false }, &tokens);
+            trailing_glyph(TrailingControl::Like { liked: false }, &tokens)
+                .expect("the unliked control draws a glyph");
 
         assert_ne!(liked_glyph, unliked_glyph);
         assert_ne!(liked_colour, unliked_colour);
@@ -702,6 +750,34 @@ mod tests {
             liked_colour,
             theme::Tokens::light().like_active,
             "the liked colour is theme-independent"
+        );
+    }
+
+    /// The absent control must resolve to no glyph at all, in either palette.
+    ///
+    /// This is the value the render path branches on, so it is what says
+    /// "removed" rather than "drawn in a dimmer colour": there is no glyph and
+    /// no colour to draw one in, so no styling of `Absent` can bring a heart
+    /// back. A branch that answered with a transparent glyph would still build
+    /// the box, still claim the row's trailing edge and still be findable by
+    /// the test selector, which is exactly the inert control this variant
+    /// exists to remove.
+    #[test]
+    fn the_absent_control_resolves_to_no_glyph() {
+        for tokens in [theme::Tokens::light(), theme::Tokens::dark()] {
+            assert!(
+                trailing_glyph(TrailingControl::Absent, &tokens).is_none(),
+                "the absent control still resolved to a glyph"
+            );
+        }
+
+        // And it is a control the builder really carries, so a caller asking
+        // for absence gets it rather than falling back to the default heart.
+        assert_eq!(
+            TrackRow::new("t", "Хмурый")
+                .trailing(TrailingControl::Absent)
+                .trailing,
+            TrailingControl::Absent
         );
     }
 
