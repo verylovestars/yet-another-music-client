@@ -53,18 +53,18 @@
 
 ## 4. The menu widget
 
-- [ ] 4.1 Add `packages/ui/src/track_row_menu.rs`: `TrackMenuItem { icon, label, group, on_click }` and
+- [x] 4.1 Add `packages/ui/src/track_row_menu.rs`: `TrackMenuItem { icon, label, group, on_click }` and
   a `TrackRowMenu` `RenderOnce` taking `Vec<TrackMenuItem>`. Export both from `lib.rs`.
   `cargo check -p ui`.
-- [ ] 4.2 Render the popup per spec: 240 wide, `bg_surface`, `RADIUS_XL`, 1 px inset `border_hairline`,
+- [x] 4.2 Render the popup per spec: 240 wide, `bg_surface`, `RADIUS_XL`, 1 px inset `border_hairline`,
   the 2.2 shadow, `v_flex` gap 2, padding `SPACE_XS`. `cargo check -p ui`.
-- [ ] 4.3 Render each item: `h_flex` gap `SPACE_S`, padding `[SPACE_XS, SPACE_S]`, `RADIUS_M`, full
+- [x] 4.3 Render each item: `h_flex` gap `SPACE_S`, padding `[SPACE_XS, SPACE_S]`, `RADIUS_M`, full
   width, a 16 px glyph in `text_secondary` (colour set on the `svg()` element itself) and a
   `TEXT_BODY` label in `text_primary`; `hover` fills `hover_overlay`. `cargo check -p ui`.
-- [ ] 4.4 Derive dividers from group boundaries present in the passed list — a 1 px `divider` rule
+- [x] 4.4 Derive dividers from group boundaries present in the passed list — a 1 px `divider` rule
   inset `SPACE_S` horizontally and 3 px vertically — so an absent item cannot leave a dangling rule.
   `cargo check -p ui`.
-- [ ] 4.5 Test in `track_row_menu.rs`: a full list yields three dividers; a list missing a whole group
+- [x] 4.5 Test in `track_row_menu.rs`: a full list yields three dividers; a list missing a whole group
   yields two; a single-group list yields none; every item's glyph sets its own colour.
   `cargo test -p ui`.
 
@@ -73,16 +73,17 @@
 - [ ] 5.1 Add `menu: Option<TrackMenu>` (track identity + window-space point) to `CollectionView` in
   `packages/desktop/src/views/collection.rs`, with named `open_menu`/`close_menu` methods that
   `cx.notify()`. Opening on a second row replaces the first. `cargo check -p desktop`.
-- [ ] 5.2 Render the menu at the view's root, as a sibling of the `v_virtual_list`, inside
-  `deferred(anchored().anchor(Corner::TopRight).position(point).snap_to_window_with_margin(SPACE_S))`.
-  `cargo check -p desktop`.
-- [ ] 5.3 Dismiss on outside click: `.occlude()` on the menu plus `.on_mouse_down_out(..)`, following
-  `features/player/player_view.rs:1026-1080`. The dismissing click must not activate what is under it.
-  `cargo check -p desktop`.
+- [x] 5.2 Render the menu from inside the row's trailing cell, in
+  `deferred(anchored().anchor(Corner::TopRight).snap_to_window_with_margin(SPACE_S))` placed at the
+  cell's bottom-right corner — see design decision 2, revised during implementation. `cargo check -p ui`.
+- [x] 5.3 Dismiss on outside click: `.occlude()` on the popup plus `.on_mouse_down_out(..)` on a
+  wrapper around it, following `features/player/player_view.rs:1026-1080`. The dismissing press must
+  not activate what is under it. `cargo check -p ui`.
 - [ ] 5.4 Dismiss on Esc: take a focus handle on open, bind a named close action while open, return
   focus on close. `cargo check -p desktop`.
-- [ ] 5.5 Dismiss on scroll of the list the row belongs to, because the anchor point is captured once.
-  `cargo clippy --workspace`.
+- [x] 5.5 ~~Dismiss on scroll~~ — not needed. Decision 2's anchor is the trigger's own rendered
+  location rather than a captured point, and the windowed list rebuilds the row every frame, so the
+  menu follows the row instead of being stranded by it.
 - [ ] 5.6 Run `cargo run -p desktop`: open a menu on a row near the bottom of a long `Треки` list and
   confirm it is fully visible; close it three ways; scroll with it open.
 

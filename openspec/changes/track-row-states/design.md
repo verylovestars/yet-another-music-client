@@ -92,39 +92,55 @@ so clicking it already means "activate the row" — which is what the spec asks 
 invisible `ellipsis` is only reachable when the pointer is over the row, which is when it is visible.
 The invisible duration underneath a visible `ellipsis` is not interactive at all.
 
-### 2. The menu is rendered by the view, not by the row
+### 2. The menu is drawn from inside the row, and `deferred` is what makes that legal
 
-**Decision.** `TrackRow` reports an intent — `on_menu(position, event)` — and draws nothing. The owning
-view holds `menu: Option<TrackMenu>` carrying the track identity and the window-space point the click
-happened at, and renders `deferred(anchored().position(point).snap_to_window_with_margin(SPACE_S))`
-with the `TrackRowMenu` inside, **as a sibling of the list, at the view's root**.
+**Decision.** The popup is a child of the row's own trailing cell, wrapped in
+`deferred(anchored().anchor(Corner::TopRight).snap_to_window_with_margin(SPACE_S))` and placed at the
+cell's bottom-right corner. The row takes the item list and a `menu_open: bool` from its caller and
+draws the popup when both say so.
 
-This is forced by two of the constraints above. Paint order is tree order with no z-index, so a menu
-built inside row *n* is painted before rows *n+1..*; and `v_virtual_list` clips its items, so a menu on
-the last visible row would be cut at the viewport edge. `deferred` moves the paint to a later pass and
-`anchored` positions in window space, which is how Zed itself draws menus out of lists.
-`snap_to_window_with_margin` is what makes "a menu near the bottom of the list is fully visible"
-true without the view computing flip-up geometry itself.
+The two constraints that appear to forbid this are answered by `deferred` alone. Paint order is tree
+order with no z-index, so a popup painted in place would go under every row after this one; and
+`v_virtual_list` clips its items, so it would also be cut at the viewport edge. But a deferred child
+is not painted in place: `Deferred::prepaint` hands it to `Window::defer_draw`
+(`gpui-0.2.2/src/elements/deferred.rs:63`), and deferred draws are prepainted and painted at the top
+level after every ancestor, with the element id and text style stacks restored but **no content mask**
+(`gpui-0.2.2/src/window.rs:2157-2190`). It is therefore both above the later rows and outside their
+clip.
 
-Anchoring the popup's **right** edge to the row's inner right edge, as the design shows
-(`Board - TrackRow States`, menu instance at x 806 in a 1054 row, i.e. right edge inset by `SPACE_S`),
-is `anchored().anchor(Corner::TopRight)` with the recorded point at the trigger's right edge.
+What that buys, beyond correctness, is the anchor. `anchored()` with no explicit `position` anchors at
+the element's own rendered location (`gpui-0.2.2/src/elements/anchored.rs:46-51`), and the location
+here is the cell's bottom-right corner — which is the trigger's right edge, one `SPACE_XS` above the
+row's bottom. That is the design's anchor (`Board - TrackRow States` puts the popup's right edge at
+x 806 in a 1054 row, inset by `SPACE_S`, with its top at y 48 in a 54 row) reached without measuring
+anything.
 
-Because the menu's position is recorded once, scrolling would leave it behind. **Scrolling dismisses
-the menu**, same as clicking outside.
+**Alternatives considered.**
 
-**Alternative considered.** `gpui_component::popover::Popover`, which `account_menu.rs:130` uses. It
-owns its own `PopoverState` and wants to live where its trigger lives — inside a `RenderOnce` row
-rebuilt from scratch every frame by a windowed list, which has nowhere to keep that state. Rejected on
-that ground, not on quality. The hand-rolled path also has repo precedent: the queue panel is an
-`.absolute()` panel with `.occlude()` and `.on_mouse_down_out(..)` (`player_view.rs:1026-1080`).
+- *Render the menu at the view's root from a recorded click position*, which is what an earlier
+  revision of this document specified. It works, but it has to capture a point, and a captured point
+  is stale the moment the list scrolls — so that design also had to dismiss the menu on scroll, and it
+  could only place the popup at the pointer rather than at the trigger's right edge. Rejected once
+  `deferred`'s content-mask behaviour was read rather than assumed. **The scroll-dismissal that
+  followed from it is therefore not needed and is not implemented**: the row is rebuilt every frame by
+  the windowed list, so the anchor follows the row.
+- *`gpui_component::popover::Popover`*, which `account_menu.rs:130` uses. It owns its own
+  `PopoverState` and wants to live where its trigger lives — inside a `RenderOnce` row rebuilt from
+  scratch every frame by a windowed list, which has nowhere to keep that state. Rejected on that
+  ground, not on quality.
+
+**What still lives on the view.** Only the answer to *which row's menu is open*. The row cannot hold
+it: it is a `RenderOnce` with no entity, and the state has to outlive the frame.
 
 ### 3. Dismissal: outside click by `on_mouse_down_out`, Esc by a named action
 
-`.occlude()` on the menu stops clicks reaching what is behind it; `.on_mouse_down_out(..)` closes it and
-swallows that click, so the spec's "the click does not activate whatever was under it" holds. Esc is a
-named action bound while the menu is open, dispatched from a focus handle the menu takes on open and
-returns on close — not an `on_key_down` on the row, which is not focused.
+`.occlude()` on the popup stops clicks reaching what is behind it; a wrapper around it carries
+`.on_mouse_down_out(..)`, which closes the menu and swallows that press, so the spec's "the click does
+not activate whatever was under it" holds. Esc is a named action bound while the menu is open,
+dispatched from a focus handle the view takes on open and returns on close — not an `on_key_down` on
+the row, which is not focused and is rebuilt every frame.
+
+Scroll is **not** a dismissal, because decision 2 removed the reason it would have been.
 
 ### 4. The menu's items are data, not eight hand-written blocks
 
@@ -153,25 +169,33 @@ the shadow's three values become tokens beside the colour.
 
 ## Risks / Trade-offs
 
-- **`group_hover` + `opacity` may not compose as expected** — the refinement is legal, but no code in
-  this repo drives opacity from a group today (`navbar.rs:181` and `icon_button.rs:68` are the only
-  `group_hover` users, and both set colours). → First task is a throwaway probe on one row before the
-  rest is built. If it fails, decision 1's fallback — `hovered: bool` on the builder, driven by
-  `on_hover` — is a contained substitution, and the row's render already branches on a forced flag for
-  `MenuOpen`.
+- **`group_hover` + `opacity` may not compose as expected** — no code in this repo drives opacity from
+  a group today (`navbar.rs:181` and `icon_button.rs:68` are the only `group_hover` users, and both
+  set colours). Statically it is sound: `opacity` is a field on `Style`
+  (`gpui-0.2.2/src/style.rs:260`), `Style` is `Refineable` (`:143-144`) so `StyleRefinement` carries
+  it, `Styled::opacity` writes to that refinement (`styled.rs:652`), `group_hover` takes exactly a
+  `StyleRefinement` (`elements/div.rs:680-690`), and `Div::paint` applies the computed
+  `style.opacity` through `with_element_opacity` (`elements/div.rs:1821`). → Still wants one look with
+  human eyes, which task 1.1 is. If it fails, decision 1's fallback — `hovered: bool` on the builder,
+  driven by `on_hover` — is a contained substitution, and the row's render already branches on a
+  forced flag for `MenuOpen`.
 - **An invisible element still hit-tests** → each of the three is either over its own click target or
   unreachable while invisible; a headless test asserts that clicking a resting row's trailing cell does
   not open a menu.
-- **The menu's position is captured once, so scroll would strand it** → scroll dismisses. Stated in the
-  spec's dismissal requirement as an addition to outside-click and Esc during implementation, and
-  tested.
+- **A deferred child escapes its ancestors' content mask, which is exactly what is wanted here and is
+  also a foot-gun elsewhere** — nothing clips the popup, including the window, which is why
+  `snap_to_window_with_margin` is not optional. → It is set, and a menu opened on the last visible row
+  is checked by hand.
 - **Row height must not move.** The trailing cell gains absolutely positioned children and the cover
   gains an overlay; both are inside boxes whose size is already declared. → The existing
   `the_declared_row_height_is_the_designed_geometry` and `the_cover_is_the_tallest_thing_in_the_row`
   tests are the guard, plus a new one asserting height is identical in all three states.
-- **Two glyphs the sprite may not carry** (`mic-vocal`, `disc-3` are Lucide names) → if the sprite lacks
-  them, a hand-drawn glyph risks looking foreign next to 28 consistent ones. Mitigation: match the
-  existing geometry and review the whole set together, once, before wiring.
+- ~~**Two glyphs the sprite may not carry**~~ — resolved during implementation. The design file names
+  the menu's glyphs by their Lucide equivalents because the mock-up was drawn with Lucide loaded, but
+  the sprite this app ships is Yandex's own and carries all seven at the same `_xxs` size the rest of
+  the menu-scale icons come from: `more_xxs`, `dislike_xxs`, `playNext_xxs`, `addToPlaylist_xxs`,
+  `album_xxs`, `artist_xxs`, `share_xxs`. Nothing was hand-drawn, and the shipped glyphs are the
+  reference app's own rather than a lookalike of them. The spec's glyph names follow the files.
 - **Eight menu items against five surfaces that wire different subsets** → the "absent, not inert" rule
   means five surfaces can each render a different menu, which is easy to get inconsistent. Mitigation:
   one constructor per surface in one place, not a builder chain repeated per call site.

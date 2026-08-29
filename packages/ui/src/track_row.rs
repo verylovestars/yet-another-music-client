@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    px, svg, white,
+    App, ClickEvent, Corner, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Window, anchored, deferred, div, img, px, svg, white,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{AppIcon, TypeScaleExt as _, theme};
+use crate::{AppIcon, TrackMenuItem, TrackRowMenu, TypeScaleExt as _, theme};
+
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -166,6 +168,16 @@ pub struct TrackRow {
     /// open nothing. Home's placeholder rows and the search-history rows are
     /// built this way.
     on_menu: Option<ClickHandler>,
+    /// The actions the menu offers, flat and already filtered to the ones this
+    /// caller can perform. An action the caller left out is absent from the
+    /// menu rather than drawn inert, and an empty list means the row offers no
+    /// menu at all.
+    menu: Vec<TrackMenuItem>,
+    /// Closing the menu because the user pressed somewhere else.
+    ///
+    /// Separate from [`TrackRow::on_menu`]: the trigger's click is a toggle the
+    /// user aimed at, and a press outside is a dismissal they did not.
+    on_menu_dismiss: Option<DismissHandler>,
 }
 
 impl TrackRow {
@@ -183,6 +195,8 @@ impl TrackRow {
             on_trailing_click: None,
             menu_open: false,
             on_menu: None,
+            menu: Vec::new(),
+            on_menu_dismiss: None,
         }
     }
 
@@ -279,6 +293,18 @@ impl TrackRow {
         self.menu_open = open;
         self
     }
+
+    /// The actions the menu draws while it is open.
+    pub fn menu(mut self, items: Vec<TrackMenuItem>) -> Self {
+        self.menu = items;
+        self
+    }
+
+    /// What a press outside the open menu does.
+    pub fn on_menu_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_dismiss = Some(Rc::new(handler));
+        self
+    }
 }
 
 /// `m:ss`, the form the design writes durations in — `1:24`, `4:11`.
@@ -366,6 +392,8 @@ impl RenderOnce for TrackRow {
         let activatable = self.on_activate.is_some();
         let menu_open = self.menu_open;
         let on_menu = self.on_menu;
+        let menu = self.menu;
+        let on_menu_dismiss = self.on_menu_dismiss;
         // Derived from the row's own id so two rows in one window do not collide.
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
@@ -698,6 +726,60 @@ impl RenderOnce for TrackRow {
                                         .group_hover(TRACK_ROW_GROUP, |style| style.opacity(1.))
                                 })
                                 .on_click(move |event, window, cx| handler(event, window, cx)),
+                        )
+                    })
+                    // The popup, drawn from inside the cell the trigger is in.
+                    //
+                    // `anchored()` with no explicit position anchors at the
+                    // element's own rendered location, and this one is placed
+                    // at the cell's bottom-right corner, so the popup's
+                    // top-right lands exactly on the trigger's right edge just
+                    // below the row -- with no measured bounds to record and
+                    // nothing to go stale when the list scrolls.
+                    //
+                    // `deferred` is what makes drawing it here legal at all.
+                    // Paint order is tree order with no z-index, so a popup
+                    // painted in place would go under every row after this one;
+                    // and `v_virtual_list` clips its items, so it would also be
+                    // cut off at the viewport edge. A deferred child is
+                    // prepainted and painted at the top level, after every
+                    // ancestor and outside their content masks
+                    // (`gpui-0.2.2/src/window.rs:2157-2190`), which answers
+                    // both at once.
+                    //
+                    // `snap_to_window_with_margin` is what keeps a menu opened
+                    // on the last visible row fully on screen, rather than the
+                    // view computing flip-up geometry itself.
+                    .when(menu_open && !menu.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right_0()
+                                .bottom_0()
+                                .w(px(0.))
+                                .h(px(0.))
+                                .child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Corner::TopRight)
+                                            .snap_to_window_with_margin(theme::SPACE_S)
+                                            .child(
+                                                div()
+                                                    .when_some(
+                                                        on_menu_dismiss,
+                                                        |this, dismiss| {
+                                                            this.on_mouse_down_out(
+                                                                move |_, window, cx| {
+                                                                    dismiss(window, cx)
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                    .child(TrackRowMenu::new(menu)),
+                                            ),
+                                    )
+                                    .with_priority(1),
+                                ),
                         )
                     }),
             )

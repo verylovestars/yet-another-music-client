@@ -210,10 +210,15 @@ label at 13/normal in `text-primary`. A hovered item SHALL fill `hover-overlay`.
 The items SHALL be, in order, in four groups separated by a 1 px `divider` rule inset by `SPACE_S`
 horizontally and 3 px vertically:
 
-1. `Нравится` (`heart`), `Не нравится` (`heart-off`)
-2. `Слушать далее` (`list-start`), `Добавить в плейлист` (`list-plus`)
-3. `Перейти к альбому` (`disc-3`), `Перейти к исполнителю` (`mic-vocal`)
-4. `Поделиться` (`share-2`)
+1. `Нравится` (`heart`), `Не нравится` (`dislike`)
+2. `Слушать далее` (`play-next`), `Добавить в плейлист` (`add-to-playlist`)
+3. `Перейти к альбому` (`album`), `Перейти к исполнителю` (`artist`)
+4. `Поделиться` (`share`)
+
+The glyph names are the shipped files'. The design file names their Lucide equivalents — `heart-off`,
+`list-start`, `list-plus`, `disc-3`, `mic-vocal`, `share-2` — because the mock-up was drawn with
+Lucide loaded; the sprite this app ships is Yandex's own and carries all seven, so the drawn glyphs
+are the reference app's rather than a lookalike of them.
 
 Every item SHALL report its intent through its own callback. An item whose callback the caller did
 not wire SHALL be absent from the menu rather than drawn inert — a menu of dead entries is worse than
