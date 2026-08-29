@@ -87,9 +87,20 @@ impl TrackMenuState {
         self.open.as_ref() == Some(row)
     }
 
-    /// The trigger's own click, which is a toggle: clicking the ellipsis of the
-    /// row whose menu is open closes it rather than reopening it.
-    pub fn toggle(&mut self, row: SharedString) -> bool {
+    /// The trigger's own click as pure state: which row is open afterwards, and
+    /// whether the press should be swallowed.
+    ///
+    /// The core [`TrackMenuState::toggle_focused`] is written over. Kept
+    /// separate so the rules — the dismissal stamp, the toggle, one-at-a-time —
+    /// are testable without a window, and so the focus half has nothing in it
+    /// but focus.
+    fn toggle(&mut self, row: SharedString) -> bool {
+        // The press that got here already closed this row's menu through the
+        // popup's own dismissal, so there is nothing left for the click to do.
+        if self.just_dismissed.take().as_ref() == Some(&row) {
+            return false;
+        }
+
         if self.is_open(&row) {
             self.open = None;
         } else {
@@ -109,43 +120,51 @@ impl TrackMenuState {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
-        // The press that got here already closed this row's menu through the
-        // popup's own dismissal, so there is nothing left for the click to do.
-        if self.just_dismissed.take().as_ref() == Some(&row) {
+        // Recorded before the toggle, and only on the way in from somewhere
+        // else. Re-recording while a menu is already open would save the
+        // *menu's* own handle, and closing would then hand focus back to a
+        // popup that is gone.
+        let entering = self.open.is_none();
+        let previous = entering.then(|| window.focused(cx));
+
+        if !self.toggle(row) {
             return false;
         }
 
-        if self.is_open(&row) {
-            return self.close_focused(window, cx);
+        match self.open.is_some() {
+            true => {
+                if let Some(previous) = previous {
+                    self.restore = previous;
+                }
+                window.focus(menu);
+            }
+            false => self.give_focus_back(window),
         }
 
-        // Recorded only on the way in from somewhere else. Re-recording while a
-        // menu is already open would save the *menu's* own handle and closing
-        // would then hand focus back to a popup that is gone.
-        if self.open.is_none() {
-            self.restore = window.focused(cx);
-        }
-        self.open = Some(row);
-        window.focus(menu);
         true
     }
 
     /// Close whichever menu is open and give focus back to wherever it was.
     pub fn close_focused(&mut self, window: &mut Window, _cx: &mut gpui::App) -> bool {
-        if self.open.take().is_none() {
+        if !self.close() {
             return false;
         }
 
-        if let Some(previous) = self.restore.take() {
-            window.focus(&previous);
-        }
+        self.give_focus_back(window);
         true
     }
 
     /// Close whichever menu is open. Answers `false` when none was, so a
     /// dismissal that lands with nothing open does not schedule a frame.
-    pub fn close(&mut self) -> bool {
+    fn close(&mut self) -> bool {
         self.open.take().is_some()
+    }
+
+    /// Hand focus back to wherever the menu took it from, once.
+    fn give_focus_back(&mut self, window: &mut Window) {
+        if let Some(previous) = self.restore.take() {
+            window.focus(&previous);
+        }
     }
 
     /// Close this row's menu, and only this row's, giving focus back.
@@ -168,6 +187,10 @@ impl TrackMenuState {
         closed
     }
 
+    /// Which row's menu is open. Read by the tests that assert only one is; the
+    /// views draw from [`TrackMenuState::is_open`] instead, which asks the
+    /// question one row at a time.
+    #[cfg(test)]
     pub fn open_row(&self) -> Option<&SharedString> {
         self.open.as_ref()
     }
@@ -177,12 +200,6 @@ impl TrackMenuState {
     #[cfg(test)]
     fn mark_dismissed(&mut self, row: SharedString) {
         self.just_dismissed = Some(row);
-    }
-
-    /// Answer whether a trigger click for `row` should act, consuming the stamp.
-    #[cfg(test)]
-    fn consume_dismissal(&mut self, row: &SharedString) -> bool {
-        self.just_dismissed.take().as_ref() != Some(row)
     }
 }
 
@@ -364,13 +381,14 @@ mod tests {
         state.toggle(row.clone());
         assert!(state.is_open(&row));
 
-        // What the popup's `on_mouse_down_out` does, followed by what the
-        // trigger's `on_click` does, in that order.
+        // What the popup's `on_mouse_down_out` does: close, and stamp the row
+        // it closed.
+        assert!(state.close());
         state.mark_dismissed(row.clone());
-        assert!(
-            !state.consume_dismissal(&row),
-            "the press reopened the menu"
-        );
+
+        // Then what the trigger's `on_click` does, on the same press.
+        assert!(!state.toggle(row.clone()), "the press was not swallowed");
+        assert!(!state.is_open(&row), "the trigger reopened what it closed");
     }
 
     /// A press on a *different* row's trigger is a dismissal of one menu and an
@@ -382,12 +400,11 @@ mod tests {
         let second = SharedString::from("liked-2");
 
         state.toggle(first.clone());
+        assert!(state.close());
         state.mark_dismissed(first);
 
-        assert!(
-            state.consume_dismissal(&second),
-            "the second row was swallowed"
-        );
+        assert!(state.toggle(second.clone()), "the second row was swallowed");
+        assert!(state.is_open(&second));
     }
 
     /// The album action needs both a navigator and an album, and each half

@@ -118,9 +118,10 @@
 
 ## 8. Close out
 
-- [ ] 8.1 Re-read `openspec/changes/track-row-states/specs/track-row/spec.md` against the built widget
+- [x] 8.1 Re-read `openspec/changes/track-row-states/specs/track-row/spec.md` against the built widget
   and fix whichever of the two is wrong — the spec if the design was misread, the code otherwise.
-- [ ] 8.2 Screenshot the three states next to `Board - TrackRow States` and compare. Note that the
-  board's `MENU OPEN` row draws its `⋯` in `text-secondary` while its own spec note 5 says
-  `text-primary`; the spec here follows note 5, so the **board** is the thing to correct.
+- [x] 8.2 The board is corrected: `MENU OPEN`'s `⋯` was `$text-secondary` against its own spec note 5,
+  and is now `$text-primary`. Screenshotting the **built** app beside it is still outstanding — this
+  session has neither Accessibility nor Screen Recording permission, so it cannot see the window.
+  See 1.1.
 - [ ] 8.3 `openspec validate track-row-states`, then `/opsx:archive` when the change is merged.

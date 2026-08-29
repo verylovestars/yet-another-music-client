@@ -64,9 +64,13 @@ column and SHALL NOT move the trailing control or the trailing cell.
 
 A `TrackRow` SHALL be in exactly one of three states: `Default`, `Hover`, or `MenuOpen`. `MenuOpen`
 SHALL render every hover affordance that `Hover` renders, and SHALL hold them while the pointer is
-over the open menu and therefore no longer over the row. State SHALL live on the entity that owns the
-list, keyed by the row's identity, and SHALL be changed through a named method that notifies —
-`MenuOpen` outlives the pointer, so it cannot be a paint-time hover query.
+over the open menu and therefore no longer over the row.
+
+`Default` and `Hover` SHALL be resolved during paint and SHALL NOT be entity state, because a row
+that reported hover to its owner would repaint a windowed list of thousands on every pointer crossing
+of a row boundary. **`MenuOpen` SHALL be entity state**, held by the entity that owns the list, keyed
+by the row's identity, and changed through a named method that notifies — it outlives the pointer, so
+it is the one of the three that a paint-time query cannot answer.
 
 At most one row in a list SHALL be in `MenuOpen` at a time. Opening a menu on a second row SHALL
 close the first.
@@ -251,6 +255,14 @@ a shorter menu. A row whose caller wired no menu callback at all SHALL draw no `
 - **WHEN** a caller wires only some of the menu's actions
 - **THEN** the menu draws only the wired items and the dividers that still separate two groups
 - **AND** no drawn item does nothing when activated
+
+#### Scenario: An action whose destination is where the user already is
+
+- **WHEN** a surface renders the very thing an item would navigate to — the album screen offering
+  `Перейти к альбому`
+- **THEN** that item is absent
+- **AND** this is the same rule as an unwired action, because navigating to the current screen is not
+  a destination
 
 #### Scenario: Activating an item
 
