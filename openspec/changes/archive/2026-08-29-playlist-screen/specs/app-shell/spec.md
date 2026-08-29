@@ -64,3 +64,29 @@ shell's existing lookups, with no routing table and no second navigation mechani
   produces
 - **AND** pressing the shortcut while Search is already showing changes neither the showing route nor
   the rail state
+
+#### Scenario: The rail absorbs the fourth destination without clipping
+
+- **WHEN** the rail renders at any window height at or above the window minimum
+- **THEN** all four pills are laid out at 38 px with 6 px between them
+- **AND** the slack between the destination group and the account avatar is distributed rather than any destination being clipped or hidden
+- **AND** no scroll container and no fade appears in the rail
+
+#### Scenario: Settings reached from the rail
+
+- **WHEN** the user activates the Настройки destination
+- **THEN** the Settings screen renders in the content card
+- **AND** the Настройки pill takes the showing rendering
+
+#### Scenario: Settings reached from the account menu
+
+- **WHEN** the user activates the account menu's Settings entry
+- **THEN** the Settings screen renders in the content card
+- **AND** the Настройки pill takes the showing rendering without a second navigation
+- **AND** the account menu's Settings entry remains present and reachable
+
+#### Scenario: Activating the showing destination is inert
+
+- **WHEN** the user activates the destination that is already showing
+- **THEN** the showing route does not change
+- **AND** no repaint is scheduled
