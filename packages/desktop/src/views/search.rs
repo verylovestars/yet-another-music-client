@@ -613,6 +613,11 @@ impl Search {
                     artists: artist.clone(),
                     cover_uri: cover_uri.clone(),
                     duration: duration_ms.map(Duration::from_millis),
+                    // History persists what a row draws, and a row draws no
+                    // album. Replayed entries therefore offer no album
+                    // action, which is the same answer as for a track the
+                    // service returned without one.
+                    album_id: None,
                 };
 
                 player.update(cx, |player, cx| player.play_track(track, cx));

@@ -160,6 +160,8 @@ impl HomeVm {
             artists: row.artist.to_string(),
             cover_uri: None,
             duration: Some(row.duration()),
+            // Placeholder content is on no album.
+            album_id: None,
         };
 
         // `show_track`, not a play command: these four rows are the design's

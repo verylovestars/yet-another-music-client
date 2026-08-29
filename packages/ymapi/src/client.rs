@@ -922,6 +922,7 @@ mod tests {
             artists: String::new(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         }
     }
 

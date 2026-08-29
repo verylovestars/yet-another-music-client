@@ -95,6 +95,32 @@ impl Queue {
         self.index.checked_sub(1)
     }
 
+    /// Put `id` immediately after the current entry, so it plays next.
+    ///
+    /// The index does not move: the current track keeps playing and the
+    /// insertion lands in front of whatever was going to follow it. Inserting
+    /// into an empty queue is refused with `false` rather than making the new
+    /// id the current one -- an empty queue has no current entry for anything
+    /// to be *next* after, and silently starting playback is not what the
+    /// caller asked for.
+    ///
+    /// Rebuilds the `Rc<[String]>`, which is the one place this type copies the
+    /// list it otherwise shares. That is affordable because this is a user
+    /// action taken once, not a per-row or per-frame cost -- the sharing exists
+    /// to stop a queue of thousands being copied while *building rows*, and one
+    /// copy per menu activation is not that.
+    pub fn insert_next(&mut self, id: String) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+
+        let at = self.index + 1;
+        let mut ids = self.ids.to_vec();
+        ids.insert(at, id);
+        self.ids = Rc::from(ids);
+        true
+    }
+
     /// Move to `index` and hand back the id there.
     pub fn go_to(&mut self, index: usize) -> Option<&str> {
         if index >= self.len() {
@@ -108,6 +134,59 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+
+    /// The insertion goes after the current entry and the current entry does
+    /// not move: the whole point is that what is playing keeps playing.
+    #[test]
+    fn an_inserted_id_plays_next_and_does_not_disturb_the_current_track() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into(), "c".into()]), 0)
+            .expect("a queue of three starting at the first");
+
+        assert!(queue.insert_next("x".into()));
+
+        assert_eq!(queue.current_id(), Some("a"));
+        assert_eq!(queue.index(), 0);
+        assert_eq!(queue.upcoming(), ["x", "b", "c"]);
+        assert_eq!(queue.len(), 4);
+    }
+
+    /// Inserting behind a later entry inserts behind *that* entry, not at the
+    /// front. The index is where the queue is, not where it started.
+    #[test]
+    fn the_insertion_follows_the_index_rather_than_the_start() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into(), "c".into()]), 1)
+            .expect("a queue of three starting at the second");
+
+        assert!(queue.insert_next("x".into()));
+
+        assert_eq!(queue.current_id(), Some("b"));
+        assert_eq!(queue.upcoming(), ["x", "c"]);
+    }
+
+    /// Inserting after the last entry is an ordinary append, and the queue is
+    /// no longer at its end -- `next_index` has somewhere to go.
+    #[test]
+    fn inserting_after_the_last_entry_appends() {
+        let mut queue =
+            Queue::new(Rc::from(["a".into(), "b".into()]), 1).expect("a queue at its last entry");
+
+        assert_eq!(queue.next_index(RepeatMode::Off), None);
+        assert!(queue.insert_next("x".into()));
+        assert_eq!(queue.upcoming(), ["x"]);
+        assert_eq!(queue.next_index(RepeatMode::Off), Some(2));
+    }
+
+    /// An empty queue has no current entry, so nothing can be next after it.
+    /// Refused rather than turned into a queue of one, which would start
+    /// playback the caller did not ask for.
+    #[test]
+    fn an_empty_queue_refuses_the_insertion() {
+        let mut queue = Queue::default();
+
+        assert!(!queue.insert_next("x".into()));
+        assert!(queue.is_empty());
+    }
+
     use super::*;
 
     fn ids(count: usize) -> Rc<[String]> {
