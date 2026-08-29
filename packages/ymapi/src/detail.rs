@@ -188,10 +188,12 @@ where
         Text(String),
     }
 
-    Ok(Option::<Id>::deserialize(deserializer)?.and_then(|id| match id {
-        Id::Number(number) => Some(number),
-        Id::Text(text) => text.parse().ok(),
-    }))
+    Ok(
+        Option::<Id>::deserialize(deserializer)?.and_then(|id| match id {
+            Id::Number(number) => Some(number),
+            Id::Text(text) => text.parse().ok(),
+        }),
+    )
 }
 
 /// Accept a track id written as `"364729"` or as `364729`.

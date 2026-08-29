@@ -1,3 +1,10 @@
+mod track_menu;
+pub use track_menu::{TrackMenuContext, TrackMenuState, track_menu_items};
+#[cfg(test)]
+pub(crate) fn track_menu_copy() -> &'static [&'static str] {
+    track_menu::COPY
+}
+
 mod page;
 pub use page::{route_page, windowed_route_page};
 

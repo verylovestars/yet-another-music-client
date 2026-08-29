@@ -70,7 +70,7 @@
 
 ## 5. Opening, anchoring and dismissing
 
-- [ ] 5.1 Add `menu: Option<TrackMenu>` (track identity + window-space point) to `CollectionView` in
+- [x] 5.1 Add `menu: Option<TrackMenu>` (track identity + window-space point) to `CollectionView` in
   `packages/desktop/src/views/collection.rs`, with named `open_menu`/`close_menu` methods that
   `cx.notify()`. Opening on a second row replaces the first. `cargo check -p desktop`.
 - [x] 5.2 Render the menu from inside the row's trailing cell, in
@@ -79,7 +79,7 @@
 - [x] 5.3 Dismiss on outside click: `.occlude()` on the popup plus `.on_mouse_down_out(..)` on a
   wrapper around it, following `features/player/player_view.rs:1026-1080`. The dismissing press must
   not activate what is under it. `cargo check -p ui`.
-- [ ] 5.4 Dismiss on Esc: take a focus handle on open, bind a named close action while open, return
+- [x] 5.4 Dismiss on Esc: take a focus handle on open, bind a named close action while open, return
   focus on close. `cargo check -p desktop`.
 - [x] 5.5 ~~Dismiss on scroll~~ — not needed. Decision 2's anchor is the trigger's own rendered
   location rather than a captured point, and the windowed list rebuilds the row every frame, so the
@@ -89,19 +89,19 @@
 
 ## 6. Wiring the surfaces
 
-- [ ] 6.1 Add one constructor that builds the item list for a track — `track_menu_items(track, ctx)` in
+- [x] 6.1 Add one constructor that builds the item list for a track — `track_menu_items(track, ctx)` in
   `packages/desktop/src/` — so five call sites do not each assemble a builder chain. Items whose
   destination does not exist are simply not pushed. `cargo check -p desktop`.
-- [ ] 6.2 Wire Collection `Треки` (`views/collection.rs:495`): `Нравится`/`Не нравится` to the same
+- [x] 6.2 Wire Collection `Треки` (`views/collection.rs:495`): `Нравится`/`Не нравится` to the same
   `LikesVm` command the heart uses, `Слушать далее` and `Добавить в плейлист` where the player and
   playlist commands exist. `cargo check -p desktop`.
-- [ ] 6.3 Wire search results (`views/search.rs:728`) and the playlist/album rows
+- [x] 6.3 Wire search results (`views/search.rs:728`) and the playlist/album rows
   (`views/playlist.rs:369`) with the same constructor, gated on the row being likeable exactly as the
   heart already is. `cargo check -p desktop`.
-- [ ] 6.4 Leave Home's rows (`views/home.rs:555`), search **history** rows (`views/search.rs:556`,
+- [x] 6.4 Leave Home's rows (`views/home.rs:555`), search **history** rows (`views/search.rs:556`,
   `:565`) and the queue panel rows (`features/player/player_view.rs:1091`) without a menu callback, per
   the specs and design decision. Assert this rather than assume it. `cargo check -p desktop`.
-- [ ] 6.5 `cargo clippy --workspace` clean.
+- [x] 6.5 `cargo clippy --workspace` clean.
 
 ## 7. Behaviour tests
 

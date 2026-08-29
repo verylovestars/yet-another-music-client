@@ -221,6 +221,7 @@ fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
         artists: "Исполнитель".to_string(),
         cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
+        album_id: None,
     }
 }
 
@@ -492,7 +493,10 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
     let (_, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
     cx.run_until_parked();
 
@@ -558,7 +562,10 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     // `Треки` is account-bound, so the windowed branch is only reachable signed
@@ -649,7 +656,10 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -667,6 +677,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -674,6 +685,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Скриптонит".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "3".to_string(),
@@ -683,6 +695,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
     ];
 
@@ -783,7 +796,10 @@ async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppCo
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -863,7 +879,10 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -970,7 +989,10 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -1052,7 +1074,10 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -1126,7 +1151,10 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     // Signed in against an empty account, so the view's reload issues no
@@ -1591,6 +1619,7 @@ fn page_of(page: u32, count: usize) -> ymapi::SearchPage {
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
+                album_id: None,
             })
             .collect(),
     )
@@ -1608,6 +1637,7 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         artists: "Лауд".to_string(),
         cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
+        album_id: None,
     }]
 }
 
@@ -2283,6 +2313,7 @@ fn tagged_page(query: &str, page: u32, count: usize) -> ymapi::SearchPage {
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
+                album_id: None,
             })
             .collect(),
     )
@@ -3182,6 +3213,7 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         // child rather than only the fill behind it.
         cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
+        album_id: None,
     }
 }
 
@@ -5256,6 +5288,7 @@ fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
             artists: "Лауд".to_string(),
             cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
+            album_id: None,
         })
         .collect();
 
@@ -5737,7 +5770,10 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
 
     let (_view, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -7350,6 +7386,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             artists: "David Guetta".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -7357,6 +7394,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             artists: "Cloud Motel".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
     ];
 
@@ -7390,6 +7428,7 @@ fn album_with_one_track() -> ymapi::ContextDetail {
             artists: "Yung Lean".to_string(),
             cover_uri: Some(fixture_cover_uri("42")),
             duration: Some(Duration::from_secs(190)),
+            album_id: None,
         }],
     }
 }

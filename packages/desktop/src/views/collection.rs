@@ -3,9 +3,9 @@ use std::rc::Rc;
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, px, svg,
+    AnyElement, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px, svg,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
@@ -16,10 +16,10 @@ use ui::{
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use super::{route_page, windowed_route_page};
+use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, LibraryState, track_count};
-use crate::viewmodel::{CollectionVm, LikesVm, PlayerVm, SessionVm};
+use crate::viewmodel::{AppVm, CollectionVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
 /// The page title, verbatim from the design (§3).
@@ -68,6 +68,24 @@ const NO_MATCHES_HEIGHT: Pixels = px(39.);
 pub struct Collection {
     vm: Entity<CollectionVm>,
     player: Entity<PlayerVm>,
+    /// The navigator, held so a row's menu can open the track's album.
+    ///
+    /// Collection did not need one before: nothing on this page left it. The
+    /// alternative to holding it is a callback threaded down from the shell,
+    /// which would put the decision "what does going to an album mean" in two
+    /// places instead of one.
+    app: Entity<AppVm>,
+    /// The focus an open row menu takes, so Escape reaches it and so closing
+    /// can give focus back to the filter field it came from.
+    menu_focus: FocusHandle,
+    /// Which row's context menu is open.
+    ///
+    /// The one piece of view-owned state on this page — everything else that
+    /// repaints lives in a ViewModel. It belongs here rather than in
+    /// `CollectionVm` because it is not part of the library: signing out or
+    /// refetching does not have an opinion about an open menu, and a ViewModel
+    /// that carried it would have to.
+    menu: TrackMenuState,
     /// The filter field's buffer.
     ///
     /// Owned by the view rather than by an element, so it survives the header
@@ -137,6 +155,7 @@ impl Collection {
     pub fn new(
         vm: Entity<CollectionVm>,
         player: Entity<PlayerVm>,
+        app: Entity<AppVm>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -205,6 +224,9 @@ impl Collection {
         Self {
             vm,
             player,
+            app,
+            menu: TrackMenuState::default(),
+            menu_focus: cx.focus_handle(),
             input,
             scroll_handle: ScrollHandle::new(),
             list_scroll: VirtualListScrollHandle::new(),
@@ -214,6 +236,33 @@ impl Collection {
             _session: subscription,
             _typing: typing,
         }
+    }
+
+    /// Command: the trigger's own click, which is a toggle.
+    ///
+    /// Named and notifying, because an open menu is state the pointer cannot
+    /// answer: it has to survive the pointer leaving the row for the menu. It
+    /// takes the window because opening moves focus to the popup -- Escape is
+    /// dispatched from the focused element outwards, and a row inside a
+    /// windowed list is not on that path otherwise.
+    fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.menu_focus.clone();
+        if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close this row's menu, for a press outside it or an Escape.
+    fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Which row's menu is open, for the tests that assert only one is.
+    #[cfg(test)]
+    pub(crate) fn open_menu_row(&self) -> Option<SharedString> {
+        self.menu.open_row().cloned()
     }
 
     /// Move the windowed list's offset, so a test can prove a reset happened.
@@ -357,6 +406,10 @@ impl Render for Collection {
                                 filtered,
                                 rows: &rows,
                                 ids: &ids,
+                                player: &this.player,
+                                app: &this.app,
+                                menu: &this.menu,
+                                menu_focus: &this.menu_focus,
                             };
 
                             range
@@ -382,6 +435,15 @@ impl Render for Collection {
         let empty_rows: Rc<[TrackSummary]> = Rc::from([]);
         let empty_ids: Rc<[String]> = Rc::from([]);
 
+        // Cloned before the closure, which outlives the borrow on `self`. The
+        // empty branch draws no rows, so nothing here can open a menu — the
+        // entities are carried only because `Visible` is one shape for both
+        // branches.
+        let player = self.player.clone();
+        let app = self.app.clone();
+        let closed = TrackMenuState::default();
+        let menu_focus = self.menu_focus.clone();
+
         route_page(
             "collection-body",
             TITLE,
@@ -392,6 +454,10 @@ impl Render for Collection {
                     filtered: false,
                     rows: &empty_rows,
                     ids: &empty_ids,
+                    player: &player,
+                    app: &app,
+                    menu: &closed,
+                    menu_focus: &menu_focus,
                 };
 
                 vec![
@@ -415,6 +481,14 @@ struct Visible<'a> {
     filtered: bool,
     rows: &'a Rc<[TrackSummary]>,
     ids: &'a Rc<[String]>,
+    /// Borrowed for the row's menu, which routes `Слушать далее` at the player
+    /// and `Перейти к альбому` at the navigator.
+    player: &'a Entity<PlayerVm>,
+    app: &'a Entity<AppVm>,
+    /// Which row's menu is open, so the row that owns it draws its open form.
+    menu: &'a TrackMenuState,
+    /// The focus an open menu takes.
+    menu_focus: &'a FocusHandle,
 }
 
 /// One item of the windowed list: the header block, then one track row each.
@@ -492,39 +566,70 @@ fn item(
     let ids = Rc::clone(view.ids);
     let like_id = track.id.clone();
 
-    TrackRow::new(
-        SharedString::from(format!("liked-{}", track.id)),
-        track.title.clone(),
-    )
-    .artist(track.artists.clone())
-    .duration(track.duration)
-    // `Row` (100×100) covers the 40 px box at 2×. Resolving here rather than in
-    // the model keeps one URL per slot size, so the row and the player bar do
-    // not share a cache entry and neither pays for the other's pixels. Only the
-    // rows the windowed list builds for the current range reach this line, so
-    // the request count follows the viewport, not the library.
-    .cover(
-        track
-            .cover_uri
-            .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
-    )
-    // Every row here is, by construction, a liked track.
-    .liked(true)
-    .on_activate(cx.listener(move |this, _, _, cx| {
-        let queue = Rc::clone(&ids);
-        this.player
-            .update(cx, |player, cx| player.play_queue(queue, row_index, cx));
-    }))
-    // The heart is not a Collection command. `LikesVm` owns the answer to "is
-    // this liked" for the whole app, so the toggle goes there and this list
-    // takes the row out when the event comes back — which is what makes an
-    // unlike made here, in search or on the player bar the same operation.
-    .on_trailing_click(cx.listener(move |_, _, _, cx| {
-        let id = like_id.clone();
-        LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
-    }))
-    .into_any_element()
+    let row_id = SharedString::from(format!("liked-{}", track.id));
+    // Every row in `Треки` is a liked track the user is signed in to have
+    // liked, so the menu's like pair is always offered here — the condition the
+    // pair is gated on is the one the heart is gated on, and this tab draws a
+    // heart on every row by construction.
+    let menu = track_menu_items(
+        &row_id,
+        track,
+        TrackMenuContext {
+            likeable: true,
+            player: view.player,
+            app: Some(view.app),
+        },
+    );
+    let menu_row = row_id.clone();
+    let dismiss_row = row_id.clone();
+
+    TrackRow::new(row_id.clone(), track.title.clone())
+        .artist(track.artists.clone())
+        .duration(track.duration)
+        // `Row` (100×100) covers the 40 px box at 2×. Resolving here rather than in
+        // the model keeps one URL per slot size, so the row and the player bar do
+        // not share a cache entry and neither pays for the other's pixels. Only the
+        // rows the windowed list builds for the current range reach this line, so
+        // the request count follows the viewport, not the library.
+        .cover(
+            track
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+        )
+        // Every row here is, by construction, a liked track.
+        .liked(true)
+        .on_activate(cx.listener(move |this, _, _, cx| {
+            let queue = Rc::clone(&ids);
+            this.player
+                .update(cx, |player, cx| player.play_queue(queue, row_index, cx));
+        }))
+        // The heart is not a Collection command. `LikesVm` owns the answer to "is
+        // this liked" for the whole app, so the toggle goes there and this list
+        // takes the row out when the event comes back — which is what makes an
+        // unlike made here, in search or on the player bar the same operation.
+        .on_trailing_click(cx.listener(move |_, _, _, cx| {
+            let id = like_id.clone();
+            LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+        }))
+        .menu(menu)
+        .menu_open(view.menu.is_open(&row_id))
+        .menu_focus(view.menu_focus.clone())
+        .on_menu(cx.listener(move |this, _, window, cx| {
+            this.toggle_menu(menu_row.clone(), window, cx);
+        }))
+        // A press outside the popup closes it and is swallowed there, so it does
+        // not also activate the row it landed on.
+        // Not `cx.listener`: a dismissal carries no click event, so the handler
+        // takes the window and the app rather than the four arguments a listener
+        // does. The view is reached through its own handle instead.
+        .on_menu_dismiss({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            }
+        })
+        .into_any_element()
 }
 
 /// Tabs on the left, count and play-all on the right (design §5).

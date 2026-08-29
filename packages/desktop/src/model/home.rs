@@ -355,6 +355,7 @@ mod tests {
                 artists: String::new(),
                 cover_uri: None,
                 duration: None,
+                album_id: None,
             },
             TrackSummary {
                 id: "2".to_string(),
@@ -362,6 +363,7 @@ mod tests {
                 artists: String::new(),
                 cover_uri: None,
                 duration: None,
+                album_id: None,
             },
         ];
 

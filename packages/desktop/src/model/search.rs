@@ -232,6 +232,7 @@ mod tests {
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         }
     }
 

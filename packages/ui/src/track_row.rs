@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, Corner, ElementId, Hsla, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Window, anchored, deferred, div, img, px, svg, white,
+    App, ClickEvent, Corner, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, anchored, deferred, div, img, px, svg, white,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
@@ -173,11 +173,20 @@ pub struct TrackRow {
     /// menu rather than drawn inert, and an empty list means the row offers no
     /// menu at all.
     menu: Vec<TrackMenuItem>,
-    /// Closing the menu because the user pressed somewhere else.
+    /// Closing the menu because the user pressed somewhere else, or pressed
+    /// Escape.
     ///
     /// Separate from [`TrackRow::on_menu`]: the trigger's click is a toggle the
     /// user aimed at, and a press outside is a dismissal they did not.
     on_menu_dismiss: Option<DismissHandler>,
+    /// The focus the open menu takes, so Escape can reach it.
+    ///
+    /// Escape cannot be an action bound at the shell: gpui dispatches from the
+    /// focused element outwards, and a row inside a list is not on that path
+    /// unless something in it holds focus. The handle is the caller's -- it has
+    /// to outlive the frame to be focused on open and released on close, and
+    /// this row is rebuilt every frame.
+    menu_focus: Option<FocusHandle>,
 }
 
 impl TrackRow {
@@ -197,6 +206,7 @@ impl TrackRow {
             on_menu: None,
             menu: Vec::new(),
             on_menu_dismiss: None,
+            menu_focus: None,
         }
     }
 
@@ -278,7 +288,10 @@ impl TrackRow {
     /// something behind the trigger, which is the same rule the trailing
     /// control already follows. A row built without this keeps its duration in
     /// every state.
-    pub fn on_menu(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_menu(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_menu = Some(Rc::new(handler));
         self
     }
@@ -300,9 +313,15 @@ impl TrackRow {
         self
     }
 
-    /// What a press outside the open menu does.
+    /// What a press outside the open menu, or an Escape, does.
     pub fn on_menu_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_menu_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    /// The focus the open menu takes, so Escape reaches it.
+    pub fn menu_focus(mut self, handle: FocusHandle) -> Self {
+        self.menu_focus = Some(handle);
         self
     }
 }
@@ -394,6 +413,7 @@ impl RenderOnce for TrackRow {
         let on_menu = self.on_menu;
         let menu = self.menu;
         let on_menu_dismiss = self.on_menu_dismiss;
+        let menu_focus = self.menu_focus;
         // Derived from the row's own id so two rows in one window do not collide.
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
@@ -543,10 +563,9 @@ impl RenderOnce for TrackRow {
                                                 .text_color(white()),
                                         )
                                         .when(!menu_open, |this| {
-                                            this.opacity(0.).group_hover(
-                                                TRACK_ROW_GROUP,
-                                                |style| style.opacity(1.),
-                                            )
+                                            this.opacity(0.).group_hover(TRACK_ROW_GROUP, |style| {
+                                                style.opacity(1.)
+                                            })
                                         }),
                                 )
                             }),
@@ -588,57 +607,60 @@ impl RenderOnce for TrackRow {
             // means in the layout rather than only in the paint — and the
             // duration slot beside it does not move, because it is pinned to
             // the row's trailing edge by its own reservation.
-            .when_some(trailing, |row, (glyph, glyph_color, hovered_color, control_id)| {
-                row.child(
-                    h_flex()
-                        .id(control_id)
-                        .flex_none()
-                        // Test-only handle on this element's painted bounds. A no-op
-                        // outside `cfg(any(test, feature = "test-support"))`
-                        // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
-                        // never enables the feature, so the app compiles the empty
-                        // branch. It is here because the guarantee this row now makes
-                        // is about a painted *x*, and only a test with a window can
-                        // read one — `cargo test -p ui` has no window at all. It is
-                        // also how *absence* is checkable: an absent control paints
-                        // no bounds for this selector to find.
-                        .debug_selector(move || format!("{selector_id}-trailing"))
-                        .child(
-                            svg()
-                                .path(glyph.path())
-                                .size(HEART)
-                                // The dim controls brighten with the row; the
-                                // liked heart does not, and answers `None`
-                                // above. Written as a colour on the resting
-                                // element and a refinement over it, rather than
-                                // two branches, so a control that does not
-                                // react simply has no refinement.
-                                .text_color(match (hovered_color, menu_open) {
-                                    (Some(hovered), true) => hovered,
-                                    _ => glyph_color,
-                                })
-                                .when_some(
-                                    hovered_color.filter(|_| !menu_open),
-                                    |this, hovered| {
-                                        this.group_hover(TRACK_ROW_GROUP, move |style| {
-                                            style.text_color(hovered)
-                                        })
-                                    },
-                                ),
-                        )
-                        // The cursor and the hover response live here, beside the
-                        // click, rather than on the chain above: a control that
-                        // advertises a click it does not have is a defect, and the
-                        // row is rendered without this callback on every surface
-                        // that has nothing for the control to do.
-                        .when_some(on_trailing_click, |this, handler| {
-                            this.cursor_pointer()
-                                .rounded(theme::RADIUS_S)
-                                .hover(|this| this.bg(tokens.hover_overlay))
-                                .on_click(move |event, window, cx| handler(event, window, cx))
-                        }),
-                )
-            })
+            .when_some(
+                trailing,
+                |row, (glyph, glyph_color, hovered_color, control_id)| {
+                    row.child(
+                        h_flex()
+                            .id(control_id)
+                            .flex_none()
+                            // Test-only handle on this element's painted bounds. A no-op
+                            // outside `cfg(any(test, feature = "test-support"))`
+                            // (`gpui-0.2.2/src/elements/div.rs:704-721`), and `packages/ui`
+                            // never enables the feature, so the app compiles the empty
+                            // branch. It is here because the guarantee this row now makes
+                            // is about a painted *x*, and only a test with a window can
+                            // read one — `cargo test -p ui` has no window at all. It is
+                            // also how *absence* is checkable: an absent control paints
+                            // no bounds for this selector to find.
+                            .debug_selector(move || format!("{selector_id}-trailing"))
+                            .child(
+                                svg()
+                                    .path(glyph.path())
+                                    .size(HEART)
+                                    // The dim controls brighten with the row; the
+                                    // liked heart does not, and answers `None`
+                                    // above. Written as a colour on the resting
+                                    // element and a refinement over it, rather than
+                                    // two branches, so a control that does not
+                                    // react simply has no refinement.
+                                    .text_color(match (hovered_color, menu_open) {
+                                        (Some(hovered), true) => hovered,
+                                        _ => glyph_color,
+                                    })
+                                    .when_some(
+                                        hovered_color.filter(|_| !menu_open),
+                                        |this, hovered| {
+                                            this.group_hover(TRACK_ROW_GROUP, move |style| {
+                                                style.text_color(hovered)
+                                            })
+                                        },
+                                    ),
+                            )
+                            // The cursor and the hover response live here, beside the
+                            // click, rather than on the chain above: a control that
+                            // advertises a click it does not have is a defect, and the
+                            // row is rendered without this callback on every surface
+                            // that has nothing for the control to do.
+                            .when_some(on_trailing_click, |this, handler| {
+                                this.cursor_pointer()
+                                    .rounded(theme::RADIUS_S)
+                                    .hover(|this| this.bg(tokens.hover_overlay))
+                                    .on_click(move |event, window, cx| handler(event, window, cx))
+                            }),
+                    )
+                },
+            )
             .child(
                 // The reservation, and the whole point of it: this box is drawn
                 // whether or not there is a duration, so the control beside it
@@ -689,9 +711,7 @@ impl RenderOnce for TrackRow {
                                     if menu_open {
                                         this.opacity(0.)
                                     } else {
-                                        this.group_hover(TRACK_ROW_GROUP, |style| {
-                                            style.opacity(0.)
-                                        })
+                                        this.group_hover(TRACK_ROW_GROUP, |style| style.opacity(0.))
                                     }
                                 }),
                         )
@@ -711,16 +731,13 @@ impl RenderOnce for TrackRow {
                                 .items_center()
                                 .justify_end()
                                 .cursor_pointer()
-                                .child(
-                                    svg()
-                                        .path(AppIcon::Ellipsis.path())
-                                        .size(HEART)
-                                        .text_color(if menu_open {
-                                            tokens.text_primary
-                                        } else {
-                                            tokens.text_secondary
-                                        }),
-                                )
+                                .child(svg().path(AppIcon::Ellipsis.path()).size(HEART).text_color(
+                                    if menu_open {
+                                        tokens.text_primary
+                                    } else {
+                                        tokens.text_secondary
+                                    },
+                                ))
                                 .when(!menu_open, |this| {
                                     this.opacity(0.)
                                         .group_hover(TRACK_ROW_GROUP, |style| style.opacity(1.))
@@ -765,16 +782,22 @@ impl RenderOnce for TrackRow {
                                             .snap_to_window_with_margin(theme::SPACE_S)
                                             .child(
                                                 div()
-                                                    .when_some(
-                                                        on_menu_dismiss,
-                                                        |this, dismiss| {
-                                                            this.on_mouse_down_out(
-                                                                move |_, window, cx| {
-                                                                    dismiss(window, cx)
-                                                                },
-                                                            )
-                                                        },
-                                                    )
+                                                    .when_some(menu_focus, |this, handle| {
+                                                        this.track_focus(&handle)
+                                                    })
+                                                    .when_some(on_menu_dismiss, |this, dismiss| {
+                                                        let on_escape = Rc::clone(&dismiss);
+                                                        this.on_mouse_down_out(
+                                                            move |_, window, cx| {
+                                                                dismiss(window, cx)
+                                                            },
+                                                        )
+                                                        .on_key_down(move |event, window, cx| {
+                                                            if event.keystroke.key == "escape" {
+                                                                on_escape(window, cx);
+                                                            }
+                                                        })
+                                                    })
                                                     .child(TrackRowMenu::new(menu)),
                                             ),
                                     )
@@ -960,7 +983,10 @@ mod tests {
         assert!(row.cover.is_none());
         assert!(row.duration.is_none());
         assert!(!row.provisional);
-        assert!(row.on_menu.is_none(), "a row offered a menu it was not given");
+        assert!(
+            row.on_menu.is_none(),
+            "a row offered a menu it was not given"
+        );
         assert!(!row.menu_open);
     }
 

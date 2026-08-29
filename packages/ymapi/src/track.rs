@@ -53,7 +53,11 @@ impl From<&Track> for TrackSummary {
             duration: track.duration,
             // The vendor types the id as `u32`; `ContextRef::Album` takes a
             // `u64`, and the widening is lossless.
-            album_id: track.albums.first().and_then(|album| album.id).map(u64::from),
+            album_id: track
+                .albums
+                .first()
+                .and_then(|album| album.id)
+                .map(u64::from),
         }
     }
 }

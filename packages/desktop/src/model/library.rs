@@ -339,6 +339,7 @@ mod tests {
             artists: artists.to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         }
     }
 
@@ -568,6 +569,7 @@ mod tests {
             artists: String::new(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         }
     }
 

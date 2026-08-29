@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
+use gpui::{Animation, AnimationElement, bounce, ease_in_out};
 use gpui::{
     AnimationExt as _, App, ElementId, IntoElement, ParentElement, Pixels, RenderOnce, Styled,
     Window, div, px,
 };
-use gpui::{Animation, AnimationElement, bounce, ease_in_out};
 use gpui_component::{h_flex, v_flex};
 
 use crate::theme;
@@ -155,11 +155,7 @@ impl RenderOnce for SkeletonList {
                 .px(theme::SPACE_S)
                 .gap(theme::SPACE_M)
                 .items_center()
-                .child(Skeleton::block(
-                    TRACK_COVER,
-                    TRACK_COVER,
-                    theme::RADIUS_S,
-                ))
+                .child(Skeleton::block(TRACK_COVER, TRACK_COVER, theme::RADIUS_S))
                 .child(
                     v_flex()
                         .flex_1()

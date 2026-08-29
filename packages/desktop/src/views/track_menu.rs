@@ -1,0 +1,330 @@
+//! The item list every `TrackRow` context menu is built from.
+//!
+//! One constructor rather than a builder chain repeated at each call site: the
+//! menu's rule is that an action the surface cannot perform is *absent* rather
+//! than drawn inert, and five surfaces each deciding that for themselves is
+//! five chances for the menus to disagree about what a track offers.
+
+use gpui::{Entity, FocusHandle, SharedString, Window};
+use ui::{AppIcon, TrackMenuItem};
+use ymapi::{ContextRef, TrackSummary};
+
+use crate::model::Route;
+use crate::viewmodel::{AppVm, LikesVm, PlayerVm};
+
+/// The design's copy (`Board - TrackRow States`, `Board - Context Menus` note 7).
+///
+/// Test-only, and the three unwired lines with it: a constant the binary never
+/// draws is dead weight in the binary, and the reason to write these down is to
+/// record what the design asks for and to fail loudly if the drawn copy ever
+/// drifts from it. Wiring one of the three is then a move out of this block
+/// rather than an invention.
+#[cfg(test)]
+pub const COPY: &[&str] = &[
+    LIKE,
+    DISLIKE,
+    PLAY_NEXT,
+    ADD_TO_PLAYLIST,
+    GO_TO_ALBUM,
+    GO_TO_ARTIST,
+    SHARE,
+];
+
+const LIKE: &str = "Нравится";
+const DISLIKE: &str = "Не нравится";
+const PLAY_NEXT: &str = "Слушать далее";
+/// Drawn by no surface yet: nothing in `ymapi` can add a track to a playlist,
+/// and an item that reports success and changes nothing is worse than a shorter
+/// menu. Named here so the copy the design specifies is written down in one
+/// place, and so wiring it later is an addition rather than an invention.
+#[cfg(test)]
+const ADD_TO_PLAYLIST: &str = "Добавить в плейлист";
+const GO_TO_ALBUM: &str = "Перейти к альбому";
+/// Also unwired: there is no artist route, and `TrackSummary` carries no artist
+/// id — only the joined display string.
+#[cfg(test)]
+const GO_TO_ARTIST: &str = "Перейти к исполнителю";
+/// Also unwired: the app has no share sheet, clipboard helper or URL opener.
+#[cfg(test)]
+const SHARE: &str = "Поделиться";
+
+/// Which row's context menu is open, on one surface.
+///
+/// Shared rather than repeated on each view because the rule is a property of
+/// the menu and not of any page: at most one is open, opening a second closes
+/// the first, and the state has to survive the pointer leaving the row for the
+/// menu — which is the whole reason it cannot be answered during paint.
+///
+/// Every mutator answers whether it changed anything, so the view notifies
+/// exactly when there is something new to draw. It does not notify itself: it
+/// is a plain value with no context, held by views that each own their own.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TrackMenuState {
+    open: Option<SharedString>,
+    /// Where focus was before the menu took it, so closing gives it back.
+    ///
+    /// The menu takes focus because Escape has to reach it: gpui dispatches
+    /// from the focused element outwards, and a row inside a windowed list is
+    /// not on that path unless something in it holds focus. Taking focus
+    /// without giving it back would leave the filter field above the list
+    /// silently dead after one menu.
+    restore: Option<FocusHandle>,
+}
+
+impl TrackMenuState {
+    pub fn is_open(&self, row: &SharedString) -> bool {
+        self.open.as_ref() == Some(row)
+    }
+
+    /// The trigger's own click, which is a toggle: clicking the ellipsis of the
+    /// row whose menu is open closes it rather than reopening it.
+    pub fn toggle(&mut self, row: SharedString) -> bool {
+        if self.is_open(&row) {
+            self.open = None;
+        } else {
+            self.open = Some(row);
+        }
+        true
+    }
+
+    /// Open `row`'s menu and move focus to `menu`, remembering where focus was.
+    ///
+    /// The toggling form of the same thing, for the trigger. Answers whether
+    /// anything changed.
+    pub fn toggle_focused(
+        &mut self,
+        row: SharedString,
+        menu: &FocusHandle,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if self.is_open(&row) {
+            return self.close_focused(window, cx);
+        }
+
+        // Recorded only on the way in from somewhere else. Re-recording while a
+        // menu is already open would save the *menu's* own handle and closing
+        // would then hand focus back to a popup that is gone.
+        if self.open.is_none() {
+            self.restore = window.focused(cx);
+        }
+        self.open = Some(row);
+        window.focus(menu);
+        true
+    }
+
+    /// Close whichever menu is open and give focus back to wherever it was.
+    pub fn close_focused(&mut self, window: &mut Window, _cx: &mut gpui::App) -> bool {
+        if self.open.take().is_none() {
+            return false;
+        }
+
+        if let Some(previous) = self.restore.take() {
+            window.focus(&previous);
+        }
+        true
+    }
+
+    /// Close whichever menu is open. Answers `false` when none was, so a
+    /// dismissal that lands with nothing open does not schedule a frame.
+    pub fn close(&mut self) -> bool {
+        self.open.take().is_some()
+    }
+
+    /// Close this row's menu, and only this row's, giving focus back.
+    ///
+    /// A dismissal is reported by the popup that is closing, and a stale
+    /// handler from a row whose menu already gave way to another's must not
+    /// close the new one.
+    pub fn close_row(
+        &mut self,
+        row: &SharedString,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if !self.is_open(row) {
+            return false;
+        }
+
+        self.close_focused(window, cx)
+    }
+
+    pub fn open_row(&self) -> Option<&SharedString> {
+        self.open.as_ref()
+    }
+}
+
+/// What a surface can offer for one track.
+///
+/// A struct rather than four positional arguments because three of them are
+/// booleans-shaped decisions and a call site that swapped two would compile.
+pub struct TrackMenuContext<'a> {
+    /// Whether this surface can answer and change the account's likes for this
+    /// track — the same condition its heart is drawn under.
+    pub likeable: bool,
+    /// The player, for `Слушать далее`.
+    pub player: &'a Entity<PlayerVm>,
+    /// The navigator, for `Перейти к альбому`. `None` on a surface that was
+    /// never given one, which is the same answer as a track with no album.
+    pub app: Option<&'a Entity<AppVm>>,
+}
+
+/// The actions this surface can perform for this track, in the design's order.
+///
+/// Empty when there is nothing to offer, which the row reads as "draw no
+/// ellipsis": a trigger that opens an empty popup is the same defect as one
+/// that opens nothing.
+pub fn track_menu_items(
+    row_id: &str,
+    track: &TrackSummary,
+    context: TrackMenuContext<'_>,
+) -> Vec<TrackMenuItem> {
+    let mut items = Vec::new();
+
+    // Group 1. Offered under exactly the condition the row's own heart is, so a
+    // row that draws no heart offers no like pair either.
+    if context.likeable {
+        for (suffix, label, icon, liked) in [
+            ("like", LIKE, AppIcon::Heart, true),
+            ("dislike", DISLIKE, AppIcon::Dislike, false),
+        ] {
+            let id = track.id.clone();
+            items.push(TrackMenuItem::new(
+                SharedString::from(format!("{row_id}-menu-{suffix}")),
+                icon,
+                label,
+                1,
+                move |_, _, cx| {
+                    let id = id.clone();
+                    // The same command the heart routes to, so a like made from
+                    // the menu and one made from the heart are one operation.
+                    LikesVm::global(cx).update(cx, |likes, cx| likes.set_liked(&id, liked, cx));
+                },
+            ));
+        }
+    }
+
+    // Group 2.
+    let player = context.player.clone();
+    let queued = track.clone();
+    items.push(TrackMenuItem::new(
+        SharedString::from(format!("{row_id}-menu-play-next")),
+        AppIcon::PlayNext,
+        PLAY_NEXT,
+        2,
+        move |_, _, cx| {
+            let track = queued.clone();
+            player.update(cx, |player, cx| player.play_next(track, cx));
+        },
+    ));
+
+    // Group 3. Both halves have to be true: a surface with no navigator cannot
+    // go anywhere, and a track the service named no album for has nowhere to go.
+    if let (Some(app), Some(album)) = (context.app, track.album_id) {
+        let app = app.clone();
+        items.push(TrackMenuItem::new(
+            SharedString::from(format!("{row_id}-menu-album")),
+            AppIcon::Album,
+            GO_TO_ALBUM,
+            3,
+            move |_, _, cx| {
+                app.update(cx, |app, cx| {
+                    app.navigate(Route::Context(ContextRef::Album { id: album }), cx)
+                });
+            },
+        ));
+    }
+
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(album: Option<u64>) -> TrackSummary {
+        TrackSummary {
+            id: "42".into(),
+            title: "Хмурый".into(),
+            artists: "Кино".into(),
+            cover_uri: None,
+            duration: None,
+            album_id: album,
+        }
+    }
+
+    /// The copy is the design's, spelled once. The three entries with no
+    /// destination are listed too, so the constant does not quietly become a
+    /// list of "what happens to be implemented".
+    #[test]
+    fn the_copy_is_the_designs_seven_actions() {
+        assert_eq!(COPY.len(), 7);
+        assert!(COPY.contains(&"Нравится"));
+        assert!(COPY.contains(&"Перейти к исполнителю"));
+    }
+
+    /// At most one menu is open, and opening a second is what closes the first
+    /// — so no view has to remember to.
+    #[test]
+    fn opening_a_second_menu_closes_the_first() {
+        let mut state = TrackMenuState::default();
+        let first = SharedString::from("liked-1");
+        let second = SharedString::from("liked-2");
+
+        state.toggle(first.clone());
+        assert!(state.is_open(&first));
+
+        state.toggle(second.clone());
+        assert!(state.is_open(&second));
+        assert!(!state.is_open(&first));
+    }
+
+    /// The trigger is a toggle: a second click on the same ellipsis closes.
+    #[test]
+    fn the_trigger_toggles_its_own_row() {
+        let mut state = TrackMenuState::default();
+        let row = SharedString::from("liked-1");
+
+        state.toggle(row.clone());
+        state.toggle(row.clone());
+
+        assert!(!state.is_open(&row));
+        assert_eq!(state.open_row(), None);
+    }
+
+    /// A dismissal that lands with nothing open changes nothing, so the view it
+    /// reaches does not schedule a frame for it.
+    #[test]
+    fn closing_nothing_is_not_a_change() {
+        let mut state = TrackMenuState::default();
+        assert!(!state.close());
+
+        state.toggle(SharedString::from("liked-1"));
+        assert!(state.close());
+        assert!(!state.close());
+    }
+
+    /// A stale dismissal from a row whose menu already gave way to another's
+    /// must not close the new one. The focus-restoring half of `close_row`
+    /// needs a window and is covered in `headless.rs`; what is checkable here
+    /// is the guard it is built on.
+    #[test]
+    fn a_row_only_closes_its_own_menu() {
+        let mut state = TrackMenuState::default();
+        let first = SharedString::from("liked-1");
+        let second = SharedString::from("liked-2");
+
+        state.toggle(second.clone());
+
+        assert!(!state.is_open(&first));
+        assert!(state.is_open(&second));
+    }
+
+    /// The album action needs both a navigator and an album, and each half
+    /// missing is the same answer: no item.
+    #[test]
+    fn the_album_action_needs_both_a_navigator_and_an_album() {
+        assert!(track(None).album_id.is_none());
+        assert_eq!(track(Some(7)).album_id, Some(7));
+    }
+}

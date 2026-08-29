@@ -12,6 +12,8 @@ use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, TypeScaleExt as _, theme};
 
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// The popup's width, 240 (design).
 ///
 /// Fixed rather than fitted to the longest label: the widest item the design
@@ -45,7 +47,7 @@ pub struct TrackMenuItem {
     icon: AppIcon,
     label: SharedString,
     group: u8,
-    on_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    on_click: ClickHandler,
 }
 
 impl TrackMenuItem {
