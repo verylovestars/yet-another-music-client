@@ -11,6 +11,13 @@ pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
 }
 
+mod playlist;
+pub use playlist::Playlist;
+#[cfg(test)]
+pub(crate) fn playlist_copy() -> &'static [&'static str] {
+    playlist::COPY
+}
+
 mod search;
 pub use search::Search;
 #[cfg(test)]

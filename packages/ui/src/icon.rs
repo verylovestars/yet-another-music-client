@@ -9,6 +9,7 @@ use gpui_component::IconNamed;
 /// are hand-authored there because no source draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppIcon {
+    ArrowLeft,
     ArrowRight,
     AudioLines,
     AudioWaveform,
@@ -37,6 +38,7 @@ pub enum AppIcon {
 impl AppIcon {
     /// Every variant, so the resolution test cannot fall behind the enum.
     pub const ALL: &'static [Self] = &[
+        Self::ArrowLeft,
         Self::ArrowRight,
         Self::AudioLines,
         Self::AudioWaveform,
@@ -66,6 +68,7 @@ impl AppIcon {
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         match self {
+            Self::ArrowLeft => "icons/arrow-left.svg",
             Self::ArrowRight => "icons/arrow-right.svg",
             Self::AudioLines => "icons/audio-lines.svg",
             Self::AudioWaveform => "icons/audio-waveform.svg",

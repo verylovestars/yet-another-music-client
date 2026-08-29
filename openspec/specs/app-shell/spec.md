@@ -189,13 +189,25 @@ GPUI has no z-index, so a later sibling paints over an earlier one and there is 
 
 ### Requirement: The rail offers four destinations, with Search second
 
-The rail SHALL offer four destinations in order — Главное, Поиск, Коллекция, Настройки — drawn with the `house`, `search`, `heart` and `settings` icons respectively, matching `Links` in the design (`bsJKD`). The order SHALL be asserted by a test rather than left to inspection: `the_rail_offers_three_destinations_in_the_designed_order` (`packages/desktop/src/model/route.rs:34-39`) asserts the three-element `IN_NAVBAR` slice verbatim (`model/route.rs:17`) and must fail; it SHALL be renamed and re-asserted at four elements in the designed order, and SHALL NOT be loosened into a length check, a set comparison or a `contains` assertion. The rail's geometry SHALL NOT change: four 38 px pills with three 6 px gaps (`packages/ui/src/navbar.rs:103-107`, `:13-17`) still lay out between the rail's 42 px top inset and the account avatar, because the two groups are distributed by `justify_between` rather than clipped — the stale doc note claiming "three items of 38 px with two 6 px gaps" (`navbar.rs:19-24`) is corrected in the same change.
+The rail SHALL offer four destinations in order — Главное, Поиск, Коллекция, Настройки — drawn with
+the `house`, `search`, `heart` and `settings` icons respectively, matching `Links` in the design
+(`bsJKD`). The order SHALL be asserted by a test rather than left to inspection, and that assertion
+SHALL NOT be loosened into a length check, a set comparison or a `contains` assertion. The rail's
+geometry SHALL NOT change: four 38 px pills with three 6 px gaps still lay out between the rail's
+42 px top inset and the account avatar, distributed by `justify_between` rather than clipped.
 
-Reaching Settings from the account menu SHALL continue to work, and both entry points SHALL produce the same showing route and the same rail state. The keyboard shortcut SHALL be a second entry point to Search on the same terms: `OpenSearch` on `cmd-k` / `ctrl-k` (replacing `FocusSearch` on `cmd-f` / `ctrl-f`, `packages/desktop/src/main.rs:33-39`, `:60-63`) SHALL navigate to `Route::Search` and SHALL leave the rail in exactly the state activating the Поиск destination leaves it in — one `AppVm::navigate` for both (`viewmodel/app_vm.rs:27`, `main.rs:182-184`), never a second navigation and never a route the rail disagrees with.
+**The app now has a route that is not a rail destination.** A playlist or album screen is reached
+from content rather than from the rail, and it SHALL NOT add a fifth pill. While such a route is
+showing, exactly one rail pill SHALL still carry the showing rendering: the rail destination the user
+last came from. The rail SHALL NOT go blank, SHALL NOT light two pills, and SHALL NOT light a
+destination the back control disagrees with. This is what `Screen - Playlist` (`Nxmf4`) draws, where
+the Главное pill is lit (`bXRDE`).
 
-Adding the destination is an enum variant plus the shell's existing lookups — `Route::Search` (`model/route.rs:6-13`), `navbar_id` returning `"search"` (`main.rs:238-244`), `navbar_icon` returning `AppIcon::Search`, which already exists and already resolves to `icons/search.svg` (`packages/ui/src/icon.rs:27`, `:82`), and one more arm in `route_outlet` (`main.rs:215-236`) — so no routing table and no second navigation mechanism is introduced.
-
-How a showing destination is drawn is unchanged and is specified by `### Requirement: Rail item states are distinguishable by fill, not by icon colour alone` (`openspec/specs/app-shell/spec.md:91-93`); the rail's width, insets, logo and avatar placement are unchanged and are specified by `### Requirement: Nav rail composition and metrics`.
+Reaching Settings from the account menu SHALL continue to work, and both entry points SHALL produce
+the same showing route and the same rail state. The keyboard shortcut SHALL remain a second entry
+point to Search on the same terms: one `AppVm::navigate` for both, never a second navigation and
+never a route the rail disagrees with. Adding a destination SHALL remain an enum variant plus the
+shell's existing lookups, with no routing table and no second navigation mechanism.
 
 #### Scenario: Four destinations in the designed order
 
@@ -210,18 +222,19 @@ How a showing destination is drawn is unchanged and is specified by `### Require
 - **AND** it is not a length check, a set comparison or a membership assertion
 - **AND** a change that reorders or drops a destination fails it
 
+#### Scenario: A non-rail route is showing
+
+- **WHEN** a playlist or album screen is showing
+- **THEN** the rail still offers exactly four destinations
+- **AND** exactly one pill carries the showing rendering, being the destination the user came from
+- **AND** activating any pill leaves the screen and shows that destination
+
 #### Scenario: Each destination is drawn with its designed glyph
 
 - **WHEN** the rail renders
-- **THEN** Главное, Поиск, Коллекция and Настройки are drawn with `house`, `search`, `heart` and `settings` respectively
-- **AND** the `search` glyph is reached through an `AppIcon` variant, not through a loose asset path
-
-#### Scenario: The rail absorbs the fourth destination without clipping
-
-- **WHEN** the rail renders at any window height at or above the window minimum
-- **THEN** all four pills are laid out at 38 px with 6 px between them
-- **AND** the slack between the destination group and the account avatar is distributed rather than any destination being clipped or hidden
-- **AND** no scroll container and no fade appears in the rail
+- **THEN** Главное, Поиск, Коллекция and Настройки are drawn with `house`, `search`, `heart` and
+  `settings` respectively
+- **AND** the glyph is reached through an `AppIcon` variant, not through a loose asset path
 
 #### Scenario: Search reached from the rail
 
@@ -234,8 +247,17 @@ How a showing destination is drawn is unchanged and is specified by `### Require
 
 - **WHEN** the user presses the search shortcut from any route
 - **THEN** the showing route becomes Search and the Поиск pill takes the showing rendering
-- **AND** the rail state is indistinguishable from the state activating the Поиск destination produces
-- **AND** pressing the shortcut while Search is already showing changes neither the showing route nor the rail state
+- **AND** the rail state is indistinguishable from the state activating the Поиск destination
+  produces
+- **AND** pressing the shortcut while Search is already showing changes neither the showing route nor
+  the rail state
+
+#### Scenario: The rail absorbs the fourth destination without clipping
+
+- **WHEN** the rail renders at any window height at or above the window minimum
+- **THEN** all four pills are laid out at 38 px with 6 px between them
+- **AND** the slack between the destination group and the account avatar is distributed rather than any destination being clipped or hidden
+- **AND** no scroll container and no fade appears in the rail
 
 #### Scenario: Settings reached from the rail
 

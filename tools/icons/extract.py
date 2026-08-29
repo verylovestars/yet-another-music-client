@@ -28,6 +28,7 @@ SPRITE_ICONS = {
     "next_xxs": "skip-forward",
     "settings_xxs": "settings",
     "check_xxs": "check",
+    "arrowLeft_xxs": "arrow-left",
     "arrowRight_xxs": "arrow-right",
     "search_xs": "search",
     "repeat_xs": "repeat",
