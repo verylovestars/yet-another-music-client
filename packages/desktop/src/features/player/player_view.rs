@@ -5,15 +5,17 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render, Size,
     StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, relative, rgba,
     svg,
 };
-use gpui_component::{IconNamed as _, h_flex, v_flex};
-use ui::{AppIcon, TypeScaleExt as _, format_duration, theme};
+use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use ui::{AppIcon, TRACK_ROW_HEIGHT, TypeScaleExt as _, format_duration, theme};
+use ymapi::CoverSize;
 
 use crate::model::{LikedTracks, PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
 use crate::viewmodel::{LikesVm, PlayerVm, SessionVm};
+use crate::windowed::{ItemSizes, reached_end};
 
 /// Copy the design draws for the state with no track loaded (board
 /// "Player bar: состояния").
@@ -48,10 +50,6 @@ const QUEUE_PANEL_WIDTH: Pixels = px(300.);
 /// few, which drew work nobody could reach. Six rows plus a little is as much
 /// as it can show above the bar on the smallest window this app opens.
 const QUEUE_ROWS_MAX_HEIGHT: Pixels = px(320.);
-/// How near the end of the fetched rows a scroll gets before the next page is
-/// asked for. One row's worth, so the next page is in flight before the user
-/// reaches the gap.
-const QUEUE_EXTEND_MARGIN: Pixels = px(60.);
 
 /// The transport bar pinned to the bottom of the window.
 ///
@@ -68,7 +66,30 @@ pub struct Player {
     dragging_volume: Rc<Cell<bool>>,
     /// The queue panel's scroll position. Render-local, like every other scroll
     /// handle in the app: it is meaningless once the panel is gone.
-    queue_scroll: gpui::ScrollHandle,
+    ///
+    /// A windowed list's handle, because the panel's rows are windowed: the
+    /// list handles its own wheel events and derives the visible range from
+    /// this offset. `Deref`s to `ScrollHandle`, so a reset is the same call
+    /// every other surface makes.
+    queue_scroll: VirtualListScrollHandle,
+    /// Item sizes for the queue panel's windowed list, memoised on the row
+    /// count that built them.
+    ///
+    /// One `Size` per row, so rebuilding it in `render` would be a
+    /// queue-length-sized allocation every frame — panel open or not. The memo
+    /// is [`crate::windowed::ItemSizes`], the same one Collection and search
+    /// keep; this list is nothing but rows, so it declares no extras at either
+    /// end.
+    queue_sizes: ItemSizes,
+    /// Test-only: how many queue rows the windowed builder was asked to build
+    /// on the last frame.
+    ///
+    /// Not observable state — nothing reads it but a `#[gpui::test]`, and
+    /// writing it cannot change what anything renders. It exists because the
+    /// window bound is otherwise checkable only by eye, and that is exactly the
+    /// kind of property that regresses silently.
+    #[cfg(test)]
+    queue_built_rows: Rc<Cell<usize>>,
 }
 
 impl Player {
@@ -78,8 +99,18 @@ impl Player {
             progress_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_volume: Rc::new(Cell::new(false)),
-            queue_scroll: gpui::ScrollHandle::new(),
+            queue_scroll: VirtualListScrollHandle::new(),
+            queue_sizes: ItemSizes::default(),
+            #[cfg(test)]
+            queue_built_rows: Rc::new(Cell::new(0)),
         }
+    }
+
+    /// Test-only: how many queue rows the windowed builder was asked for on the
+    /// last frame.
+    #[cfg(test)]
+    pub(crate) fn queue_built_rows(&self) -> usize {
+        self.queue_built_rows.get()
     }
 
     fn toggle_play(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -358,6 +389,15 @@ impl Render for Player {
             PlayState::Playing => AppIcon::Pause,
         };
 
+        // Taken before the tree is built, so the panel's closure borrows
+        // nothing of `self`: the windowed list outlives the frame that made it
+        // and reads its rows back through the ViewModel.
+        let queue_sizes = self
+            .queue_sizes
+            .get(&[], queue.len(), TRACK_ROW_HEIGHT, &[]);
+        let queue_scroll = self.queue_scroll.clone();
+        let vm_handle = self.vm.clone();
+
         v_flex()
             .relative()
             .size_full()
@@ -416,11 +456,17 @@ impl Render for Player {
                     // above was built from, read once for the whole frame:
                     // the panel maps over a page of tracks, so a per-row
                     // global read would be a borrow per row.
-                    &likes,
-                    authenticated && likes.is_loaded(),
+                    Hearts {
+                        liked: &likes,
+                        likeable: authenticated && likes.is_loaded(),
+                    },
+                    queue_sizes,
                     &tokens,
-                    &self.vm,
-                    &self.queue_scroll,
+                    PanelHandles {
+                        vm: &vm_handle,
+                        scroll: &queue_scroll,
+                    },
+                    cx,
                 ))
             })
     }
@@ -849,17 +895,18 @@ fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
 /// The queue panel. An extension beyond the design, which draws the button but
 /// no surface — recorded in this change's `design.md`.
 ///
-/// The row area is bounded and scrolls. It used to lay out one row per queued
-/// track inside `overflow_hidden()` with no scroller, so a play-all over a
-/// liked library drew well over a thousand rows and clipped all but the first
-/// few — work nobody could reach, because clipping is not scrolling.
+/// The row area is bounded, scrolls, and is **windowed**. It used to build one
+/// `TrackRow` per fetched queue entry, so a play-all over a liked library that
+/// paged its way to a few hundred titles laid out a few hundred rows on every
+/// frame the panel was open — the same cost that froze Collection before its
+/// list was windowed. Now the list is `v_virtual_list`, so the per-frame row
+/// count follows the panel's height and not the queue's length.
 ///
 /// `liked` and `likeable` are passed in rather than read here, the way search's
-/// rows take them: this builds one row per fetched queue entry — a page of
-/// them — and reading a ViewModel inside that loop would be a borrow per row.
-/// Both are read once per frame in [`Player::render`], and that read is what
-/// subscribes the bar to them, so an explicit observation beside it would be
-/// dead code.
+/// rows take them: this builds one row per *visible* queue entry and reading a
+/// ViewModel inside that loop would be a borrow per row. Both are read once per
+/// frame in [`Player::render`], and that read is what subscribes the bar to
+/// them, so an explicit observation beside it would be dead code.
 ///
 /// `likeable` is the surface's answer and not the track's: the session is
 /// authenticated **and** the liked set is loaded. Both halves are required
@@ -868,82 +915,106 @@ fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
 /// against a set that is `Idle`, `Loading` or `Failed`. When it does not hold
 /// the control is *absent*, exactly as it is in the bar's own NowPlaying zone
 /// and in search results.
-fn queue_panel(
-    queue: &[ymapi::TrackSummary],
-    upcoming: usize,
-    liked: &LikedTracks,
+/// The two halves of the one condition a queue row's heart is drawn under,
+/// read once per frame in [`Player::render`] and handed down together so the
+/// row builder cannot take one without the other.
+struct Hearts<'a> {
+    liked: &'a LikedTracks,
     likeable: bool,
+}
+
+/// The panel's render-local handles: the ViewModel its controls command, and
+/// the windowed list's own scroll position.
+struct PanelHandles<'a> {
+    vm: &'a Entity<PlayerVm>,
+    scroll: &'a VirtualListScrollHandle,
+}
+
+fn queue_panel(
+    queue: &Rc<[ymapi::TrackSummary]>,
+    upcoming: usize,
+    hearts: Hearts<'_>,
+    sizes: Rc<Vec<Size<Pixels>>>,
     tokens: &theme::Tokens,
-    vm: &Entity<PlayerVm>,
-    scroll: &gpui::ScrollHandle,
+    handles: PanelHandles<'_>,
+    cx: &mut Context<Player>,
 ) -> impl IntoElement + use<> {
-    // These rows are deliberately given no cover, and this is the one surface
-    // in the app that opts out. Every other cover call site is bounded by what
-    // is on screen — Collection windows its list, Home draws six cards, search
-    // about twenty rows — but this list is not windowed: it builds one row per
-    // queued track, so a play-all over the 1369-track liked collection would
-    // ask for 1369 covers in a single frame. The cap on in-flight fetches would
-    // hold the connection count down, but the frame would still allocate a
-    // cache entry and a task per row, which is the cost this change exists to
-    // bound. Covers land here in the change that windows this list, and not
-    // before.
-    let rows: Vec<_> = queue
-        .iter()
-        .map(|track| {
-            let row = ui::TrackRow::new(
-                gpui::SharedString::from(format!("queue-{}", track.id)),
-                track.title.clone(),
-            )
-            .artist(track.artists.clone())
-            .duration(track.duration);
-
-            // These are real service tracks, so they are likeable like any
-            // other — but only on a surface that can act. When it cannot, the
-            // row draws no trailing control at all rather than a heart whose
-            // every click is swallowed.
-            if !likeable {
-                return row.trailing(ui::TrailingControl::Absent);
-            }
-
-            // The one answer to "is this liked", the same one the bar's own
-            // NowPlaying heart and search's rows read, so a track showing in
-            // two places at once cannot disagree with itself. The toggle is a
-            // sibling of the row's activate target rather than a child of it,
-            // which is what keeps liking a queued track from also skipping to
-            // it.
-            let id = track.id.clone();
-
-            row.liked(liked.contains(&track.id))
-                .on_trailing_click(move |_, _, cx| {
-                    let id = id.clone();
-                    LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
-                })
-        })
-        .collect();
+    let PanelHandles { vm, scroll } = handles;
+    let Hearts { liked, likeable } = hearts;
 
     // Three states, not two. The queue holds *ids*; their metadata is fetched
     // when this panel opens, so "no rows" can mean either nothing is queued or
     // the titles have not arrived. Saying `"Очередь пуста"` in the second case
     // would be false about a queue the user just started.
     let empty = upcoming == 0;
-    let waiting = rows.is_empty() && !empty;
+    let waiting = queue.is_empty() && !empty;
 
-    // Titles arrive a page at a time, so reaching the end of what is fetched
-    // asks for the next page rather than showing a gap.
-    let extend = {
-        let vm = vm.clone();
-        let scroll = scroll.clone();
-        move |_: &gpui::ScrollWheelEvent, _: &mut Window, cx: &mut gpui::App| {
-            let reach = -scroll.offset().y;
-            let end = scroll.max_offset().height - QUEUE_EXTEND_MARGIN;
+    // What the list may grow to before it scrolls. Six rows plus a little is as
+    // much as the panel can show above the bar on the smallest window this app
+    // opens; a shorter queue takes only the height it needs, so the panel does
+    // not draw empty space under two rows.
+    let rows_height =
+        px((queue.len() as f32 * f32::from(TRACK_ROW_HEIGHT))
+            .min(f32::from(QUEUE_ROWS_MAX_HEIGHT)));
 
-            if reach >= end {
-                // A no-op once the page is in flight, so a wheel burst costs one
-                // request rather than one per notch.
-                vm.update(cx, |vm, cx| vm.extend_queue(cx));
+    // A liked set the rows can read without a global lookup each. Cloning is a
+    // refcount bump, and it is what lets the closure below outlive this frame.
+    let liked = liked.clone();
+
+    let list = v_virtual_list(
+        cx.entity(),
+        "queue-rows",
+        sizes,
+        move |this, range, _window, cx| {
+            // Read through rather than capture: this closure outlives the frame
+            // that built it, and the queue it should describe is whichever one
+            // is current when it runs.
+            let (rows, upcoming) = {
+                let vm = this.vm.read(cx);
+                (vm.queue(), vm.upcoming_count())
+            };
+
+            // Test-only, and not observable state: the window bound is what
+            // windowing exists to deliver, and nothing else can see it.
+            #[cfg(test)]
+            this.queue_built_rows.set(range.len());
+
+            // The paging trigger, and the whole of it. The visible range is what
+            // the windowing element already computes, for every way of scrolling
+            // — a wheel notch, a trackpad flick, a keyboard, and a scrollbar
+            // drag, which emits no wheel event at all and is why the wheel
+            // listener this replaced was not enough. Expressed in items rather
+            // than pixels, so no margin constant needs tuning.
+            //
+            // Through `cx.defer`: this runs during prepaint, so spawning a
+            // request inline would start work inside the draw phase. The
+            // command's own guard makes a duplicate dispatch from two
+            // consecutive frames harmless — a burst costs one request.
+            if rows.len() < upcoming && reached_end(&range, rows.len()) {
+                let vm = this.vm.clone();
+                cx.defer(move |cx| {
+                    vm.update(cx, |vm, cx| vm.extend_queue(cx));
+                });
             }
-        }
-    };
+
+            range
+                .map(|index| {
+                    // The item count comes from the size vector, which is built
+                    // from the row count in the same frame — but a page can land
+                    // between the two, so a missing row is a possibility rather
+                    // than an impossibility.
+                    let Some(track) = rows.get(index) else {
+                        return div().w_full().h(TRACK_ROW_HEIGHT).into_any_element();
+                    };
+
+                    queue_row(track, &liked, likeable).into_any_element()
+                })
+                .collect::<Vec<_>>()
+        },
+    )
+    .w_full()
+    .h(rows_height)
+    .track_scroll(scroll);
 
     let dismiss = {
         let vm = vm.clone();
@@ -1000,19 +1071,56 @@ fn queue_panel(
                             .child(QUEUE_LOADING),
                     )
                 })
-                .child(
-                    // The bound and the scroller are the whole fix: every row
-                    // built here is reachable, and the title above stays put.
-                    v_flex()
-                        .id("queue-rows")
-                        .w_full()
-                        .max_h(QUEUE_ROWS_MAX_HEIGHT)
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                        .on_scroll_wheel(extend)
-                        .children(rows),
-                )
+                // The windowed list. Drawn only when there is something to
+                // window: a `v_virtual_list` with no items still measures item
+                // zero, and there is no item zero to measure.
+                .when(!queue.is_empty(), |this| this.child(list))
                 // Dismiss on an outside click, matching the account popover.
                 .on_mouse_down_out(dismiss),
         )
+}
+
+/// One queue row: cover, title, artist, duration and the shared heart.
+///
+/// These rows now carry a cover, which the un-windowed list deliberately opted
+/// out of: it built one row per fetched track, so a long queue asked for a
+/// cache entry and a fetch task per row in a single frame. A windowed list
+/// builds only what is on screen, which is the same bound Collection, Home and
+/// search already draw covers under.
+fn queue_row(track: &ymapi::TrackSummary, liked: &LikedTracks, likeable: bool) -> ui::TrackRow {
+    let row = ui::TrackRow::new(
+        gpui::SharedString::from(format!("queue-{}", track.id)),
+        track.title.clone(),
+    )
+    .artist(track.artists.clone())
+    .duration(track.duration)
+    // `Row` (100×100) covers the 40 px box at 2×, the same slot size
+    // Collection's and search's rows ask for, so a track showing in two lists
+    // at once shares one cache entry.
+    .cover(
+        track
+            .cover_uri
+            .as_deref()
+            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+    );
+
+    // These are real service tracks, so they are likeable like any other — but
+    // only on a surface that can act. When it cannot, the row draws no trailing
+    // control at all rather than a heart whose every click is swallowed.
+    if !likeable {
+        return row.trailing(ui::TrailingControl::Absent);
+    }
+
+    // The one answer to "is this liked", the same one the bar's own NowPlaying
+    // heart and search's rows read, so a track showing in two places at once
+    // cannot disagree with itself. The toggle is a sibling of the row's
+    // activate target rather than a child of it, which is what keeps liking a
+    // queued track from also skipping to it.
+    let id = track.id.clone();
+
+    row.liked(liked.contains(&track.id))
+        .on_trailing_click(move |_, _, cx| {
+            let id = id.clone();
+            LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+        })
 }

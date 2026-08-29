@@ -1,11 +1,9 @@
 use std::time::Duration;
 
-use std::rc::Rc;
-
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement as _,
-    Styled, Subscription, Window, div, px, size,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
@@ -19,6 +17,7 @@ use ymapi::{CoverSize, TrackSummary};
 use crate::copy::RETRY;
 use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
+use crate::windowed::{ItemSizes, reached_end};
 
 /// Copy the design draws.
 const TITLE: &str = "Поиск";
@@ -110,42 +109,17 @@ const HEADER_HEIGHT: Pixels = px(84.);
 /// scroll extent would simply drift, which is why it is pinned by a test.
 const FOOTER_HEIGHT: Pixels = px(55.);
 
-/// The windowed list's per-item sizes, and the shape they were built for.
+/// This list's shape, in the form [`ItemSizes`] takes it: a header item, one
+/// item per row, and the footer when there is one.
 ///
-/// The same memo Collection keeps (`views/collection.rs`), for the same reason:
-/// `v_virtual_list` takes one `Size` per item and derives its item count from
-/// the vector's length, so rebuilding it in `render` would be a row-count-sized
-/// allocation every frame — at the ceiling this list can reach, two thousand of
-/// them. Keeping the inputs beside it is what makes the memo checkable.
-///
-/// Not observable state: nothing but the list reads it, and changing it cannot
-/// change what anything else renders, which is why `render` may refresh it.
-#[derive(Default)]
-struct ItemSizes {
-    rows: usize,
-    footer: bool,
-    sizes: Rc<Vec<Size<Pixels>>>,
-}
+/// Named rather than spelled out at the call site, so `render` and the tests
+/// that pin the vector's contents cannot describe different lists.
+fn item_shape(footer: bool) -> (&'static [Pixels], &'static [Pixels]) {
+    const HEADER: &[Pixels] = &[HEADER_HEIGHT];
+    const FOOTER: &[Pixels] = &[FOOTER_HEIGHT];
+    const NONE: &[Pixels] = &[];
 
-impl ItemSizes {
-    /// Sizes for `rows` track rows below the header item, plus the footer when
-    /// there is one — sharing the previous allocation when nothing moved.
-    fn get(&mut self, rows: usize, footer: bool) -> Rc<Vec<Size<Pixels>>> {
-        if self.sizes.is_empty() || self.rows != rows || self.footer != footer {
-            let mut sizes = Vec::with_capacity(rows + 2);
-            sizes.push(size(px(0.), HEADER_HEIGHT));
-            sizes.extend(std::iter::repeat_n(size(px(0.), TRACK_ROW_HEIGHT), rows));
-            if footer {
-                sizes.push(size(px(0.), FOOTER_HEIGHT));
-            }
-
-            self.rows = rows;
-            self.footer = footer;
-            self.sizes = Rc::new(sizes);
-        }
-
-        Rc::clone(&self.sizes)
-    }
+    (HEADER, if footer { FOOTER } else { NONE })
 }
 
 /// A row's activation handler, handed to a test that has no element to click.
@@ -861,7 +835,10 @@ impl Search {
         footer: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let sizes = self.item_sizes.get(rows, footer);
+        let (leading, trailing) = item_shape(footer);
+        let sizes = self
+            .item_sizes
+            .get(leading, rows, TRACK_ROW_HEIGHT, trailing);
         let scroll = self.scroll_handle.clone();
 
         v_virtual_list(
@@ -925,7 +902,7 @@ impl Search {
                 // request inline would start work inside the draw phase. The
                 // command's own guard makes a duplicate dispatch from two
                 // consecutive frames harmless — a burst costs one request.
-                if more.is_available() && range.end + range.len() >= items {
+                if more.is_available() && reached_end(&range, items) {
                     let vm = this.vm.clone();
                     cx.defer(move |cx| {
                         vm.update(cx, |vm, cx| vm.extend(cx));
@@ -1177,6 +1154,10 @@ pub(crate) const COPY: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
+    use gpui::Size;
+
     use super::*;
 
     /// The design draws the chip row at gap 8, which is deliberately not a value
@@ -1237,6 +1218,13 @@ mod tests {
         assert!(theme::TEXT_BODY.leading() <= FOOTER_HEIGHT);
     }
 
+    /// The size vector this list's shape produces, so a test reads as the row
+    /// count and the footer it is really about.
+    fn sizes_for(memo: &mut ItemSizes, rows: usize, footer: bool) -> Rc<Vec<Size<Pixels>>> {
+        let (leading, trailing) = item_shape(footer);
+        memo.get(leading, rows, TRACK_ROW_HEIGHT, trailing)
+    }
+
     /// The vector `v_virtual_list` consumes is one `Size` per item, so
     /// rebuilding it in `render` would be a row-count-sized allocation on every
     /// frame — two thousand of them at the depth this list can reach. Pinned on
@@ -1246,8 +1234,8 @@ mod tests {
     fn the_size_vector_is_not_rebuilt_per_frame() {
         let mut memo = ItemSizes::default();
 
-        let first = memo.get(40, false);
-        let second = memo.get(40, false);
+        let first = sizes_for(&mut memo, 40, false);
+        let second = sizes_for(&mut memo, 40, false);
 
         assert!(
             Rc::ptr_eq(&first, &second),
@@ -1262,13 +1250,13 @@ mod tests {
     fn the_size_vector_is_a_header_every_row_and_an_optional_footer() {
         let mut memo = ItemSizes::default();
 
-        let plain = memo.get(40, false);
+        let plain = sizes_for(&mut memo, 40, false);
         assert_eq!(plain.len(), 41);
         assert_eq!(plain[0].height, HEADER_HEIGHT);
         assert_eq!(plain[1].height, TRACK_ROW_HEIGHT);
         assert_eq!(plain[40].height, TRACK_ROW_HEIGHT);
 
-        let with_footer = memo.get(40, true);
+        let with_footer = sizes_for(&mut memo, 40, true);
         assert!(
             !Rc::ptr_eq(&plain, &with_footer),
             "the footer appearing reused sizes that had no room for it"
@@ -1283,8 +1271,8 @@ mod tests {
     fn an_appended_page_rebuilds_the_size_vector() {
         let mut memo = ItemSizes::default();
 
-        let one_page = memo.get(20, false);
-        let two_pages = memo.get(40, false);
+        let one_page = sizes_for(&mut memo, 20, false);
+        let two_pages = sizes_for(&mut memo, 40, false);
 
         assert!(!Rc::ptr_eq(&one_page, &two_pages));
         assert_eq!(two_pages.len(), 41);
