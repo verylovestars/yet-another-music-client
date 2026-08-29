@@ -124,7 +124,7 @@ A like control SHALL render the `heart` glyph in the surface's dim text colour w
 
 ### Requirement: The control is offered only where a real track and an account are both present
 
-A like control SHALL be rendered on a surface only when that surface holds a service track id and the session is `Authenticated`. It SHALL be offered on `TrackRow`s in Collection's `Треки` tab and in search results, and in the player bar's NowPlaying zone. It SHALL NOT be offered on a row that stands in for content that does not exist, and SHALL NOT be offered in the player's queue panel. When the session is `Anonymous` the control SHALL be removed rather than disabled, dimmed or rendered inert.
+A like control SHALL be rendered on a surface only when that surface holds a service track id, the session is `Authenticated`, and the liked set has loaded — a control that cannot answer or change the account's likes SHALL be absent rather than drawn. It SHALL be offered on `TrackRow`s in Collection's `Треки` tab and in search results, and in the player bar's NowPlaying zone. It SHALL NOT be offered on a row that stands in for content that does not exist, and SHALL NOT be offered in the player's queue panel. When the session is `Anonymous` the control SHALL be removed rather than disabled, dimmed or rendered inert.
 
 #### Scenario: Search results offer the toggle
 
@@ -148,6 +148,13 @@ A like control SHALL be rendered on a surface only when that surface holds a ser
 #### Scenario: An anonymous session sees no like control
 
 - **WHEN** the session is `Anonymous`
-- **THEN** no like control is rendered on any surface
+- **THEN** no like control is rendered on any surface that offers one to an authenticated session
 - **AND** what remains is a removal, not a greyed-out or inert heart
 - **AND** no like or unlike request is issued from any surface
+
+#### Scenario: A liked set that has not answered offers no control
+
+- **WHEN** the session is `Authenticated` and the liked set is unloaded, still loading or failed
+- **THEN** no like control is rendered on the surfaces that offer one
+- **AND** the control appears without a restart once the set loads
+- **AND** no click is accepted and silently discarded in the meantime
