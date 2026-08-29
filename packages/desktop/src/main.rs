@@ -215,7 +215,7 @@ impl AppLayout {
         Self {
             account: cx.new(|cx| AccountMenu::new(app_vm.clone(), window, cx)),
             home: cx.new(|cx| Home::new(player_vm.clone(), cx)),
-            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), cx)),
+            collection: cx.new(|cx| Collection::new(collection_vm, player_vm.clone(), window, cx)),
             search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),

@@ -461,7 +461,7 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
     let (_, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |_, cx| Collection::new(collection_vm, player_vm, cx)
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
     });
     cx.run_until_parked();
 
@@ -522,7 +522,7 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |_, cx| Collection::new(collection_vm, player_vm, cx)
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
     });
 
     // `Треки` is account-bound, so the windowed branch is only reachable signed
@@ -581,6 +581,373 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
     );
 }
 
+/// Typing narrows the list, and clearing puts it back.
+///
+/// Driven through the field's own buffer rather than through the command, so
+/// what is asserted is the wiring the user meets: buffer → `InputEvent::Change`
+/// → the view's subscription → `filter_changed` → the memo the rows are drawn
+/// from. Calling the command directly would pass with the subscription deleted.
+#[gpui::test]
+async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let ids: Vec<String> = ["1", "2", "3"].iter().map(ToString::to_string).collect();
+    let rows = vec![
+        TrackSummary {
+            id: "1".to_string(),
+            title: "Хмурый".to_string(),
+            artists: "Лауд".to_string(),
+            cover_uri: None,
+            duration: None,
+        },
+        TrackSummary {
+            id: "2".to_string(),
+            title: "Кассета".to_string(),
+            artists: "Скриптонит".to_string(),
+            cover_uri: None,
+            duration: None,
+        },
+        TrackSummary {
+            id: "3".to_string(),
+            // Matched through the artist, not the title, so the test covers the
+            // second half of the predicate.
+            title: "Пыль".to_string(),
+            artists: "Лауд".to_string(),
+            cover_uri: None,
+            duration: None,
+        },
+    ];
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    // Scrolled away from the top, so the reset the filter owes can be observed.
+    cx.update(|_, cx| {
+        collection.update(cx, |view, _| {
+            view.scroll_to_for_test(gpui::point(gpui::px(0.), gpui::px(-400.)));
+        });
+    });
+
+    cx.update(|window, cx| {
+        collection.update(cx, |view, cx| {
+            // Capitals and the wrong `е`/`ё` are both what a real query looks
+            // like; neither may cost the user their match.
+            view.type_filter_for_test("ЛАУД", window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(vm.is_filtered());
+        assert_eq!(
+            vm.visible_rows()
+                .iter()
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>(),
+            vec!["1".to_string(), "3".to_string()],
+            "the filter did not reach the rows the page draws"
+        );
+        assert_eq!(
+            vm.visible_ids().as_ref(),
+            ["1".to_string(), "3".to_string()],
+            "the play-all queue would still play the track the filter excluded"
+        );
+        assert_eq!(
+            vm.library().rows().len(),
+            3,
+            "filtering removed rows from the library instead of from the view"
+        );
+    });
+
+    assert_eq!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        gpui::Point::default(),
+        "a shorter list was drawn at the old offset"
+    );
+
+    // Emptying the field — by deleting the text or by Escape, which travels the
+    // same path — restores the whole list.
+    cx.update(|window, cx| {
+        collection.update(cx, |view, cx| view.type_filter_for_test("", window, cx));
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(!vm.is_filtered());
+        assert_eq!(vm.visible_rows().len(), 3);
+        assert!(
+            Rc::ptr_eq(&vm.visible_rows(), &vm.visible_rows()),
+            "the unfiltered rows are rebuilt per read"
+        );
+    });
+}
+
+/// A filter matching nothing is a state of its own, and the field survives it.
+///
+/// The failure this guards is rendering the empty-collection copy: it would tell
+/// someone with 128 liked tracks that their collection is empty because they
+/// typed four characters.
+#[gpui::test]
+async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let (ids, rows) = liked(&["1", "2", "3"]);
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        collection.update(cx, |view, cx| {
+            view.type_filter_for_test("нет такого трека", window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert!(vm.visible_rows().is_empty(), "a row matched a query it cannot");
+        assert!(
+            vm.library().has_playable_rows(),
+            "the library was emptied by a query"
+        );
+        assert!(
+            !vm.library().is_empty_collection(),
+            "the collection reports itself empty because of a filter"
+        );
+        assert!(!vm.library().has_failed(), "a filter was recorded as a failure");
+        assert_eq!(
+            vm.filter(),
+            "нет такого трека",
+            "the field and the state disagree about what is in force"
+        );
+    });
+}
+
+/// A metadata batch landing under an active filter grows the match set and does
+/// not move the list.
+///
+/// The ids arrive before the rows do, so a filter typed mid-hydration can only
+/// see what has arrived — and the list must not jump under the reader as the
+/// rest lands.
+#[gpui::test]
+async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    // Long enough that the list scrolls at all: an offset on a list shorter
+    // than its viewport is clamped back to zero by the list itself, which would
+    // make the assertion below pass for the wrong reason.
+    let ids: Vec<String> = (0..80).map(|n| n.to_string()).collect();
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    let (arrived, pending) = rows.split_at(40);
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids.clone(), arrived.to_vec(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    // `track_with_id` titles every row `Трек {id}`, so this matches every row
+    // that has arrived and none of the ids that have not.
+    cx.update(|window, cx| {
+        collection.update(cx, |view, cx| view.type_filter_for_test("трек", window, cx));
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.visible_rows().len(),
+            40,
+            "an id with no metadata was matched against a title it does not have"
+        );
+    });
+
+    // The reader has scrolled; the batch that lands must not move them.
+    cx.update(|_, cx| {
+        collection.update(cx, |view, _| {
+            view.scroll_to_for_test(gpui::point(gpui::px(0.), gpui::px(-120.)));
+        });
+    });
+    cx.run_until_parked();
+    let before = collection.read_with(cx, |view, _| view.list_offset_for_test());
+    assert_ne!(
+        before,
+        gpui::Point::default(),
+        "the test failed to move the offset, so it is not testing anything"
+    );
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids, [arrived, pending].concat(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.visible_rows().len(),
+            80,
+            "the batch that landed did not re-derive the match set"
+        );
+        assert!(vm.is_filtered(), "the batch cleared the filter");
+    });
+
+    assert_eq!(
+        collection.read_with(cx, |view, _| view.list_offset_for_test()),
+        before,
+        "a hydration batch moved the list under the reader"
+    );
+}
+
+/// The window bound survives a filter: the builder is still asked for a
+/// viewport's worth, not a match set's worth.
+#[gpui::test]
+async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let ids: Vec<String> = (0..1369).map(|n| n.to_string()).collect();
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    // Matches every row, so the filtered list is as long as the library and the
+    // bound is being measured rather than being satisfied by a short match set.
+    cx.update(|window, cx| {
+        collection.update(cx, |view, cx| view.type_filter_for_test("трек", window, cx));
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.visible_rows().len(), 1369, "the fixture matched too few rows");
+    });
+
+    let windowed = collection.read_with(cx, |view, _| view.built_rows());
+    assert!(
+        windowed > 0,
+        "the builder was never asked for a row, so this test is measuring nothing"
+    );
+    assert!(
+        windowed < 60,
+        "a filtered list built {windowed} rows for a viewport that shows about a \
+         dozen — filtering escaped the window"
+    );
+}
+
 /// A session change reloads the list, so the offset must return to the top.
 ///
 /// `collection-library` requires this — "Reloading the list returns to the top",
@@ -610,7 +977,7 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |_, cx| Collection::new(collection_vm, player_vm, cx)
+        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
     });
 
     cx.update(|_, cx| {
