@@ -60,15 +60,23 @@ The selected tab SHALL be observable state owned by the Collection ViewModel, no
 
 ### Requirement: The Tracks tab reads and writes the account's liked tracks through wrapped endpoints only
 
-The `Треки` tab SHALL be populated from the signed-in account's liked tracks. The load SHALL read the account first so the uid the library endpoint is addressed by is known, then fetch the liked track ids, then hydrate their metadata in batches through a batch wrapper rather than one request per track. Removing a like SHALL go through a wrapper over an endpoint the `yandex-music` crate already exposes. No request in this capability SHALL be issued against an endpoint that the crate does not expose, and no endpoint SHALL be invented.
+The `Треки` tab SHALL be populated from the signed-in account's liked tracks. The liked track ids SHALL be read from the `track-likes` capability's state rather than fetched by this capability, so opening Collection issues no second liked-ids request. The load SHALL then hydrate those ids' metadata in batches through a batch wrapper rather than one request per track. Removing a like SHALL be requested through the `track-likes` toggle command, and the row SHALL be removed and restored in response to that capability's events rather than by a mutation this capability owns. No request in this capability SHALL be issued against an endpoint that the `yandex-music` crate does not expose, and no endpoint SHALL be invented.
+
+Everything else in this requirement is unchanged: the account is still read before any uid-addressed endpoint, metadata still arrives in batches reordered to the requested id order, the removal is still optimistic with a restore at the original index, and there is still no undo.
 
 #### Scenario: Load sequence for a signed-in account
 
 - **WHEN** the Collection route opens with the session `Authenticated`
-- **THEN** the ViewModel command reads account status first to learn the uid
-- **AND** it then requests the liked track ids
+- **THEN** the liked track ids come from the `track-likes` state, which read account status first to learn the uid
+- **AND** this capability issues no request for the liked track ids of its own
 - **AND** it then requests track metadata in batches, appending rows in the requested id order as each batch resolves
 - **AND** it does not issue one metadata request per track
+
+#### Scenario: The list waits for the ids rather than racing them
+
+- **WHEN** the Collection route opens while the liked ids are still being fetched
+- **THEN** the tab renders its loading state
+- **AND** the metadata hydration starts when the ids arrive, without a second request for them
 
 #### Scenario: Batch results are reordered to the requested order
 
@@ -79,7 +87,7 @@ The `Треки` tab SHALL be populated from the signed-in account's liked track
 #### Scenario: The like control removes the like
 
 - **WHEN** the user activates the heart on a row in `Треки`
-- **THEN** a wrapper over the crate's liked-track removal endpoint is called for that track id
+- **THEN** the `track-likes` toggle command is invoked for that track id, which calls the wrapper over the crate's liked-track removal endpoint
 - **AND** the row is removed from the list and the count decreases by one
 - **AND** no undo affordance is offered
 
@@ -160,7 +168,9 @@ The count in the actions cluster SHALL be derived from the number of liked track
 
 ### Requirement: Tracks render as full-width TrackRows identical to Home's
 
-Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding [7,10], radius 8, items center`, fill `transparent`, holding a 40×40 cover at radius 6, a meta column `v_flex gap 1` with the title 13/500 `text-primary` above the artist 12/normal `text-tertiary`, then a `heart` icon at 16 `text-tertiary` and the duration 12/normal `text-tertiary`. The row SHALL fill `hover-overlay` on hover. The 40×40 cover SHALL draw the track's own artwork, requested through the `cover-art` capability from the `cover_uri` the row's `TrackSummary` already carries, and SHALL render the placeholder fill at the same size and radius while that artwork is loading, has failed, or was never supplied. Collection SHALL NOT construct a cover URL, choose a cover size, or fetch anything itself. The cover treatment SHALL be identical to the treatment the same widget uses on Home — same widget, same requested size, same fallback; Collection SHALL NOT render covers differently from Home. Covers SHALL NOT change the row's height: `TRACK_ROW_HEIGHT` remains a declared constant and a windowed list is still told each row's size in advance.
+Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding [7,10], radius 8, items center`, fill `transparent`, holding a 40×40 cover at radius 6, a meta column `v_flex gap 1` with the title 13/500 `text-primary` above the artist 12/normal `text-tertiary`, then a `heart-filled` icon at 16 `like-active` and the duration 12/normal `text-tertiary`. The filled red heart is the resting state of every row in this tab, because every row in it is a liked track by construction. The row SHALL fill `hover-overlay` on hover. The cover treatment SHALL be identical to the treatment the same widget uses on Home; Collection SHALL NOT render covers differently from Home.
+
+Everything else in this requirement is unchanged: the geometry, the type scales, the hover fill, the shrink behaviour of a long title, and the identical cover treatment. Only the heart's glyph and colour change, from the outlined `heart` in `text-tertiary` to the solid `heart-filled` in `like-active`.
 
 #### Scenario: Row anatomy
 
@@ -168,8 +178,14 @@ Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding
 - **THEN** the row is `h_flex` with gap 14, padding [7,10], radius 8 and centred items, and spans the full width of the list
 - **AND** the cover is 40×40 at radius 6
 - **AND** the title is 13/500 `text-primary` and the artist is 12/normal `text-tertiary`, stacked `v_flex gap 1`
-- **AND** the `heart` icon is 16 `text-tertiary` and the duration is 12/normal `text-tertiary`
+- **AND** the heart is `heart-filled` at 16 in `like-active` and the duration is 12/normal `text-tertiary`
 - **AND** hovering the row fills it with `hover-overlay`
+
+#### Scenario: Every row in the tab is liked
+
+- **WHEN** any row renders in `Треки`
+- **THEN** its like control is in the liked state
+- **AND** the outlined `heart` glyph appears nowhere in this tab, because a row that is not liked is not in this list
 
 #### Scenario: A long title does not push the duration off the row
 
@@ -180,9 +196,8 @@ Each loaded track SHALL render as a full-width TrackRow: `h_flex gap 14, padding
 #### Scenario: Covers do not diverge from Home
 
 - **WHEN** the same track renders in a Home TrackRow and in a Collection TrackRow
-- **THEN** the cover is rendered the same way in both, by the same widget, at the same requested size
-- **AND** neither screen resolves, sizes or fetches a cover that the other does not
-- **AND** the second screen to draw it is served from the cache rather than issuing a second request
+- **THEN** the cover is rendered the same way in both
+- **AND** neither screen loads a cover image that the other does not
 
 #### Scenario: The cover draws the track's own artwork
 

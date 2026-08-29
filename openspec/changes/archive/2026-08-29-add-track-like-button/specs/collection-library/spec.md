@@ -78,3 +78,21 @@ Everything else in this requirement is unchanged: the geometry, the type scales,
 - **WHEN** the same track renders in a Home TrackRow and in a Collection TrackRow
 - **THEN** the cover is rendered the same way in both
 - **AND** neither screen loads a cover image that the other does not
+
+#### Scenario: The cover draws the track's own artwork
+
+- **WHEN** a loaded track carries a `cover_uri`
+- **THEN** that artwork is requested and drawn inside the 40×40 box, cropped to fill it and clipped to radius 6
+- **AND** Collection passes the `cover_uri` through unmodified
+
+#### Scenario: A row whose cover is absent, loading or failed
+
+- **WHEN** a row has no `cover_uri`, or its cover has not arrived, or its fetch or decode failed
+- **THEN** the 40×40 box renders the placeholder fill
+- **AND** the row's height is `TRACK_ROW_HEIGHT`, the same as every other row
+
+#### Scenario: Only the visible window requests covers
+
+- **WHEN** a collection of many tracks is scrolled
+- **THEN** only the rows the windowed list builds for the current range request covers
+- **AND** the number of covers requested does not grow with the size of the collection

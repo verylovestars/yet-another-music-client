@@ -150,7 +150,9 @@ No play-history endpoint is wrapped, and audio output is a non-goal, so nothing 
 
 ### Requirement: ShelfCard and TrackRow are stateless shared widgets that report intent
 
-`ShelfCard` and `TrackRow` SHALL live in `packages/ui` and SHALL be reusable by other routes. They SHALL take their data through a builder API, report each distinct user intent through its own callback, and hold no ViewModel and no domain state. Their text column SHALL be allowed to shrink, and both SHALL have a hover state. Audio decode and output remain a non-goal, so activating either SHALL set player state through a ViewModel command and SHALL NOT be expected to produce sound.
+`ShelfCard` and `TrackRow` SHALL live in `packages/ui` and SHALL be reusable by other routes. They SHALL take their data through a builder API, report each distinct user intent through its own callback, and hold no ViewModel and no domain state. An intent with no callback attached SHALL render without the affordance that advertises it — no pointer cursor and no hover response on that element — so a control is clickable exactly when it does something. Their text column SHALL be allowed to shrink, and both SHALL have a hover state. Audio decode and output remain a non-goal, so activating either SHALL set player state through a ViewModel command and SHALL NOT be expected to produce sound.
+
+Everything else in this requirement is unchanged: the widgets stay in `packages/ui`, stay free of ViewModels, take data through builders, report each intent separately, shrink their text column and show a hover state. What is added is the rule that an unwired intent renders inert rather than merely unresponsive.
 
 #### Scenario: Widget takes data and returns intent
 
@@ -177,6 +179,19 @@ No play-history endpoint is wrapped, and audio output is a non-goal, so nothing 
 - **WHEN** a user activates the like control inside a track row
 - **THEN** the row's own activation callback does not fire
 - **AND** the two intents are reported through separate callbacks
+
+#### Scenario: An unwired like control is inert
+
+- **WHEN** a `TrackRow` is built with no like callback, as Home's placeholder rows are
+- **THEN** its heart shows no pointer cursor and no hover response
+- **AND** the glyph still renders in its unliked form, so the row's anatomy is unchanged
+- **AND** clicking it does nothing and does not activate the row
+
+#### Scenario: The like control renders two distinct states
+
+- **WHEN** a `TrackRow` is built with its liked flag set, and again with it clear
+- **THEN** the liked form draws `heart-filled` in `like-active` and the unliked form draws `heart` in `text-tertiary`
+- **AND** both occupy the same 16 px box, so the row's layout does not depend on the state
 
 #### Scenario: Long text shrinks instead of overflowing
 

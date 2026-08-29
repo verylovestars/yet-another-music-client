@@ -19,11 +19,28 @@ artists, the 52×52 flat cover placeholder, and the shrink-rather-than-overflow 
 - **AND** both values come from the loaded `TrackSummary`, not from a hard-coded string
 - **AND** the literal strings `"Title"` and `"Artist"` appear nowhere in the player view
 
-#### Scenario: The cover square is a flat placeholder in this change
+#### Scenario: The cover square draws the track's artwork
 
-- **WHEN** a track is loaded
-- **THEN** a 52×52 square at `radius-s` renders to the left of the metadata, filled `#D8D4CC`
-- **AND** no remote image is fetched, even though `TrackSummary::cover_uri` is carried in state
+- **WHEN** a track carrying a `cover_uri` is loaded
+- **THEN** a 52×52 square at `radius-s` renders to the left of the metadata, holding that artwork
+  cropped to fill it and clipped to its radius
+- **AND** the requested size is large enough for 52 px at 2× density
+- **AND** the player view constructs no URL and fetches nothing itself
+
+#### Scenario: The cover square while loading, failed or absent
+
+- **WHEN** a track is loaded whose cover has not arrived, whose fetch or decode failed, or which
+  carries no `cover_uri`
+- **THEN** the 52×52 square renders filled `#D8D4CC`
+- **AND** the fill is the bar's own literal rather than the themed `cover-placeholder` token,
+  because this square sits on a bar that is dark in both themes
+- **AND** no spinner, progress indicator or animation is shown
+
+#### Scenario: The bar's background is unaffected
+
+- **WHEN** a cover is drawn in the square
+- **THEN** the bar's own fill is unchanged
+- **AND** no colour is derived from the artwork
 
 #### Scenario: The like control acts
 

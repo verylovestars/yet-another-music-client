@@ -35,10 +35,12 @@ derive its background from cover artwork.
 
 The NowPlaying zone SHALL render the current track's title and artists from a
 `ymapi::TrackSummary` held by the player's ViewModel. It SHALL NOT render a literal placeholder
-string in place of track metadata. The 52×52 cover square SHALL draw the loaded track's own
-artwork, requested through the `cover-art` capability from the `cover_uri` that same
-`TrackSummary` carries. The bar SHALL still not derive its background from cover artwork: the
-image is confined to the square.
+string in place of track metadata. Its like control SHALL be a live toggle over the account's liked
+tracks, owned by the `track-likes` capability.
+
+Everything else in this requirement is unchanged: the type scales and tokens for the title and
+artists, the 52×52 flat cover placeholder, and the shrink-rather-than-overflow behaviour of the
+300 px zone.
 
 #### Scenario: A loaded track is described
 
@@ -71,12 +73,21 @@ image is confined to the square.
 - **THEN** the bar's own fill is unchanged
 - **AND** no colour is derived from the artwork
 
-#### Scenario: The like control indicates rather than acts
+#### Scenario: The like control acts
 
-- **WHEN** a track is loaded
-- **THEN** a `heart` glyph at 17 in `text-on-dark-dim` renders to the right of the metadata
-- **AND** it carries no click handler, no pointer cursor and no hover affordance, because the
-  API client exposes no like or unlike endpoint
+- **WHEN** a track is loaded and the session is `Authenticated`
+- **THEN** a heart glyph at 17 renders to the right of the metadata — `heart` in `text-on-dark-dim`
+  when the track is not liked, `heart-filled` in `like-active` when it is
+- **AND** it carries a click handler, a pointer cursor and a hover affordance
+- **AND** activating it invokes the `track-likes` toggle command for the loaded track's id
+- **AND** the state it renders comes from the liked-track state, not from a flag the player keeps
+  for itself
+
+#### Scenario: The like control is absent without an account
+
+- **WHEN** a track is loaded and the session is `Anonymous`
+- **THEN** no like control is rendered in the NowPlaying zone
+- **AND** the absence is a removal, not an inert or dimmed heart
 - **AND** no like or unlike request is issued from this surface
 
 #### Scenario: Long metadata shrinks instead of overflowing
@@ -119,6 +130,11 @@ When no track is loaded, the player SHALL render the designed empty state: the t
 `"Выберите трек или включите волну"`, the like control is absent, the play glyph is `play`, both
 time labels read `0:00`, and the progress fill has zero width.
 
+Everything else in this requirement is unchanged: the copy, the tokens, the cover fill and the
+times-and-progress behaviour. What is added is that the like control's absence with no track is now
+one of two reasons it can be absent — the other being an anonymous session — and neither is a
+failure.
+
 #### Scenario: No track is loaded
 
 - **WHEN** the player has no current track
@@ -140,6 +156,15 @@ time labels read `0:00`, and the progress fill has zero width.
 - **WHEN** the empty state renders
 - **THEN** it is not worded as a failure, an error or a missing-content warning
 - **AND** it names what the user can do next
+
+#### Scenario: A missing like control is never explained
+
+- **WHEN** the like control is absent, whether because no track is loaded or because the session is
+  anonymous
+- **THEN** nothing is rendered in its place — no message, no dimmed glyph and no sign-in prompt
+  inside the NowPlaying zone
+- **AND** the route into sign-in that the anonymous session already offers elsewhere is the only
+  one
 
 ### Requirement: The progress row reports position without implying playback
 
