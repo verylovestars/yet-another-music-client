@@ -114,8 +114,16 @@ impl RenderOnce for ShelfCard {
         let tokens = theme::tokens(cx);
         let has_activation = self.on_activate.is_some();
 
+        // Cloned before `.id(..)` consumes it, and formatted only inside the
+        // closure -- which is never called outside a test build, so the string is
+        // never built in the app. `TrackRow` derives its selectors the same way
+        // (`track_row.rs:420`), and for the same reason: only a test with a
+        // window can observe what a widget actually painted.
+        let selector = self.id.clone();
+
         v_flex()
             .id(self.id)
+            .debug_selector(move || format!("{selector}"))
             .flex_none()
             .w(self.width)
             .gap(theme::SPACE_S)

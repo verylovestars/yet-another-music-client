@@ -219,3 +219,17 @@ impl HomeVm {
         }));
     }
 }
+
+#[cfg(test)]
+impl HomeVm {
+    /// Publish a loaded shelf without a network.
+    ///
+    /// The shelf is fetched by `YMApi::authenticated`, which no test has an
+    /// account for, so this is the seam that makes "the shelf holds real
+    /// entities" reachable — the same disposition
+    /// `CollectionVm::apply_batch_for_test` takes, and for the same reason.
+    pub fn load_shelf_for_test(&mut self, entries: Vec<ymapi::ShelfEntry>, cx: &mut Context<Self>) {
+        self.shelf = ShelfState::for_result(Ok(entries));
+        cx.notify();
+    }
+}

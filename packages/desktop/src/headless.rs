@@ -29,7 +29,7 @@ use crate::features::{
 use crate::model::{
     self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, MoreState, PlayState,
     PreferencesStore, RecentState, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState,
-    Session, ShelfState, ThemeMode, WaveState, track_count,
+    Route, Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, LikeChanged, LikeRefused, LikesBackend, LikesVm, PlayerBackend,
@@ -4996,12 +4996,17 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
             title: "Мой плейлист".to_string(),
             subtitle: None,
             cover_uri: Some(fixture_cover_uri("a")),
+            context: Some(ymapi::ContextRef::Playlist {
+                uid: 1,
+                kind: 10,
+            }),
         },
         ymapi::ShelfEntry {
             id: "b".to_string(),
             title: "Второй".to_string(),
             subtitle: Some("Описание".to_string()),
             cover_uri: None,
+            context: None,
         },
     ];
 
@@ -5017,6 +5022,106 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
             "a designed card leaked into a loaded shelf"
         );
     }
+}
+
+/// A real shelf card opens the playlist it stands for.
+///
+/// Home drew these cards from real entities long before it could open one: the
+/// identity was on the wire and the wrapper parsed past it, so cards that looked
+/// like links did nothing. This asserts the click, not the builder — a card
+/// wired through `when_some(entry.context, ..)` is exactly as easy to get wrong
+/// as one wired unconditionally, and only a painted, clicked card tells them
+/// apart.
+///
+/// Both arms are in one test on purpose: the interesting claim is that the two
+/// cards are drawn side by side and behave differently, which two tests holding
+/// one card each cannot state.
+#[gpui::test]
+async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) {
+    let (_unused, _session, player) = home_vm(cx);
+    let app = cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.new(|_| AppVm::new())
+    });
+
+    let (home, cx) = cx.add_window_view({
+        let app = app.clone();
+        move |_, cx| Home::new(app, player, cx)
+    });
+    cx.run_until_parked();
+
+    // Published after construction: `Home::new` loads the shelf itself and an
+    // anonymous session resolves that to the designed six, so seeding before the
+    // view exists would be overwritten by the view's own command.
+    cx.update(|_, cx| {
+        home.update(cx, |home, cx| {
+            home.vm().update(cx, |vm, cx| {
+                vm.load_shelf_for_test(
+                    vec![
+                        ymapi::ShelfEntry {
+                            id: "kDIOy9a8".to_string(),
+                            title: "\u{41f}\u{440}\u{435}\u{43c}\u{44c}\u{435}\u{440}\u{430}".to_string(),
+                            subtitle: None,
+                            cover_uri: None,
+                            context: Some(ContextRef::Playlist {
+                                uid: 692_529_388,
+                                kind: 186_618_111,
+                            }),
+                        },
+                        // The arm `Option<ContextRef>` exists for: a landing
+                        // block is not promised to hold only shapes this app has
+                        // a route for.
+                        ymapi::ShelfEntry {
+                            id: "JykesBEU".to_string(),
+                            title: "\u{414}\u{435}\u{436}\u{430}\u{432}\u{44e}".to_string(),
+                            subtitle: None,
+                            cover_uri: None,
+                            context: None,
+                        },
+                    ],
+                    cx,
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Home,
+            "the shelf moved the route by painting"
+        );
+    });
+
+    // The unidentified card paints, so the shelf is still two cards long. A
+    // shelf silently shortened to what the app can route to would be a worse lie
+    // than a card that opens nothing.
+    assert!(
+        cx.debug_bounds("shelf-JykesBEU").is_some(),
+        "an entry with no identity was dropped from the shelf instead of drawn"
+    );
+
+    click_selector(cx, "shelf-JykesBEU");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Home,
+            "a card with no identity navigated somewhere"
+        );
+    });
+
+    click_selector(cx, "shelf-kDIOy9a8");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Context(ContextRef::Playlist {
+                uid: 692_529_388,
+                kind: 186_618_111,
+            }),
+            "activating a real shelf card did not open the playlist it stands for"
+        );
+    });
 }
 
 /// A failure is a state, and the shelf still has something to draw behind it.

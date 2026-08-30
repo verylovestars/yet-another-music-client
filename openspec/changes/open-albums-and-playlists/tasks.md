@@ -11,12 +11,12 @@ touches behaviour.
 document, not on a response this repository has ever decoded. Both are checked here, and a model
 sized from an unverified shape is treated as worse than no model.
 
-- [ ] 1.1 Re-read `packages/ymapi/fixtures/landing3_personal_playlists.json` and record, for **every**
+- [x] 1.1 Re-read `packages/ymapi/fixtures/landing3_personal_playlists.json` and record, for **every**
       entity in it: its `type`, whether `data.data.kind` and `data.data.uid` are present, and their
       values. Expected from `design.md` decision 1: two entities, both `"type": "personal-playlist"`,
       carrying `186618111 / 692529388` and `163370938 / 692528232`. If any entity lacks either field,
       that is the case `Option<ContextRef>` exists for and it must be named in the test.
-- [ ] 1.2 Confirm `LandingPlaylist` (`packages/ymapi/src/shelf.rs:161-170`) parses exactly `title`,
+- [x] 1.2 Confirm `LandingPlaylist` (`packages/ymapi/src/shelf.rs:161-170`) parses exactly `title`,
       `description` and `cover` today, so `uid` and `kind` are dropped rather than renamed. Record
       the three field names verbatim.
 - [ ] 1.3 **Verify `collection_sync` against the live service** before writing `LibraryEntry`. Use the
@@ -42,42 +42,49 @@ sized from an unverified shape is treated as worse than no model.
       (`openspec/specs/search/spec.md:249`) and it is worth knowing whether that reflects the service
       or only the crate. **If the service does not answer playlists, commit 5 drops the playlist chip
       and keeps the album one, and that is recorded here rather than worked around.**
-- [ ] 1.7 Confirm the three places that name `Tracks` by name, so commit 4 changes each deliberately:
+- [x] 1.7 Confirm the three places that name `Tracks` by name, so commit 4 changes each deliberately:
       `views/collection.rs:337-348` (`has_rows`), `views/collection.rs` item 0's toolbar call, and
       the model test `only_tracks_needs_an_account_and_only_tracks_is_implemented`. Record their line
       numbers as they are on the day the work starts.
+      **Recorded.** Fixture: block `qwyVjdp8` `personal-playlists`, two entities, both
+      `"type": "personal-playlist"` — `kDIOy9a8` / `Премьера` with `kind 186618111`, `uid 692529388`, and
+      `JykesBEU` / `Дежавю` with `kind 163370938`, `uid 692528232`. No entity lacks either field, so
+      the `None` arm is covered by a hand-built entity rather than by the fixture (task 2.3).
+      `LandingPlaylist` parsed exactly `title`, `description`, `cover`. The three `Tracks`-by-name
+      sites are `views/collection.rs:337-348`, item 0's `toolbar(CollectionTab::Tracks, ..)` call,
+      and `model/collection.rs`'s `only_tracks_needs_an_account_and_only_tracks_is_implemented`.
 
 ## 2. Commit 1 — `feat(ymapi): carry the playlist identity through the landing feed`
 
 The smallest real win in the change: Home's shelf cards become openable with no new endpoint.
 
-- [ ] 2.1 Add `uid` and `kind` to `LandingPlaylist` (`packages/ymapi/src/shelf.rs:161-170`), both
+- [x] 2.1 Add `uid` and `kind` to `LandingPlaylist` (`packages/ymapi/src/shelf.rs:161-170`), both
       `#[serde(default)] Option<u64>`, matching the file's existing style — every field on every
       landing wire type is optional, and an entity that cannot be read is skipped rather than fatal.
-- [ ] 2.2 Add `pub context: Option<ContextRef>` to `ShelfEntry` (`shelf.rs:11-27`) and populate it in
+- [x] 2.2 Add `pub context: Option<ContextRef>` to `ShelfEntry` (`shelf.rs:11-27`) and populate it in
       `ShelfEntry::from_entity` (`shelf.rs:211-226`): `Some(ContextRef::Playlist { uid, kind })` when
       both are present, `None` otherwise. Keep `id` — it is still the card's element key for an entry
       that resolved nothing.
-- [ ] 2.3 Unit-test in `shelf.rs`'s existing `mod tests` (`:229-435`), using `Envelope::for_test`
+- [x] 2.3 Unit-test in `shelf.rs`'s existing `mod tests` (`:229-435`), using `Envelope::for_test`
       exactly as the neighbouring tests do: an entity with both fields resolves a `ContextRef`; an
       entity with one of them resolves `None`; an entity with neither resolves `None` and is still
       returned rather than dropped.
-- [ ] 2.4 Add a fixture-backed test in `packages/desktop` (the crate that has `serde_json`) following
+- [x] 2.4 Add a fixture-backed test in `packages/desktop` (the crate that has `serde_json`) following
       `model/playlist.rs:157-206`: deserialise `landing3_personal_playlists.json`, reduce it, and
       assert the identities recorded in task 1.1 verbatim. This is the test that would have caught
       the original omission.
-- [ ] 2.5 Wire Home: in `shelf_section` (`packages/desktop/src/views/home.rs:305-355`), give a card
+- [x] 2.5 Wire Home: in `shelf_section` (`packages/desktop/src/views/home.rs:305-355`), give a card
       whose entry carries a context the same `.on_activate` the recent rail already has
       (`home.rs:509-517`) — `app.navigate(Route::Context(context), cx)`. `Home` does not currently
       hold `Entity<AppVm>` in `shelf_section`'s reach; pass it the way `recent_section` already
       receives it rather than adding a second navigator.
-- [ ] 2.6 Leave the six `DESIGNED_CARDS` (`home.rs:341-354`) with no activation and
+- [x] 2.6 Leave the six `DESIGNED_CARDS` (`home.rs:341-354`) with no activation and
       `provisional(true)`. Verify by review that no branch gives them one.
-- [ ] 2.7 Headless test in `packages/desktop/src/headless.rs`, in the Home section (`:4781-5205`):
+- [x] 2.7 Headless test in `packages/desktop/src/headless.rs`, in the Home section (`:4781-5205`):
       a shelf built from entries that carry contexts navigates to the right route on activation, and
       an entry with no context navigates nowhere. Follow the fixture shape of
       `collections_renders_in_both_session_states` (`headless.rs:472-528`).
-- [ ] 2.8 `cargo clippy --workspace -- -D warnings` and `cargo test --workspace` clean. Commit.
+- [x] 2.8 `cargo clippy --workspace -- -D warnings` and `cargo test --workspace` clean. Commit.
 
 ## 3. Commit 2 — `feat(ui): give the shelf card hover, a play control and a second intent`
 
@@ -96,6 +103,10 @@ of them in this commit.
       36 px, filled `tokens.cover_scrim`, glyph `AppIcon::Play` in `white()`, inset from the cover's
       lower-left by the design's 8 px. It is an `absolute()` child of a `relative()` cover box —
       there is no z-index, so its position in the child order is what puts it over the artwork.
+- [x] 3.5a **Done early, in commit 1.** `ShelfCard`'s *root* gained `.debug_selector(move || format!("{selector}"))`
+      derived from its own `ElementId`, exactly as `TrackRow` derives its own (`track_row.rs:420`).
+      Commit 1 claims a card opens a route, and without a selector no test can click one — a commit
+      whose claim cannot be tested is not a commit. The play control's own selector is still 3.5.
 - [ ] 3.5 Give the control `.debug_selector(|| format!("{id}-play"))`, per `design.md` decision 12 and
       the precedent at `track_row.rs:631,739`.
 - [ ] 3.6 Underline the title on card hover via `group_hover` (design note 2). Only when the card is
