@@ -9203,354 +9203,12 @@
                   ]
                 },
                 {
-                  "type": "frame",
-                  "id": "DreDr",
-                  "x": 806,
-                  "y": 48,
+                  "id": "n1333",
+                  "type": "ref",
+                  "ref": "fmwgS",
                   "name": "Context Menu",
-                  "width": 240,
-                  "fill": "$bg-surface",
-                  "cornerRadius": "$radius-xl",
-                  "stroke": "$border-hairline",
-                  "strokeWidth": 1,
-                  "strokeAlignment": "inner",
-                  "effect": {
-                    "type": "shadow",
-                    "shadowType": "outer",
-                    "color": "#00000033",
-                    "offset": {
-                      "x": 0,
-                      "y": 10
-                    },
-                    "blur": 28
-                  },
-                  "layout": "vertical",
-                  "gap": 2,
-                  "padding": "$space-xs",
-                  "children": [
-                    {
-                      "type": "frame",
-                      "id": "HANgC",
-                      "name": "Item Нравится",
-                      "width": "fill_container",
-                      "fill": "$hover-overlay",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "OnkZW",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "heart",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "bFGJm",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Нравится",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "CsHF9",
-                      "name": "Item Не нравится",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "k4UuoI",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "heart-off",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "iYPqZ",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Не нравится",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "jhdFZ",
-                      "name": "Divider Pad",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "padding": [
-                        3,
-                        "$space-s"
-                      ],
-                      "children": [
-                        {
-                          "type": "rectangle",
-                          "id": "KOZZo",
-                          "name": "Divider",
-                          "fill": "$divider",
-                          "width": "fill_container",
-                          "height": 1
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "JeM1M",
-                      "name": "Item Слушать далее",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "S5iEg9",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "list-start",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "xx4KO",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Слушать далее",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "UoUqX",
-                      "name": "Item Добавить в плейлист",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "j4WTcH",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "list-plus",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "CHmC9",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Добавить в плейлист",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "J0Y8mg",
-                      "name": "Divider Pad",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "padding": [
-                        3,
-                        "$space-s"
-                      ],
-                      "children": [
-                        {
-                          "type": "rectangle",
-                          "id": "o0ZDBV",
-                          "name": "Divider",
-                          "fill": "$divider",
-                          "width": "fill_container",
-                          "height": 1
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "dyfsP",
-                      "name": "Item Перейти к альбому",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "kX1jV",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "disc-3",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "YAlND",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Перейти к альбому",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "B4ymY",
-                      "name": "Item Перейти к исполнителю",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "EyQ8j",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "mic-vocal",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "W3LRo",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Перейти к исполнителю",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "XTseq",
-                      "name": "Divider Pad",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "padding": [
-                        3,
-                        "$space-s"
-                      ],
-                      "children": [
-                        {
-                          "type": "rectangle",
-                          "id": "r8ppLF",
-                          "name": "Divider",
-                          "fill": "$divider",
-                          "width": "fill_container",
-                          "height": 1
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "ej8f6",
-                      "name": "Item Поделиться",
-                      "width": "fill_container",
-                      "fill": "$transparent",
-                      "cornerRadius": "$radius-m",
-                      "gap": "$space-s",
-                      "padding": [
-                        "$space-xs",
-                        "$space-s"
-                      ],
-                      "alignItems": "center",
-                      "children": [
-                        {
-                          "type": "icon",
-                          "id": "A8EisL",
-                          "name": "Icon",
-                          "width": 16,
-                          "height": 16,
-                          "icon": "share-2",
-                          "library": "lucide",
-                          "fill": "$text-secondary"
-                        },
-                        {
-                          "type": "text",
-                          "id": "RcyBI",
-                          "name": "Text",
-                          "fill": "$text-primary",
-                          "content": "Поделиться",
-                          "lineHeight": 1.35,
-                          "fontFamily": "$font-ui",
-                          "fontSize": 13,
-                          "fontWeight": "normal"
-                        }
-                      ]
-                    }
-                  ]
+                  "x": 806,
+                  "y": 48
                 }
               ]
             }
@@ -11307,6 +10965,76 @@
         },
         {
           "type": "frame",
+          "id": "gcUpj",
+          "name": "Track Menu Row",
+          "width": "fill_container",
+          "gap": "$space-m",
+          "children": [
+            {
+              "type": "frame",
+              "id": "W9QQK",
+              "name": "State TRACK ROW «⋯» (меню трека)",
+              "width": "fill_container",
+              "fill": "$bg-surface",
+              "cornerRadius": "$radius-l",
+              "layout": "vertical",
+              "gap": "$space-m",
+              "padding": "$space-m",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "WSfq3",
+                  "name": "Label",
+                  "fill": "$text-tertiary",
+                  "content": "TRACK ROW «⋯» (меню трека — базовый паттерн, компонент ContextMenu / TrackRow)",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "frame",
+                  "id": "XLYpi",
+                  "name": "Stage",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 6,
+                  "alignItems": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "z3Wkxz",
+                      "name": "Trigger",
+                      "width": 22,
+                      "height": 22,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "vQRJt",
+                          "name": "More Icon",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "ellipsis",
+                          "library": "lucide",
+                          "fill": "$text-primary"
+                        }
+                      ]
+                    },
+                    {
+                      "id": "vlCfD",
+                      "type": "ref",
+                      "ref": "fmwgS",
+                      "name": "Context Menu"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
           "id": "g8BDd",
           "name": "Menus Row",
           "width": "fill_container",
@@ -12405,6 +12133,370 @@
               "lineHeight": 1.5,
               "fontFamily": "$font-ui",
               "fontSize": 11,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "text",
+              "id": "FsMbQ",
+              "name": "Note",
+              "fill": "$text-secondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "7. Трек (TrackRow «⋯»): Нравится / Не нравится · Слушать далее / Добавить в плейлист · Перейти к альбому / Перейти к исполнителю · Поделиться. Первый пункт показан в hover. Меню вынесено в компонент ContextMenu / TrackRow — этот же инстанс стоит в Board - TrackRow States (MENU OPEN); триггер в ряду — «⋯» в ячейке длительности, в открытом состоянии $text-primary.",
+              "lineHeight": 1.5,
+              "fontFamily": "$font-ui",
+              "fontSize": 11,
+              "fontWeight": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "fmwgS",
+      "x": 340,
+      "y": 5358,
+      "name": "ContextMenu / TrackRow",
+      "reusable": true,
+      "width": 240,
+      "fill": "$bg-surface",
+      "cornerRadius": "$radius-xl",
+      "stroke": "$border-hairline",
+      "strokeWidth": 1,
+      "strokeAlignment": "inner",
+      "effect": {
+        "type": "shadow",
+        "shadowType": "outer",
+        "color": "#00000033",
+        "offset": {
+          "x": 0,
+          "y": 10
+        },
+        "blur": 28
+      },
+      "layout": "vertical",
+      "gap": 2,
+      "padding": "$space-xs",
+      "children": [
+        {
+          "type": "frame",
+          "id": "LPHbK",
+          "name": "Item Нравится",
+          "width": "fill_container",
+          "fill": "$hover-overlay",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "aEbkZ",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "heart",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "kAr6g",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Нравится",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "P7TSj",
+          "name": "Item Не нравится",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "jk2Hi",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "heart-off",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "Z3wnC",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Не нравится",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "xgF8g",
+          "name": "Divider Pad",
+          "width": "fill_container",
+          "layout": "vertical",
+          "padding": [
+            3,
+            "$space-s"
+          ],
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "n16nct",
+              "name": "Divider",
+              "fill": "$divider",
+              "width": "fill_container",
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "OQLu0",
+          "name": "Item Слушать далее",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "HAKoU",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "list-start",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "ZRc0d",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Слушать далее",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "iMU3R",
+          "name": "Item Добавить в плейлист",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "SZWoQ",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "list-plus",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "Yet7f",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Добавить в плейлист",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "OIJLM",
+          "name": "Divider Pad",
+          "width": "fill_container",
+          "layout": "vertical",
+          "padding": [
+            3,
+            "$space-s"
+          ],
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "cCrVS",
+              "name": "Divider",
+              "fill": "$divider",
+              "width": "fill_container",
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "mUbV1",
+          "name": "Item Перейти к альбому",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "UkpZE",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "disc-3",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "TC4we",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Перейти к альбому",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "dQaXL",
+          "name": "Item Перейти к исполнителю",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "b92hUB",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "mic-vocal",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "iURQj",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Перейти к исполнителю",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "B7jMO9",
+          "name": "Divider Pad",
+          "width": "fill_container",
+          "layout": "vertical",
+          "padding": [
+            3,
+            "$space-s"
+          ],
+          "children": [
+            {
+              "type": "rectangle",
+              "id": "nBTSA",
+              "name": "Divider",
+              "fill": "$divider",
+              "width": "fill_container",
+              "height": 1
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "EVwgV",
+          "name": "Item Поделиться",
+          "width": "fill_container",
+          "fill": "$transparent",
+          "cornerRadius": "$radius-m",
+          "gap": "$space-s",
+          "padding": [
+            "$space-xs",
+            "$space-s"
+          ],
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "fWpjZ",
+              "name": "Icon",
+              "width": 16,
+              "height": 16,
+              "icon": "share-2",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "ItpRr",
+              "name": "Text",
+              "fill": "$text-primary",
+              "content": "Поделиться",
+              "lineHeight": 1.35,
+              "fontFamily": "$font-ui",
+              "fontSize": 13,
               "fontWeight": "normal"
             }
           ]
