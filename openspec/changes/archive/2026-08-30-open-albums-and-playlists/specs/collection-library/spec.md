@@ -83,9 +83,9 @@ URL, name a host, name a path segment, or hold the account's user id. The user i
 addressed by SHALL stay inside `ymapi`; it SHALL NOT be added to the account summary and SHALL NOT be
 exposed by any accessor.
 
-Each tab's content SHALL be obtained in the smallest number of requests the service permits, and the
-ids the service returns SHALL be turned into drawable entries by a batch request rather than one
-request per entry.
+Each tab's content SHALL be obtained in the smallest number of requests the service permits. The
+number of requests SHALL NOT grow with the number of entries: an endpoint that returns only ids
+SHALL NOT be used where the same endpoint can return the entries whole.
 
 Each entry SHALL reduce to exactly four things — the entity's identity, a title, an optional subtitle
 and an optional cover URI — and SHALL be the same reduced type for an album as for a playlist. The
@@ -98,11 +98,12 @@ subtitle's wording is decided where the entry is reduced, not where it is drawn.
 - **AND** no string containing a host, a path segment or a user id exists in `packages/desktop`
 - **AND** the account summary carries no user id
 
-#### Scenario: Ids become cards without a fan-out per card
+#### Scenario: A library loads without a fan-out per card
 
 - **WHEN** a library of many albums or playlists loads
 - **THEN** the number of requests does not grow with the number of entries
 - **AND** no request is issued per entry
+- **AND** no second request is issued to turn an id into something drawable
 
 #### Scenario: One reduced type
 

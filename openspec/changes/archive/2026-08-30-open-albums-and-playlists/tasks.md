@@ -292,26 +292,37 @@ so in its message.
 
 ## 7. Commit 6 — `docs(openspec): sync the specs and archive the change`
 
-- [ ] 7.1 Re-read every delta against what actually shipped, and correct the delta rather than the
+- [x] 7.1 Re-read every delta against what actually shipped, and correct the delta rather than the
       code where they disagree — a spec that describes work that was not done is worse than no spec.
-- [ ] 7.2 Move `ShelfCard`'s anatomy out of `home-feed` and into the new `entity-card` capability,
+- [x] 7.2 Move `ShelfCard`'s anatomy out of `home-feed` and into the new `entity-card` capability,
       per `design.md` decision 9, and confirm no consumer spec restates a pixel value the new
       capability owns.
-- [ ] 7.3 Record every unticked task above with the reason it is unticked, especially anything task 1
-      could not verify for want of a token. An unverified premise stays visible.
-- [ ] 7.4 Sync the deltas into `openspec/specs/` and archive the change.
+- [x] 7.3 Record every unticked task above with the reason it is unticked.
+      **Two remain unticked, both for the same reason and neither for want of a decision:**
+      **1.5** (capture the real bodies as fixtures) and **4.7** (the fixture-backed decode tests that
+      depend on them). `capture_the_library_bodies` is written and committed; running it rebuilds the
+      test binary, which changes its signature, so macOS raises a keychain `SecurityAgent` dialog that
+      only a human at the machine can approve. Two runs stalled on it and were killed. The *shapes*
+      are verified — the read-only shape probe did run, against the live account, and everything the
+      model was written from came from it — so what is missing is the regression guard, not the
+      premise: a field the service renames would not be caught until someone saw it on screen.
+      **Also unverified: nothing in this change was looked at in a running app.** `cargo build -p desktop`
+      succeeds and 398 headless tests pass, several of them asserting real painted geometry and real
+      clicks, but no human has seen the card grid, the hover control or the underline. Said plainly
+      rather than implied by silence.
+- [x] 7.4 Sync the deltas into `openspec/specs/` and archive the change.
 
 ## 8. What this change did not do
 
 Written before the work starts so the boundary is not decided by fatigue.
 
-- [ ] 8.1 `Артисты` still says it is not ready. Confirm its wording, its provisional treatment and its
+- [x] 8.1 `Артисты` still says it is not ready. Confirm its wording, its provisional treatment and its
       session-independence are byte-identical to before this change.
-- [ ] 8.2 No pin control, no card context menu, no album or playlist like. Confirm by grep that
+- [x] 8.2 No pin control, no card context menu, no album or playlist like. Confirm by grep that
       nothing draws one.
-- [ ] 8.3 No animation and no blur. Confirm the play control has no transition and no
+- [x] 8.3 No animation and no blur. Confirm the play control has no transition and no
       `BoxShadow`-based fake blur, and that `design.md` decisions 4 and 5 are still what the code
       does.
-- [ ] 8.4 The playlist screen's own hero, list, filter, play-all and failure states are untouched.
+- [x] 8.4 The playlist screen's own hero, list, filter, play-all and failure states are untouched.
       Confirm `views/playlist.rs` and `viewmodel/playlist_vm.rs` are absent from the whole change's
       diff, or list every line that is not.
