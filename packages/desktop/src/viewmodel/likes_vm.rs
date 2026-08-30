@@ -217,6 +217,9 @@ impl LikesVm {
 
     /// Command: like the track if it is not liked, unlike it if it is.
     ///
+    /// The row's heart, which is one control with two states. The menu's named
+    /// pair goes through [`LikesVm::set_liked`] instead.
+    ///
     /// The whole mutation happens before the first await — flip, notify, emit,
     /// *then* spawn — so the heart answers in the frame the click happened in
     /// rather than a round trip later. The task is keyed by the track id, so
@@ -237,6 +240,26 @@ impl LikesVm {
     /// gap needs a request id or a sequence number the service echoes back,
     /// which does not exist yet.
     pub fn toggle(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        // What the click asks for, which is the opposite of what is true now.
+        let liked = !self.state.contains(track_id);
+        self.set_liked(track_id, liked, cx);
+    }
+
+    /// Command: make the track liked, or make it not liked.
+    ///
+    /// The direction-taking form of [`LikesVm::toggle`], which the track menu
+    /// needs: `Нравится` and `Не нравится` are two named outcomes the user
+    /// picked off a list, not one control activated twice, and a menu item that
+    /// undid the state it names would be a lie about what it does.
+    ///
+    /// Already in the asked-for state is a no-op, because `with`/`without`
+    /// answer `None` when nothing would change — which is what makes
+    /// `Нравится` on an already-liked track leave it liked.
+    ///
+    /// Everything the doc comment on [`LikesVm::toggle`] says about ordering,
+    /// cancellation and the end-to-end gap applies here, because that method is
+    /// this one with the direction computed.
+    pub fn set_liked(&mut self, track_id: &str, liked: bool, cx: &mut Context<Self>) {
         // A task that finished does not remove itself from `tasks` — dropping
         // the `Task` from inside the closure it is running in would cancel
         // that closure mid-execution. Draining here instead means the map
@@ -248,9 +271,6 @@ impl LikesVm {
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             return;
         };
-
-        // What the click asks for, which is the opposite of what is true now.
-        let liked = !self.state.contains(track_id);
 
         // `removed` is kept for the refusal path only: putting the id back at
         // its own index is the difference between a revert and a reorder, and on

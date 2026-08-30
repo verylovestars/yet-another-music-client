@@ -1,22 +1,23 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState, FilterChip,
-    LoadingLine, PROVISIONAL_NOTE, SKELETON_ROWS, PageContainer, PageContent, PageHeader, PillButton,
-    SEARCH_PLACEHOLDER, SearchField, ShelfCard, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
-    TrailingControl, TypeScaleExt as _, theme,
+    LoadingLine, PROVISIONAL_NOTE, PageContainer, PageContent, PageHeader, PillButton,
+    SEARCH_PLACEHOLDER, SKELETON_ROWS, SearchField, ShelfCard, SkeletonList, TRACK_ROW_HEIGHT,
+    TrackRow, TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 // The failure detail is shared: the remedy is the same on every surface that
 // can fail, so `copy.rs` owns the sentence and this view names it locally.
+use super::{TrackMenuContext, TrackMenuState, track_menu_items};
 use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
 use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
@@ -143,6 +144,10 @@ type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 /// the ViewModel.
 pub struct Search {
     vm: Entity<SearchVm>,
+    /// The focus an open row menu takes, so Escape reaches it.
+    menu_focus: FocusHandle,
+    /// Which result row's context menu is open.
+    menu: TrackMenuState,
     history: Entity<SearchHistoryVm>,
     input: Entity<InputState>,
     /// Where an activated result goes. Search does not decide what playing
@@ -262,6 +267,8 @@ impl Search {
         });
 
         Self {
+            menu: TrackMenuState::default(),
+            menu_focus: cx.focus_handle(),
             vm,
             history,
             input,
@@ -381,9 +388,8 @@ impl Search {
             // coming. It covers the debounce wait as well as the request, so
             // the block does not blink between keystrokes.
             SearchState::Pending => {
-                children.push(
-                    SkeletonList::new("search-skeleton", SKELETON_ROWS).into_any_element(),
-                );
+                children
+                    .push(SkeletonList::new("search-skeleton", SKELETON_ROWS).into_any_element());
             }
 
             // Unreachable in practice: `render` routes the results state to the
@@ -613,6 +619,11 @@ impl Search {
                     artists: artist.clone(),
                     cover_uri: cover_uri.clone(),
                     duration: duration_ms.map(Duration::from_millis),
+                    // History persists what a row draws, and a row draws no
+                    // album. Replayed entries therefore offer no album
+                    // action, which is the same answer as for a track the
+                    // service returned without one.
+                    album_id: None,
                 };
 
                 player.update(cx, |player, cx| player.play_track(track, cx));
@@ -720,64 +731,93 @@ impl Search {
         query: Option<&str>,
         liked: bool,
         likeable: bool,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let player = self.player.clone();
         let history = self.history.clone();
         let query = query.map(str::to_string);
 
-        let row = TrackRow::new(
-            SharedString::from(format!("search-{}", track.id)),
-            track.title.clone(),
-        )
-        .artist(track.artists.clone())
-        .duration(track.duration)
-        // The same widget, the same requested size and the same resolved
-        // URL Collection uses, so a track already seen there is a cache hit
-        // here rather than a second fetch of the same artwork.
-        .cover(
-            track
-                .cover_uri
-                .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
-        )
-        // A guest's results are not a dead end: activation hands the track
-        // to the player, which then reads the real limit for this session
-        // and offers sign-in if one applies. Search itself never refuses.
-        .on_activate({
-            let track = track.clone();
+        let row_id = SharedString::from(format!("search-{}", track.id));
+        // No navigator: Search was never given one, so it offers no album
+        // action — the same answer as a track the service named no album for.
+        // Wiring it would mean handing this screen an `AppVm`, which is a
+        // change to what Search is rather than to what its rows offer.
+        let menu = track_menu_items(
+            &row_id,
+            track,
+            TrackMenuContext {
+                likeable,
+                player: &self.player,
+                app: None,
+            },
+        );
+        let menu_row = row_id.clone();
+        let dismiss_row = row_id.clone();
+        let open = self.menu.is_open(&row_id);
+        let menu_focus = self.menu_focus.clone();
+        let view = cx.entity();
+        let toggle_view = view.clone();
 
-            move |_, _, cx| {
-                // An activation is the strongest available evidence that
-                // the query was the one the user meant, so it commits the
-                // track and the query that produced it.
-                let entry = SearchHistoryEntry::Track {
-                    id: track.id.clone(),
-                    title: track.title.clone(),
-                    artist: track.artists.clone(),
-                    cover_uri: track.cover_uri.clone(),
-                    duration_ms: track
-                        .duration
-                        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
-                };
-                let query = query.clone();
-
-                history.update(cx, |history, cx| {
-                    history.record(entry, cx);
-                    if let Some(text) = query {
-                        history.record(SearchHistoryEntry::Query { text }, cx);
-                    }
-                });
-
-                // One command: the metadata the row already has goes up
-                // immediately, and the same call resolves the limit and the
-                // stream behind it. The limit reaches the session from
-                // there, so its notice describes this track rather than the
-                // session in general — and one activation costs one fetch,
-                // not two.
+        let row = TrackRow::new(row_id, track.title.clone())
+            .menu(menu)
+            .menu_open(open)
+            .on_menu(move |_, window, cx| {
+                let row = menu_row.clone();
+                toggle_view.update(cx, |this, cx| this.toggle_menu(row, window, cx));
+            })
+            .on_menu_dismiss(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            })
+            .menu_focus(menu_focus)
+            .artist(track.artists.clone())
+            .duration(track.duration)
+            // The same widget, the same requested size and the same resolved
+            // URL Collection uses, so a track already seen there is a cache hit
+            // here rather than a second fetch of the same artwork.
+            .cover(
+                track
+                    .cover_uri
+                    .as_deref()
+                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+            )
+            // A guest's results are not a dead end: activation hands the track
+            // to the player, which then reads the real limit for this session
+            // and offers sign-in if one applies. Search itself never refuses.
+            .on_activate({
                 let track = track.clone();
-                player.update(cx, |player, cx| player.play_track(track, cx));
-            }
-        });
+
+                move |_, _, cx| {
+                    // An activation is the strongest available evidence that
+                    // the query was the one the user meant, so it commits the
+                    // track and the query that produced it.
+                    let entry = SearchHistoryEntry::Track {
+                        id: track.id.clone(),
+                        title: track.title.clone(),
+                        artist: track.artists.clone(),
+                        cover_uri: track.cover_uri.clone(),
+                        duration_ms: track.duration.map(|duration| {
+                            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+                        }),
+                    };
+                    let query = query.clone();
+
+                    history.update(cx, |history, cx| {
+                        history.record(entry, cx);
+                        if let Some(text) = query {
+                            history.record(SearchHistoryEntry::Query { text }, cx);
+                        }
+                    });
+
+                    // One command: the metadata the row already has goes up
+                    // immediately, and the same call resolves the limit and the
+                    // stream behind it. The limit reaches the session from
+                    // there, so its notice describes this track rather than the
+                    // session in general — and one activation costs one fetch,
+                    // not two.
+                    let track = track.clone();
+                    player.update(cx, |player, cx| player.play_track(track, cx));
+                }
+            });
 
         if !likeable {
             return row.trailing(TrailingControl::Absent);
@@ -788,6 +828,25 @@ impl Search {
         // two surfaces that are on screen together.
         row.liked(liked)
             .on_trailing_click(self.like_toggle(&track.id))
+    }
+
+    /// Command: the trigger's own click, which is a toggle.
+    ///
+    /// Takes the window because opening moves focus to the popup: Escape is
+    /// dispatched from the focused element outwards, and a row inside a
+    /// windowed list is not on that path otherwise.
+    fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.menu_focus.clone();
+        if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close this row's menu, for a press outside it or an Escape.
+    fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
     }
 
     /// One result row's like handler.
@@ -942,6 +1001,7 @@ impl Search {
                                     query.as_deref(),
                                     liked.contains(&track.id),
                                     likeable,
+                                    cx,
                                 )
                                 .into_any_element(),
                             None => this.footer_item(&more, &tokens),

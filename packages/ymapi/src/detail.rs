@@ -155,6 +155,45 @@ struct WireTrack {
     cover_uri: Option<String>,
     #[serde(default)]
     artists: Vec<WireArtist>,
+    /// The releases this track is on. Only the id is read: the row that offers
+    /// `Перейти к альбому` navigates by id and captions the destination from
+    /// the album screen's own response.
+    #[serde(default)]
+    albums: Vec<WireAlbum>,
+}
+
+/// An album reference on a track, reduced to the one field a row needs.
+#[derive(Debug, Deserialize)]
+struct WireAlbum {
+    /// Read through [`album_id_as_number`] for the same reason the track id is
+    /// read through [`id_as_string`]: the service is not consistent about
+    /// whether an id is a JSON number or a JSON string, and a track whose album
+    /// id arrives in the other spelling should lose the album action, not fail
+    /// the whole response.
+    #[serde(default, deserialize_with = "album_id_as_number")]
+    id: Option<u64>,
+}
+
+/// Accept an album id written as `364729` or as `"364729"`, and answer `None`
+/// for anything else -- a malformed id costs this track its album action and
+/// nothing more.
+fn album_id_as_number<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Number(u64),
+        Text(String),
+    }
+
+    Ok(
+        Option::<Id>::deserialize(deserializer)?.and_then(|id| match id {
+            Id::Number(number) => Some(number),
+            Id::Text(text) => text.parse().ok(),
+        }),
+    )
 }
 
 /// Accept a track id written as `"364729"` or as `364729`.
@@ -261,6 +300,7 @@ impl WireTrack {
             artists: join_artists(&self.artists).unwrap_or_default(),
             cover_uri: non_blank(self.cover_uri.as_deref()),
             duration: self.duration_ms.map(Duration::from_millis),
+            album_id: self.albums.first().and_then(|album| album.id),
         })
     }
 }

@@ -22,6 +22,18 @@ pub struct TrackSummary {
     /// drawing its placeholder rather than by requesting anything.
     pub cover_uri: Option<String>,
     pub duration: Option<Duration>,
+    /// The album this track is on, when the service named one.
+    ///
+    /// Carried so a row can offer `Перейти к альбому` without a second request:
+    /// the route this app navigates to is `ContextRef::Album { id }`, which
+    /// needs nothing else. `None` is ordinary — a single, or a search result
+    /// the service returned without its albums — and the caller answers it by
+    /// not offering the action rather than by offering a dead one.
+    ///
+    /// The **first** album when the service names several. A track can be on a
+    /// compilation as well as on its own release, and there is no field on the
+    /// menu item for a choice; the service lists the canonical release first.
+    pub album_id: Option<u64>,
 }
 
 impl From<&Track> for TrackSummary {
@@ -39,6 +51,13 @@ impl From<&Track> for TrackSummary {
             artists,
             cover_uri: track.cover_uri.clone(),
             duration: track.duration,
+            // The vendor types the id as `u32`; `ContextRef::Album` takes a
+            // `u64`, and the widening is lossless.
+            album_id: track
+                .albums
+                .first()
+                .and_then(|album| album.id)
+                .map(u64::from),
         }
     }
 }

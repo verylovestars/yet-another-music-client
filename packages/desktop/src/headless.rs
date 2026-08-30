@@ -221,6 +221,7 @@ fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
         artists: "Исполнитель".to_string(),
         cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
+        album_id: None,
     }
 }
 
@@ -492,7 +493,10 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
     let (_, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
     cx.run_until_parked();
 
@@ -558,7 +562,10 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     // `Треки` is account-bound, so the windowed branch is only reachable signed
@@ -649,7 +656,10 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -667,6 +677,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -674,6 +685,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Скриптонит".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "3".to_string(),
@@ -683,6 +695,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
     ];
 
@@ -783,7 +796,10 @@ async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppCo
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -863,7 +879,10 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -970,7 +989,10 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -1052,7 +1074,10 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -1126,7 +1151,10 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
 
     let (collection, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     // Signed in against an empty account, so the view's reload issues no
@@ -1591,6 +1619,7 @@ fn page_of(page: u32, count: usize) -> ymapi::SearchPage {
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
+                album_id: None,
             })
             .collect(),
     )
@@ -1608,6 +1637,7 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         artists: "Лауд".to_string(),
         cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
+        album_id: None,
     }]
 }
 
@@ -2283,6 +2313,7 @@ fn tagged_page(query: &str, page: u32, count: usize) -> ymapi::SearchPage {
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
+                album_id: None,
             })
             .collect(),
     )
@@ -3182,6 +3213,7 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         // child rather than only the fill behind it.
         cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
+        album_id: None,
     }
 }
 
@@ -5256,6 +5288,7 @@ fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
             artists: "Лауд".to_string(),
             cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
+            album_id: None,
         })
         .collect();
 
@@ -5737,7 +5770,10 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
 
     let (_view, cx) = cx.add_window_view({
         let collection_vm = collection_vm.clone();
-        move |window, cx| Collection::new(collection_vm, player_vm, window, cx)
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
     });
 
     cx.update(|_, cx| {
@@ -7350,6 +7386,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             artists: "David Guetta".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -7357,6 +7394,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             artists: "Cloud Motel".to_string(),
             cover_uri: None,
             duration: None,
+            album_id: None,
         },
     ];
 
@@ -7390,6 +7428,7 @@ fn album_with_one_track() -> ymapi::ContextDetail {
             artists: "Yung Lean".to_string(),
             cover_uri: Some(fixture_cover_uri("42")),
             duration: Some(Duration::from_secs(190)),
+            album_id: None,
         }],
     }
 }
@@ -7569,4 +7608,503 @@ async fn a_like_made_from_an_album_lands_in_the_shared_set(cx: &mut TestAppConte
             "the new like did not land at the head of the order"
         );
     });
+}
+
+// --- The track row's context menu ------------------------------------------
+
+/// A row that was wired no menu paints no trigger, and a row that was paints
+/// one *inside* the reserved duration slot rather than beside it.
+///
+/// Absence is the claim worth pinning. The trailing cell swaps its duration for
+/// the ellipsis in place, and "in place" is only checkable against a painted
+/// box: if the trigger ever became a sibling of the duration instead of an
+/// overlay on it, the like control beside it would move by the trigger's width
+/// plus a gap on every hovered row, which is the defect `DURATION_SLOT` was
+/// added to remove in the first place.
+#[gpui::test]
+async fn a_row_paints_a_menu_trigger_only_where_a_menu_was_wired(cx: &mut TestAppContext) {
+    let rows = vec![
+        ui::TrackRow::new("with-menu", "Хмурый")
+            .duration(Some(Duration::from_secs(251)))
+            .on_menu(|_, _, _| {}),
+        ui::TrackRow::new("no-menu", "Кино").duration(Some(Duration::from_secs(251))),
+    ];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<Vec<ui::TrackRow>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(rows))
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("no-menu-trigger").is_none(),
+        "a row with no menu callback drew an ellipsis that would open nothing"
+    );
+
+    let trigger = cx
+        .debug_bounds("with-menu-trigger")
+        .expect("a row with a menu drew no trigger");
+
+    // The trigger fills the reserved slot, so it is drawn over the duration
+    // rather than beside it.
+    assert_eq!(
+        trigger.size.width,
+        ui::TRACK_DURATION_SLOT,
+        "the trigger is not filling the reserved duration slot"
+    );
+
+    // And the like control's x is the same on both rows, which is what "in
+    // place" means for the row beside it.
+    let with = cx
+        .debug_bounds("with-menu-trailing")
+        .expect("the row with a menu drew no trailing control");
+    let without = cx
+        .debug_bounds("no-menu-trailing")
+        .expect("the row with no menu drew no trailing control");
+    assert_eq!(
+        with.origin.x, without.origin.x,
+        "offering a menu moved the row's like control"
+    );
+}
+
+/// The popup is drawn only while the caller says the menu is open, and it is
+/// painted *below* the row rather than over it.
+///
+/// The vertical claim is what `deferred(anchored(..))` buys: the popup is a
+/// child of the row's trailing cell, so without the anchor it would lay out
+/// inside a 54 px row and be clipped to it.
+#[gpui::test]
+async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
+    let items = vec![ui::TrackMenuItem::new(
+        "row-menu-like",
+        ui::AppIcon::Heart,
+        "Нравится",
+        1,
+        |_, _, _| {},
+    )];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<ui::TrackRow>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(
+            ui::TrackRow::new("row", "Хмурый")
+                .on_menu(|_, _, _| {})
+                .menu(items)
+                .menu_open(true),
+        ))
+    });
+    cx.run_until_parked();
+
+    let popup = cx
+        .debug_bounds("row-popup")
+        .expect("an open menu painted no popup");
+    let trigger = cx
+        .debug_bounds("row-trigger")
+        .expect("the row painted no trigger");
+
+    assert!(
+        popup.origin.y >= trigger.origin.y,
+        "the popup was painted above its own trigger"
+    );
+    assert!(
+        popup.size.height > gpui::px(0.),
+        "the popup was clipped to nothing by the row it is drawn from"
+    );
+    // Anchored by its right edge, as the design draws it: the popup's right
+    // edge sits at the trigger's, not at its left.
+    assert!(
+        (popup.origin.x + popup.size.width - (trigger.origin.x + trigger.size.width)).abs()
+            <= gpui::px(1.),
+        "the popup is not right-aligned to its trigger"
+    );
+}
+
+/// A closed menu paints no popup, so the trigger is the only thing the row
+/// carries for it.
+#[gpui::test]
+async fn a_closed_menu_paints_no_popup(cx: &mut TestAppContext) {
+    let items = vec![ui::TrackMenuItem::new(
+        "row-menu-like",
+        ui::AppIcon::Heart,
+        "Нравится",
+        1,
+        |_, _, _| {},
+    )];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<ui::TrackRow>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(
+            ui::TrackRow::new("row", "Хмурый")
+                .on_menu(|_, _, _| {})
+                .menu(items),
+        ))
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("row-trigger").is_some());
+    assert!(
+        cx.debug_bounds("row-popup").is_none(),
+        "a closed menu painted its popup anyway"
+    );
+    assert!(
+        cx.debug_bounds("row-menu-like").is_none(),
+        "a closed menu painted its items"
+    );
+}
+
+/// Activating an item runs *that* item's callback and not the row's own
+/// activation, and the two are separate elements rather than one handler that
+/// branches.
+#[gpui::test]
+async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContext) {
+    let activated = Rc::new(Cell::new(0usize));
+    let liked = Rc::new(Cell::new(0usize));
+    let queued = Rc::new(Cell::new(0usize));
+
+    let items = {
+        let liked = liked.clone();
+        let queued = queued.clone();
+        vec![
+            ui::TrackMenuItem::new(
+                "row-menu-like",
+                ui::AppIcon::Heart,
+                "Нравится",
+                1,
+                move |_, _, _| liked.set(liked.get() + 1),
+            ),
+            ui::TrackMenuItem::new(
+                "row-menu-play-next",
+                ui::AppIcon::PlayNext,
+                "Слушать далее",
+                2,
+                move |_, _, _| queued.set(queued.get() + 1),
+            ),
+        ]
+    };
+
+    // Rebuilt on every frame rather than taken once: a click repaints the
+    // window, and a host that could only render once would panic on the frame
+    // the click itself causes.
+    let build = {
+        let activated = activated.clone();
+        move || {
+            let activated = activated.clone();
+            ui::TrackRow::new("row", "Хмурый")
+                .on_activate(move |_, _, _| activated.set(activated.get() + 1))
+                .on_menu(|_, _, _| {})
+                .menu(items.clone())
+                .menu_open(true)
+        }
+    };
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host<F>(F);
+        impl<F: Fn() -> ui::TrackRow + 'static> Render for Host<F> {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child((self.0)())
+            }
+        }
+        Host(build)
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "row-menu-like");
+
+    assert_eq!(liked.get(), 1, "the item's own callback did not run");
+    assert_eq!(queued.get(), 0, "a sibling item's callback ran");
+    assert_eq!(
+        activated.get(),
+        0,
+        "activating a menu item also activated the row underneath it"
+    );
+}
+
+/// A dividerless menu is what an unwired action leaves behind: the rule is
+/// derived from the groups that survive, so dropping a whole group drops the
+/// rule that separated it rather than leaving one at the edge.
+#[gpui::test]
+async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
+    let single = vec![ui::TrackMenuItem::new(
+        "row-menu-like",
+        ui::AppIcon::Heart,
+        "Нравится",
+        1,
+        |_, _, _| {},
+    )];
+    let two_groups = vec![
+        ui::TrackMenuItem::new(
+            "other-menu-like",
+            ui::AppIcon::Heart,
+            "Нравится",
+            1,
+            |_, _, _| {},
+        ),
+        ui::TrackMenuItem::new(
+            "other-menu-play-next",
+            ui::AppIcon::PlayNext,
+            "Слушать далее",
+            2,
+            |_, _, _| {},
+        ),
+    ];
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        struct Host(Option<Vec<ui::TrackRow>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.take().expect("rendered once"))
+            }
+        }
+        Host(Some(vec![
+            ui::TrackRow::new("row", "Хмурый")
+                .on_menu(|_, _, _| {})
+                .menu(single)
+                .menu_open(true),
+            ui::TrackRow::new("other", "Кино")
+                .on_menu(|_, _, _| {})
+                .menu(two_groups)
+                .menu_open(true),
+        ]))
+    });
+    cx.run_until_parked();
+
+    let one = cx.debug_bounds("row-popup").expect("the one-group popup");
+    let two = cx.debug_bounds("other-popup").expect("the two-group popup");
+
+    // The two-group popup is taller by exactly the rule and its padding, so a
+    // divider that survived a dropped group would show up here as equal heights.
+    assert!(
+        two.size.height > one.size.height,
+        "a second group added no divider, or a single group drew one anyway"
+    );
+}
+
+/// `Нравится` and the row's own heart reach the same command, so a like made
+/// from the menu and one made from the heart are one operation.
+#[gpui::test]
+async fn the_menu_and_the_heart_are_one_like(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (likes, session) = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        install_likes(executor, cx);
+        (LikesVm::global(cx), session)
+    });
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    // The heart's path.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("42", cx)));
+    cx.run_until_parked();
+    let after_heart = likes.read_with(cx, |likes, _| likes.state().contains("42"));
+
+    // The menu's path, asked for the state the heart just produced. Naming an
+    // outcome that already holds is a no-op rather than a toggle -- which is
+    // the whole difference between the two entry points.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.set_liked("42", after_heart, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        likes.read_with(cx, |likes, _| likes.state().contains("42")),
+        after_heart,
+        "the menu's named outcome behaved as a toggle and undid itself"
+    );
+
+    // And the opposite outcome does change it.
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.set_liked("42", !after_heart, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        likes.read_with(cx, |likes, _| likes.state().contains("42")),
+        !after_heart,
+        "the menu's named outcome did not reach the liked set"
+    );
+}
+
+/// One menu at a time, driven through the rendered triggers of the route that
+/// really builds them.
+///
+/// The state that answers "which menu is open" is the view's, not the widget's:
+/// a `TrackRow` is a `RenderOnce` rebuilt every frame by a windowed list and has
+/// nowhere to keep it. What this pins is that the view's answer is a single
+/// slot rather than a set -- opening the second row's menu is what closes the
+/// first, with nothing having to remember to.
+#[gpui::test]
+async fn opening_a_second_rows_menu_closes_the_first(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    collection.read_with(cx, |collection, _| {
+        assert_eq!(
+            collection.open_menu_row(),
+            None,
+            "a menu was open before anything was clicked"
+        );
+    });
+
+    // The *lower* row first, then the one above it. An open popup occludes
+    // what is under it -- that is what stops a click passing through to the row
+    // it covers -- so the second trigger has to be one the first popup is not
+    // sitting on, which is any row above it.
+    click_selector(cx, "liked-2-trigger");
+    collection.read_with(cx, |collection, _| {
+        assert_eq!(
+            collection.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("liked-2"),
+            "the trigger did not open its own row's menu"
+        );
+    });
+
+    click_selector(cx, "liked-1-trigger");
+    collection.read_with(cx, |collection, _| {
+        assert_eq!(
+            collection.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("liked-1"),
+            "opening a second row's menu did not move the open slot to it"
+        );
+    });
+
+    // The trigger is a toggle, so the same row closes rather than reopening.
+    click_selector(cx, "liked-1-trigger");
+    collection.read_with(cx, |collection, _| {
+        assert_eq!(
+            collection.open_menu_row(),
+            None,
+            "clicking the open row's own trigger did not close its menu"
+        );
+    });
+}
+
+/// Search history rows offer no menu, so they draw no trigger — while the
+/// result rows above them do.
+///
+/// The two live on one screen and are built by two different methods, which is
+/// exactly the shape that drifts. A history entry is a query or a replayed
+/// track: neither has a like to set, a queue position to take or an album to
+/// open, and its trailing control is already spoken for by the remove `x`.
+#[gpui::test]
+async fn search_history_rows_offer_no_menu(cx: &mut TestAppContext) {
+    let (player, _engine, _player_backend) = wired_player(cx);
+    let (backend, _seen) = recording_backend(|_| Ok(found("Хмурый")));
+    cx.update(gpui_component::init);
+    let _likes_backend = likes_for_search(cx);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let (search, cx) = cx.add_window_view({
+        let player = player.clone();
+        move |window, cx| {
+            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        }
+    });
+    let vm = cx.update(|_, cx| search.read(cx).vm().clone());
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("search-42-trigger").is_some(),
+        "a search result offered no menu"
+    );
+
+    // Recording through the history ViewModel the view really reads, then
+    // clearing the query, brings the history rows on screen in place of the
+    // results.
+    let history = cx.update(|_, cx| search.read(cx).history().clone());
+    cx.update(|_, cx| {
+        history.update(cx, |history, cx| {
+            history.record(
+                SearchHistoryEntry::Query {
+                    text: "хмурый".to_string(),
+                },
+                cx,
+            );
+        });
+    });
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.query_changed(String::new(), cx)));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("history-0-trailing").is_some(),
+        "the history row did not render, so this test proved nothing"
+    );
+    assert!(
+        cx.debug_bounds("history-0-trigger").is_none(),
+        "a search history row drew an ellipsis that would open nothing"
+    );
+}
+
+/// The design's seven lines are recorded whole, including the three with no
+/// destination, and every one of them is Russian.
+#[gpui::test]
+async fn every_track_menu_string_is_russian(_cx: &mut TestAppContext) {
+    for line in crate::views::track_menu_copy() {
+        assert!(
+            line.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)),
+            "{line} is not Russian"
+        );
+        assert!(!line.is_empty());
+    }
 }

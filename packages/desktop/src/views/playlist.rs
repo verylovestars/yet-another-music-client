@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement, Styled, Window, div,
-    img, px, size, svg,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement, Styled,
+    Window, div, img, px, size, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
@@ -15,6 +15,7 @@ use ui::{
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
+use super::{TrackMenuContext, TrackMenuState, track_menu_items};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{LikedTracks, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
@@ -74,6 +75,15 @@ const HEADER_HEIGHT: Pixels = px(152. + 19. + 36. + 19.);
 pub struct Playlist {
     vm: Entity<PlaylistVm>,
     app: Entity<AppVm>,
+    /// Retained for the row menus, which route `Слушать далее` at the player.
+    /// The ViewModel holds its own handle for playback; this one exists so the
+    /// menu does not have to reach through it for a command that is not the
+    /// screen's.
+    player: Entity<PlayerVm>,
+    /// The focus an open row menu takes, so Escape reaches it.
+    menu_focus: FocusHandle,
+    /// Which row's context menu is open.
+    menu: TrackMenuState,
     /// The filter's editing buffer. A `gpui_component` entity, not a ViewModel:
     /// the query it produces is forwarded to a command, which is what the rest of
     /// the screen renders from.
@@ -150,6 +160,9 @@ impl Playlist {
         Self {
             vm,
             app,
+            player,
+            menu: TrackMenuState::default(),
+            menu_focus: cx.focus_handle(),
             input,
             scroll: VirtualListScrollHandle::new(),
             item_sizes: ItemSizes::default(),
@@ -246,8 +259,7 @@ impl Render for Playlist {
                                             .action(
                                                 PillButton::primary("playlist-retry", RETRY)
                                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                                        retry_vm
-                                                            .update(cx, |vm, cx| vm.retry(cx));
+                                                        retry_vm.update(cx, |vm, cx| vm.retry(cx));
                                                     })),
                                             ),
                                     )
@@ -366,21 +378,51 @@ impl Playlist {
         likeable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let row = TrackRow::new(
-            SharedString::from(format!("track-{}", track.id)),
-            track.title.clone(),
-        )
-        .artist(track.artists.clone())
-        .duration(track.duration)
-        .cover(
-            track
-                .cover_uri
-                .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
-        )
-        .on_activate(cx.listener(move |this, _, _, cx| {
-            this.vm.update(cx, |vm, cx| vm.play_from(position, cx));
-        }));
+        let row_id = SharedString::from(format!("track-{}", track.id));
+        // The album action is dropped on the album screen itself: an item that
+        // navigates to where the user already is is not an action.
+        let on_album_screen = self
+            .vm
+            .read(cx)
+            .detail()
+            .detail()
+            .is_some_and(|detail| detail.kind == ContextKind::Album);
+        let menu = track_menu_items(
+            &row_id,
+            track,
+            TrackMenuContext {
+                likeable,
+                player: &self.player,
+                app: (!on_album_screen).then_some(&self.app),
+            },
+        );
+        let menu_row = row_id.clone();
+        let dismiss_row = row_id.clone();
+        let open = self.menu.is_open(&row_id);
+        let menu_focus = self.menu_focus.clone();
+        let view = cx.entity();
+
+        let row = TrackRow::new(row_id, track.title.clone())
+            .artist(track.artists.clone())
+            .duration(track.duration)
+            .cover(
+                track
+                    .cover_uri
+                    .as_deref()
+                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+            )
+            .on_activate(cx.listener(move |this, _, _, cx| {
+                this.vm.update(cx, |vm, cx| vm.play_from(position, cx));
+            }))
+            .menu(menu)
+            .menu_open(open)
+            .on_menu(cx.listener(move |this, _, window, cx| {
+                this.toggle_menu(menu_row.clone(), window, cx);
+            }))
+            .on_menu_dismiss(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            })
+            .menu_focus(menu_focus);
 
         if !likeable {
             return row.trailing(TrailingControl::Absent).into_any_element();
@@ -441,6 +483,25 @@ impl Playlist {
         let likeable = SessionVm::global(cx).read(cx).is_authenticated() && liked.is_loaded();
 
         (liked, likeable)
+    }
+
+    /// Command: the trigger's own click, which is a toggle.
+    ///
+    /// Takes the window because opening moves focus to the popup: Escape is
+    /// dispatched from the focused element outwards, and a row inside a
+    /// windowed list is not on that path otherwise.
+    fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.menu_focus.clone();
+        if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close this row's menu, for a press outside it or an Escape.
+    fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
     }
 
     /// The hero and the filter field: item 0 of the list, so both scroll away

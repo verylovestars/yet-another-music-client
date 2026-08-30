@@ -373,6 +373,32 @@ impl PlayerVm {
         self.activate(&id, cx);
     }
 
+    /// Command: queue a track immediately after the one playing.
+    ///
+    /// The track menu's `Слушать далее`. What is playing keeps playing and the
+    /// insertion lands in front of whatever was going to follow it, so this is
+    /// the one queue command that starts nothing.
+    ///
+    /// An empty queue is the exception: nothing is playing, so there is no
+    /// current entry for this one to be *next* after. It starts the track
+    /// instead of quietly doing nothing, because a menu item that reports
+    /// success and changes nothing is the defect this codebase keeps removing.
+    ///
+    /// The queue panel's metadata is dropped rather than patched. It is a cache
+    /// of `upcoming()` fetched in pages, and inserting an id in the middle
+    /// invalidates every entry after it; refetching is what `play_queue`
+    /// already does for the same reason.
+    pub fn play_next(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+        if !self.queue.insert_next(track.id.clone()) {
+            self.play_track(track, cx);
+            return;
+        }
+
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+    }
+
     /// Command: move to the next queue entry.
     ///
     /// Stops at the end unless repeat says to wrap. Stopping is not a failure

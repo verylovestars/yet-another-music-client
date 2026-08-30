@@ -27,6 +27,23 @@ pub const SPACE_M: Pixels = px(14.);
 pub const SPACE_L: Pixels = px(21.);
 pub const SPACE_XL: Pixels = px(28.);
 
+// --- The menu popup's shadow (design: Board - TrackRow States) ------------
+//
+// The one drop shadow the design draws. Every other floating surface in the
+// app — the account menu, the queue panel — is separated from what is behind
+// it by `border_hairline` alone, and those keep that treatment; the track
+// menu is drawn with both a hairline and a shadow, so it takes both.
+//
+// Split into an offset, a blur and a colour rather than one opaque value
+// because `gpui::BoxShadow` wants them separately and a consumer that had to
+// take them apart again would be free to take them apart differently.
+
+/// The shadow's vertical offset. It has no horizontal offset — the design
+/// draws light from directly above.
+pub const MENU_SHADOW_OFFSET_Y: Pixels = px(10.);
+/// The shadow's blur radius. Its spread is zero.
+pub const MENU_SHADOW_BLUR: Pixels = px(28.);
+
 // --- Layout constants the design confirms (§2, §8) ------------------------
 
 pub const NAVBAR_WIDTH: Pixels = px(72.);
@@ -133,6 +150,28 @@ pub struct Tokens {
     pub divider: Hsla,
     pub hover_overlay: Hsla,
     pub cover_placeholder: Hsla,
+    /// The scrim drawn over cover artwork to carry the hover play glyph.
+    ///
+    /// Theme-independent, like [`Tokens::like_active`] and for the same kind
+    /// of reason: it does not darken a surface, it darkens *artwork*, and the
+    /// artwork is whatever the album cover happens to be in either
+    /// appearance. A themed pair would be answering a question the artwork
+    /// never asks. At 35% black it takes any cover far enough down for white
+    /// to clear 4.5:1 on it.
+    ///
+    /// Distinct from [`Tokens::chip_surface`], whose dark value is the same
+    /// 35% black by coincidence. That one is a surface a chip sits on and is
+    /// themed; conflating them would give this one a light value of
+    /// `#FFFFFF99`, a white scrim under a white glyph.
+    pub cover_scrim: Hsla,
+    /// The track menu's drop shadow, paired with
+    /// [`MENU_SHADOW_OFFSET_Y`] and [`MENU_SHADOW_BLUR`].
+    ///
+    /// Theme-independent: a shadow is cast light, and it reads on both
+    /// appearances at 20% black — over `bg_shell` in light, and in dark over a
+    /// ground already darker than it is, where it does almost nothing and is
+    /// not meant to.
+    pub menu_shadow: Hsla,
     pub surface_raise: Hsla,
     pub chip_surface: Hsla,
     pub toggle_off: Hsla,
@@ -160,6 +199,8 @@ impl Tokens {
             divider: rgba(0x00000014).into(),
             hover_overlay: rgba(0x0000000D).into(),
             cover_placeholder: rgb(0xDCDCDC).into(),
+            cover_scrim: rgba(0x00000059).into(),
+            menu_shadow: rgba(0x00000033).into(),
             surface_raise: rgba(0x00000014).into(),
             chip_surface: rgba(0xFFFFFF99).into(),
             toggle_off: rgba(0x00000026).into(),
@@ -187,6 +228,8 @@ impl Tokens {
             divider: rgba(0xFFFFFF14).into(),
             hover_overlay: rgba(0xFFFFFF0D).into(),
             cover_placeholder: rgb(0x2A2926).into(),
+            cover_scrim: rgba(0x00000059).into(),
+            menu_shadow: rgba(0x00000033).into(),
             surface_raise: rgba(0xFFFFFF1A).into(),
             chip_surface: rgba(0x00000059).into(),
             toggle_off: rgba(0xFFFFFF29).into(),
@@ -246,6 +289,8 @@ mod tests {
             (light.like_active, dark.like_active),
             (light.logo, dark.logo),
             (light.transparent, dark.transparent),
+            (light.cover_scrim, dark.cover_scrim),
+            (light.menu_shadow, dark.menu_shadow),
         ];
         for (a, b) in shared {
             assert_eq!(a, b, "a theme-independent token was themed");
