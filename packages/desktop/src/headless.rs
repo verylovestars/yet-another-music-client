@@ -28,8 +28,8 @@ use crate::features::{
 };
 use crate::model::{
     self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibraryState, MoreState, PlayState,
-    PreferencesStore, RecentState, RepeatMode, SearchHistoryEntry, SearchHistoryStore, SearchState,
-    Route, Session, ShelfState, ThemeMode, WaveState, track_count,
+    PreferencesStore, RecentState, RepeatMode, Route, SearchHistoryEntry, SearchHistoryStore,
+    SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
     AppVm, CollectionVm, HomeVm, LikeChanged, LikeRefused, LikesBackend, LikesVm, PlayerBackend,
@@ -4933,6 +4933,26 @@ async fn signing_in_returns_the_output_cluster(cx: &mut TestAppContext) {
 
 /// `HomeVm` needs the session global, because `load_shelf` reads it to decide
 /// whether to issue a request at all.
+/// A window holding bare cards, wide enough that a row of them is laid out at
+/// its real geometry rather than compressed.
+///
+/// The cards are rebuilt on every frame rather than taken once, because a click
+/// repaints and `ShelfCard` is a `RenderOnce` struct that its own render
+/// consumes. `TrackRow`'s host takes its rows once
+/// (`a_row_paints_a_menu_trigger_only_where_a_menu_was_wired`) and gets away with
+/// it only because that test never clicks anything.
+fn card_host(build: impl Fn() -> Vec<ui::ShelfCard> + 'static) -> impl Render {
+    struct Host(Box<dyn Fn() -> Vec<ui::ShelfCard>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(gpui::px(900.)).flex().children((self.0)())
+        }
+    }
+
+    Host(Box::new(build))
+}
+
 fn home_vm(cx: &mut TestAppContext) -> (Entity<HomeVm>, Entity<SessionVm>, Entity<PlayerVm>) {
     cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
@@ -4996,10 +5016,7 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
             title: "Мой плейлист".to_string(),
             subtitle: None,
             cover_uri: Some(fixture_cover_uri("a")),
-            context: Some(ymapi::ContextRef::Playlist {
-                uid: 1,
-                kind: 10,
-            }),
+            context: Some(ymapi::ContextRef::Playlist { uid: 1, kind: 10 }),
         },
         ymapi::ShelfEntry {
             id: "b".to_string(),
@@ -5060,7 +5077,8 @@ async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) 
                     vec![
                         ymapi::ShelfEntry {
                             id: "kDIOy9a8".to_string(),
-                            title: "\u{41f}\u{440}\u{435}\u{43c}\u{44c}\u{435}\u{440}\u{430}".to_string(),
+                            title: "\u{41f}\u{440}\u{435}\u{43c}\u{44c}\u{435}\u{440}\u{430}"
+                                .to_string(),
                             subtitle: None,
                             cover_uri: None,
                             context: Some(ContextRef::Playlist {
@@ -5122,6 +5140,172 @@ async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) 
             "activating a real shelf card did not open the playlist it stands for"
         );
     });
+}
+
+/// Absence is a claim this widget makes, and only a window can observe a box
+/// that is not there.
+#[gpui::test]
+async fn a_card_paints_a_play_control_only_where_a_play_intent_was_wired(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("plays", "Для дороги")
+                    .on_activate(|_, _, _| {})
+                    .on_play(|_, _, _| {}),
+                // Opens but does not play: every other hover response, no control.
+                ui::ShelfCard::new("opens", "Вечерний чилл").on_activate(|_, _, _| {}),
+                // Neither: a picture of a playlist.
+                ui::ShelfCard::new("inert", "Тренировка"),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("plays-play").is_some(),
+        "a card with a play intent drew no play control"
+    );
+    assert!(
+        cx.debug_bounds("opens-play").is_none(),
+        "a card with no play intent drew a control that would do nothing"
+    );
+    assert!(
+        cx.debug_bounds("inert-play").is_none(),
+        "an inert card drew a play control"
+    );
+
+    // All three still paint, so "no control" is not "no card".
+    for id in ["plays", "opens", "inert"] {
+        assert!(
+            cx.debug_bounds(id).is_some(),
+            "card {id} did not paint at all"
+        );
+    }
+}
+
+/// The control is in the cover's lower-left, inside the square rather than under
+/// it — the card is a column, so "the bottom of the card" is under the subtitle
+/// and would put the control over the next section.
+#[gpui::test]
+async fn the_play_control_sits_inside_the_covers_lower_left(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_activate(|_, _, _| {})
+                    .on_play(|_, _, _| {}),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let card = cx.debug_bounds("card").expect("the card painted nothing");
+    let play = cx.debug_bounds("card-play").expect("no play control");
+
+    // The cover is a square of the card's own width, starting at the card's top.
+    let cover_bottom = card.origin.y + card.size.width;
+
+    assert!(
+        play.origin.x >= card.origin.x,
+        "the control starts left of its own card"
+    );
+    assert!(
+        play.origin.x + play.size.width <= card.origin.x + card.size.width / 2.,
+        "the control is not in the cover's left half"
+    );
+    assert!(
+        play.origin.y + play.size.height <= cover_bottom,
+        "the control hangs below the cover, over the title"
+    );
+    assert!(
+        play.origin.y >= card.origin.y + card.size.width / 2.,
+        "the control is not in the cover's lower half"
+    );
+    assert_eq!(
+        play.size.width, play.size.height,
+        "the control is not circular"
+    );
+}
+
+/// The claim the whole two-intent design rests on: the control and the card's
+/// activate target overlap, so sibling-ness alone is not enough — the press has
+/// to be swallowed, or one click reports both intents.
+///
+/// This is a real click at a real painted position, not an assertion that two
+/// callbacks were stored in two fields.
+#[gpui::test]
+async fn clicking_the_play_control_does_not_open_the_card(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let played = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let played = played.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let played = played.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_play(move |_, _, _| played.set(played.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    assert_eq!(opened.get(), 0, "rendering opened the card");
+    assert_eq!(played.get(), 0, "rendering played the card");
+
+    click_selector(cx, "card-play");
+    assert_eq!(played.get(), 1, "clicking the play control did not play");
+    assert_eq!(
+        opened.get(),
+        0,
+        "clicking the play control also opened the entity"
+    );
+
+    // The card's centre is inside the cover and clear of the control, which sits
+    // in the lower-left corner.
+    click_selector(cx, "card");
+    assert_eq!(opened.get(), 1, "clicking the card did not open it");
+    assert_eq!(played.get(), 1, "clicking the card also started playing it");
+}
+
+/// Pending replaces the glyph and moves nothing: a control that resized or
+/// shifted while a fetch was outstanding would move under the pointer that
+/// started it.
+#[gpui::test]
+async fn a_pending_card_keeps_its_control_where_it_was(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| vec![ui::ShelfCard::new("card", "Для дороги").on_play(|_, _, _| {})])
+    });
+    cx.run_until_parked();
+    let before = cx.debug_bounds("card-play").expect("no play control");
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_play(|_, _, _| {})
+                    .pending(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+    let after = cx
+        .debug_bounds("card-play")
+        .expect("a pending card drew no control at all");
+
+    assert_eq!(before.origin, after.origin, "the pending control moved");
+    assert_eq!(before.size, after.size, "the pending control resized");
+    assert!(
+        cx.debug_bounds("card").is_some(),
+        "a pending card stopped painting"
+    );
 }
 
 /// A failure is a state, and the shelf still has something to draw behind it.

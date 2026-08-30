@@ -91,14 +91,14 @@ The smallest real win in the change: Home's shelf cards become openable with no 
 `packages/ui` only. Every existing call site must compile unmodified; verify that by not touching any
 of them in this commit.
 
-- [ ] 3.1 Add `on_play` to `ShelfCard`, an `Option<ClickHandler>` beside `on_activate`
+- [x] 3.1 Add `on_play` to `ShelfCard`, an `Option<ClickHandler>` beside `on_activate`
       (`packages/ui/src/shelf_card.rs:42`), with the same `Rc<dyn Fn(..)>` shape and the same
       builder style.
-- [ ] 3.2 Add `pending: bool` with a builder, defaulting `false`. Per `entity-card`'s requirement the
+- [x] 3.2 Add `pending: bool` with a builder, defaulting `false`. Per `entity-card`'s requirement the
       card does not own it.
-- [ ] 3.3 Group the card on a `SHELF_CARD_GROUP` constant, mirroring `TRACK_ROW_GROUP`
+- [x] 3.3 Group the card on a `SHELF_CARD_GROUP` constant, mirroring `TRACK_ROW_GROUP`
       (`packages/ui/src/track_row.rs`), so children can refine from the card's hover.
-- [ ] 3.4 Build the play control **unconditionally when `on_play` is wired** and move only its
+- [x] 3.4 Build the play control **unconditionally when `on_play` is wired** and move only its
       opacity with `group_hover`, the pattern and the reason at `track_row.rs:550-575`. Circular,
       36 px, filled `tokens.cover_scrim`, glyph `AppIcon::Play` in `white()`, inset from the cover's
       lower-left by the design's 8 px. It is an `absolute()` child of a `relative()` cover box —
@@ -107,26 +107,29 @@ of them in this commit.
       derived from its own `ElementId`, exactly as `TrackRow` derives its own (`track_row.rs:420`).
       Commit 1 claims a card opens a route, and without a selector no test can click one — a commit
       whose claim cannot be tested is not a commit. The play control's own selector is still 3.5.
-- [ ] 3.5 Give the control `.debug_selector(|| format!("{id}-play"))`, per `design.md` decision 12 and
+- [x] 3.5 Give the control `.debug_selector(|| format!("{id}-play"))`, per `design.md` decision 12 and
       the precedent at `track_row.rs:631,739`.
-- [ ] 3.6 Underline the title on card hover via `group_hover` (design note 2). Only when the card is
+- [x] 3.6 Underline the title on card hover via `group_hover` (design note 2). Only when the card is
       activatable.
-- [ ] 3.7 Stop the play control's click from reaching the card: the card's activation and the
+- [x] 3.7 Stop the play control's click from reaching the card: the card's activation and the
       control's are two intents and exactly one must fire per click. Verify which mechanism this
       GPUI actually offers here (`stop_propagation`, or making the control a sibling rather than a
       descendant of the activate target) and record the choice in a comment. **Assert it in a test
       rather than assuming it** — this is the single most likely defect in the whole commit.
-- [ ] 3.8 Render the pending form in place of the glyph when `pending` is set, at the control's own
+- [x] 3.8 Render the pending form in place of the glyph when `pending` is set, at the control's own
       size, so nothing moves. Reuse `ui::Spinner`/`SPINNER_SIZE_SMALL` if it fits inside 36 px;
       if it does not, say so here and use the smallest thing that does.
-- [ ] 3.9 `-p ui` unit tests for what a windowless test can see: `is_activatable`, a new
+      **Recorded.** `ui::Spinner` fits: `.size(px(16.))` inside the 36 px control, `.color(white())`
+      because `accent` does not read on `cover_scrim`. `a_pending_card_keeps_its_control_where_it_was`
+      pins that the control's origin and size are identical in both forms.
+- [x] 3.9 `-p ui` unit tests for what a windowless test can see: `is_activatable`, a new
       `has_play`, and that neither is true by default.
-- [ ] 3.10 Headless geometry tests in `packages/desktop/src/headless.rs`, following
+- [x] 3.10 Headless geometry tests in `packages/desktop/src/headless.rs`, following
       `a_row_paints_a_menu_trigger_only_where_a_menu_was_wired` (`headless.rs:7613-7673`) exactly:
       a card with no `on_play` paints no `{id}-play`; a card with one does; the control's bounds are
       inside the cover's lower-left quadrant; hovering does not move it; clicking it fires play and
       **not** activate; clicking the title fires activate and **not** play.
-- [ ] 3.11 Confirm no existing call site changed: `git diff --stat` touches `packages/ui/src/shelf_card.rs`
+- [x] 3.11 Confirm no existing call site changed: `git diff --stat` touches `packages/ui/src/shelf_card.rs`
       and test files only. Commit.
 
 ## 4. Commit 3 — `feat(ymapi): wrap the account's liked albums and playlists`

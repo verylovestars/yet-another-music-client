@@ -356,7 +356,13 @@ mod tests {
         description: Option<&str>,
         cover: Option<LandingCover>,
     ) -> LandingEntity {
-        identified(title, description, cover, Some(692_529_388), Some(186_618_111))
+        identified(
+            title,
+            description,
+            cover,
+            Some(692_529_388),
+            Some(186_618_111),
+        )
     }
 
     /// The same entity with its identity stated explicitly, so a test can say
@@ -444,7 +450,11 @@ mod tests {
     /// one, so the card carries nothing and opens nothing.
     #[test]
     fn half_an_identity_resolves_to_none() {
-        for (uid, kind) in [(Some(692_529_388), None), (None, Some(186_618_111)), (None, None)] {
+        for (uid, kind) in [
+            (Some(692_529_388), None),
+            (None, Some(186_618_111)),
+            (None, None),
+        ] {
             let entries = feed(vec![identified("Премьера", None, None, uid, kind)])
                 .into_entries()
                 .expect("not an error");
