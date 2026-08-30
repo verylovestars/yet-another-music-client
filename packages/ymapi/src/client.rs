@@ -705,6 +705,106 @@ async fn resolve_stream(
 mod tests {
     use super::*;
 
+    /// What the service answers for the account's library, before any model is
+    /// written for it.
+    ///
+    /// The archived reasoning that deferred Collection's `Альбомы` and
+    /// `Плейлисты` tabs
+    /// (`openspec/changes/archive/2026-08-26-collection-library/design.md:12`)
+    /// recorded `collection_sync`'s types from the vendored crate, not from a
+    /// response this repository has ever decoded. This is the experiment that
+    /// closes that gap, kept in the tree for the same reason
+    /// [`probe_what_the_service_offers`] is: the next person to doubt the shape
+    /// should re-run it rather than guess.
+    ///
+    /// **Read-only.** Every request is a GET.
+    ///
+    /// It prints a *shape*, not a body: field names, kinds, and the first
+    /// element of each array. A real library printed verbatim is a person's
+    /// whole listening history in a terminal, and the model needs the keys.
+    ///
+    /// `cargo test -p ymapi probe_what_the_library_endpoints_answer -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_library_endpoints_answer() {
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+
+        let mut api = YMApi::authenticated(&token).expect("a token builds a client");
+        // The uid is learned the way every account-bound call learns it, rather
+        // than typed in: the plan's premise is that it never leaves this crate.
+        if let Err(error) = api.account().await {
+            println!("skipped: account status failed: {error}");
+            return;
+        }
+        let Auth::Account { uid: Some(uid) } = api.auth else {
+            println!("skipped: account status answered no uid");
+            return;
+        };
+
+        let candidates = [
+            ("liked albums (rich)", format!("users/{uid}/likes/albums?rich=true")),
+            ("liked albums", format!("users/{uid}/likes/albums")),
+            ("liked playlists", format!("users/{uid}/likes/playlists")),
+            ("own playlists", format!("users/{uid}/playlists/list")),
+            ("collection sync", "collection/sync".to_string()),
+            (
+                "search: album",
+                "search/?text=aigel&page=0&type=album&nocorrect=false".to_string(),
+            ),
+            (
+                "search: playlist",
+                "search/?text=aigel&page=0&type=playlist&nocorrect=false".to_string(),
+            ),
+        ];
+
+        for (name, path) in candidates {
+            let url = format!("{}{path}", yandex_music::API_PATH);
+
+            println!("\n=== {name} — {path} ===");
+            match api.fetch::<serde_json::Value>(url).await {
+                Ok(body) => println!("{}", outline(&body, 0, 5)),
+                Err(error) => println!("failed: {error}"),
+            }
+        }
+    }
+
+    /// A shape summary of a JSON value: keys, kinds, and the first element of
+    /// each array. Used only by the probe above.
+    #[cfg(test)]
+    fn outline(value: &serde_json::Value, depth: usize, max_depth: usize) -> String {
+        let pad = "  ".repeat(depth);
+
+        match value {
+            serde_json::Value::Object(map) => {
+                if depth >= max_depth {
+                    return format!("{{{} keys: {:?}}}", map.len(), map.keys().collect::<Vec<_>>());
+                }
+
+                std::iter::once(String::new())
+                    .chain(map.iter().map(|(key, value)| {
+                        format!("{pad}{key}: {}", outline(value, depth + 1, max_depth))
+                    }))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            serde_json::Value::Array(items) => match items.first() {
+                None => "[] (empty)".to_string(),
+                Some(first) => format!(
+                    "[{} items], first: {}",
+                    items.len(),
+                    outline(first, depth + 1, max_depth)
+                ),
+            },
+            serde_json::Value::String(text) => format!("string (len {})", text.len()),
+            serde_json::Value::Number(number) => format!("number ({number})"),
+            serde_json::Value::Bool(value) => format!("bool ({value})"),
+            serde_json::Value::Null => "null".to_string(),
+        }
+    }
+
     /// What the service actually offers, per quality tier.
     ///
     /// Kept in the tree because the mapping in [`StreamQuality::to_vendor`] was

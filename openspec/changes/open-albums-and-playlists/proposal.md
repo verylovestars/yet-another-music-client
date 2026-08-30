@@ -72,13 +72,16 @@ should offer play without a round trip through the detail screen.
 
 ### Collection's two dead tabs become the design's two sections
 
-- **`ymapi` gains the library listing the archived change deferred.** `openspec/changes/archive/2026-08-26-collection-library/design.md:58`
-  recorded this exact work as "the correct next step" and named the endpoint:
-  `collection_sync` (`POST /collection/sync`) returns `liked_albums: [{ album_id, timestamp }]` and
-  `liked_playlists: [{ composite_data: { uid, kind }, timestamp }]` — ids only. Two batch fan-outs
-  turn those ids into cards. Both new methods are wrapped in `ymapi` and nowhere else, per the
-  existing requirement that Collection reads the account through wrapped endpoints only
-  (`openspec/specs/collection-library/spec.md:61`).
+- **`ymapi` gains the library listing the archived change deferred — and it costs one request, not
+  three.** `openspec/changes/archive/2026-08-26-collection-library/design.md:58` recorded this work
+  as "the correct next step" and named `collection_sync`, which returns bare ids "needing a second
+  fan-out through calls that have no batch form". **That was read from the vendored crate's surface
+  rather than from the service, and it is wrong.** Probed against the live account,
+  `users/{uid}/likes/albums?rich=true` answers whole albums in one GET, and
+  `users/{uid}/likes/playlists` answers whole playlists in one GET. `collection/sync` is not the
+  endpoint and stays unwrapped. `design.md` decision 2 carries the probe's output. Both new methods
+  are wrapped in `ymapi` and nowhere else, per the existing requirement that Collection reads the
+  account through wrapped endpoints only (`openspec/specs/collection-library/spec.md:61`).
 - **One reduced type serves both tabs.** A card needs an identity, a title, a subtitle and a cover
   URI and nothing else, and that is true of an album and of a playlist alike, so the two fan-outs
   reduce to one `LibraryEntry { context: ContextRef, title, subtitle, cover_uri }`. Two wire shapes,
@@ -106,6 +109,9 @@ should offer play without a round trip through the detail screen.
   `BestResult` hard-errors on an unrecognised `type` (`client.rs:236-242`). So search stops going
   through the vendor's `search()` and issues its own GET against this crate's own tolerant wire
   types, exactly as `shelf_entries` and `context_detail` already do. `design.md` decision 8b.
+  The recorded reason `"Плейлисты"` was thought unwirable — `SearchType` has no `Playlists` variant
+  — turns out to describe the crate and not the API: the service answers `type=playlist` with a full
+  `result.playlists.results` array. Verified by probe, not assumed.
 - **`Альбомы` and `Плейлисты` chips become answerable and their results become cards.** The inert
   provisional cards at `views/search.rs:1144-1151` are replaced by real ones. The chip requirement —
   "the type chips declare exactly what the wrapper can answer" (`openspec/specs/search/spec.md:249`) —

@@ -19,29 +19,36 @@ sized from an unverified shape is treated as worse than no model.
 - [x] 1.2 Confirm `LandingPlaylist` (`packages/ymapi/src/shelf.rs:161-170`) parses exactly `title`,
       `description` and `cover` today, so `uid` and `kind` are dropped rather than renamed. Record
       the three field names verbatim.
-- [ ] 1.3 **Verify `collection_sync` against the live service** before writing `LibraryEntry`. Use the
-      `#[ignore]`d live-probe pattern already in the crate (`client.rs:718` `probe_what_the_service_offers`,
-      `packages/ymapi/tests/live_likes.rs`), which reads a real token from the keychain and skips
-      cleanly when there is none. Record: the request that answers, the top-level shape, the exact
-      field names under `liked_albums` and `liked_playlists`, whether a `timestamp` is present and
-      usable for ordering (`design.md` open question 1), and whether ids come back as numbers or
-      strings. **If no token is available, say so here and stop** — do not write the model from the
-      archived types alone.
-- [ ] 1.4 Verify the batch fan-out the same way: what turns a list of album ids into album metadata in
-      one request, and what turns a list of `uid:kind` pairs into playlist metadata in one request.
-      Record the URL and the response shape for each, and record whether either has a maximum batch
-      size — `liked_track_ids`'s consumer chunks at `BATCH = 100` (`collection_vm.rs:25`) and the same
-      question applies here.
+- [x] 1.3 **Verify `collection_sync` against the live service** before writing `LibraryEntry`.
+      **Done, and it overturned the premise.** Added `probe_what_the_library_endpoints_answer` beside
+      the crate's existing `#[ignore]`d probes (`client.rs`), read-only, printing a shape rather than
+      a body — a real library printed verbatim is a person's listening history in a terminal. Run
+      against the signed-in account:
+      - `collection/sync` — **error on GET**; it is a POST, and nothing here needs it.
+      - `users/{uid}/likes/albums?rich=true` — **one request, whole albums**:
+        `result: [{ album: {id, title, artists[], coverUri, year, trackCount, likesCount, ..}, timestamp }]`,
+        14 entries, no pager.
+      - `users/{uid}/likes/albums` — the bare-id form the archive described: `result: [{id, timestamp}]`.
+        Same endpoint, minus `?rich=true`.
+      - `users/{uid}/likes/playlists` — **one request, whole playlists**:
+        `result: [{ playlist: {uid, kind, title, trackCount, cover{uri,itemsUri}, owner{name,uid}, ..}, timestamp }]`,
+        **plus a `pager {page, perPage, total}`**.
+      - `users/{uid}/playlists/list` — the account's own playlists, flat, whole.
+      Ids are numbers. Both liked lists carry an ISO-8601 `timestamp` per entry; the design shows no
+      sort control, so service order is rendered and the timestamp is reduced away.
+- [x] 1.4 ~~Verify the batch fan-out~~ — **deleted, not answered.** Task 1.3 found there is no fan-out:
+      `?rich=true` answers each tab whole in one GET. No batch, so no batch-size question and no
+      chunking. `design.md` decision 2 carries the correction.
 - [ ] 1.5 Capture one real body per new endpoint, redact identity, trim the arrays deliberately so a
       list length is not equal to a stated count, and commit them under `packages/ymapi/fixtures/`.
       This is the crate's established regression pattern (`packages/desktop/src/model/playlist.rs:157-206`).
-- [ ] 1.6 Verify the search request shape for `type=album` and `type=playlist` against the live
-      service — `design.md` decision 8b replaces the vendored call, so the URL and the response
-      sections must be read rather than assumed. Record whether `playlist` is even a value the
-      service's `type` parameter accepts; the *vendored* enum has no `Playlists` variant
-      (`openspec/specs/search/spec.md:249`) and it is worth knowing whether that reflects the service
-      or only the crate. **If the service does not answer playlists, commit 5 drops the playlist chip
-      and keeps the album one, and that is recorded here rather than worked around.**
+- [x] 1.6 **Verify the search request shape for `type=album` and `type=playlist`.**
+      **Done, and the service answers both.** `search/?text=..&page=0&type=album&nocorrect=false`
+      answers `result.albums.results[]` with `id`, `title`, `artists[]`, `coverUri`, `trackCount`,
+      `year`; `type=playlist` answers `result.playlists.results[]` with `uid`, `kind`, `title`,
+      `trackCount`, `cover`, `owner`. Both carry `order`, `perPage`, `total`. **So the vendored
+      enum's missing `Playlists` variant reflects the crate, not the API** — the chip was unwirable
+      because of the wrapper. Commit 5 ships both chips.
 - [x] 1.7 Confirm the three places that name `Tracks` by name, so commit 4 changes each deliberately:
       `views/collection.rs:337-348` (`has_rows`), `views/collection.rs` item 0's toolbar call, and
       the model test `only_tracks_needs_an_account_and_only_tracks_is_implemented`. Record their line
@@ -138,24 +145,27 @@ of them in this commit.
 
 - [ ] 4.1 Add `LibraryEntry` (`design.md` decision 2) in its own module beside `shelf.rs` and
       `recent.rs`, and export it from `lib.rs`.
-- [ ] 4.2 Add the wire types for `collection_sync` and for both batch fan-outs, in this crate's
-      established style: `#[serde(transparent)] pub struct XResponse(Envelope<XResult>)` with a
-      private payload and one `into_*` method, every field `#[serde(default)] Option<..>`, and an
-      unreadable item skipped rather than fatal (`envelope.rs:19-25`, `shelf.rs:126-181`).
+- [ ] 4.2 Add the wire types for the three responses task 1.3 recorded, in this crate's established
+      style: `#[serde(transparent)] pub struct XResponse(Envelope<XResult>)` with a private payload
+      and one `into_*` method, every field `#[serde(default)] Option<..>`, and an unreadable item
+      skipped rather than fatal (`envelope.rs:19-25`, `shelf.rs:126-181`). The per-entry `timestamp`
+      is reduced away: a field parsed by nothing cannot drift.
 - [ ] 4.3 Add `pub async fn liked_albums(&self) -> Result<Vec<LibraryEntry>, ApiError>` and
-      `pub async fn liked_playlists(&self) -> Result<Vec<LibraryEntry>, ApiError>` to `client.rs`.
+      `pub async fn playlists(&self) -> Result<Vec<LibraryEntry>, ApiError>` to `client.rs`.
       Each: `self.require_account()?`, then read the uid from `self.auth` exactly as
       `liked_track_ids` does (`client.rs:296-301`) returning `ApiError::RequiresAccount` when it is
       not yet known, then `format!("{}...", yandex_music::API_PATH)` through `self.fetch::<_>()` —
       the `shelf_entries`/`context_detail` pattern (`client.rs:424-434,476-490`). **No uid is added
       to `AccountSummary` and no accessor is added to `YMApi`** (`design.md` decision 1b).
-- [ ] 4.4 Chunk the fan-out at whatever maximum task 1.4 recorded; if it recorded none, chunk at
-      `100` and say here that the number is `liked_track_ids`'s and not a measured limit.
-- [ ] 4.5 Decide the subtitle per producer and write the decision in a doc comment: an album's is its
-      artists, a playlist's is its owner or its track count (`design.md` decision 2). The card never
-      asks what kind of thing it is holding.
-- [ ] 4.6 Order the entries by whatever task 1.3 found, or service order with a comment saying so —
-      the same disposition the liked-tracks list took (`archive/2026-08-26-collection-library/design.md:203`).
+- [ ] 4.4 `playlists()` is two GETs — `playlists/list` then `likes/playlists` — concatenated own-first
+      with a playlist appearing in both shown once (`design.md` decision 2). A failure of either is a
+      failure of the tab; a half-list presented as a whole one is the failure mode this avoids.
+- [ ] 4.5 Compare the liked-playlists `pager.total` against the number of entries decoded and record
+      the disagreement where a human will see it, because a silently short library says nothing is
+      missing (`design.md` open question 2).
+- [ ] 4.6 Subtitles, decided per producer and written in a doc comment: an album's is its
+      `artists[].name`, a playlist's is its track count in Russian. The card never asks what kind of
+      thing it is holding.
 - [ ] 4.7 Fixture-backed tests in `packages/desktop` against the bodies captured in task 1.5:
       deserialise → reduce → assert identity, title, subtitle and resolved cover URL. Assert that an
       entry the reducer cannot read is skipped and the rest survive.

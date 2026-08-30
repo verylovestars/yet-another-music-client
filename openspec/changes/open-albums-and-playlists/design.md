@@ -98,12 +98,31 @@ is added to `AccountSummary`, no accessor is added to `YMApi`, and no view ever 
 alternative — publishing the uid so a ViewModel could build a request — would move a URL out of the
 one crate that is allowed to know about URLs.
 
-### 2. One reduced type for both library tabs
+### 2. One reduced type for both library tabs — and one request each, not two
 
-`collection_sync` returns ids and timestamps only — `LikedAlbum { album_id, timestamp }`,
-`LikedPlaylist { composite_data: { uid, kind }, timestamp }`
-(`openspec/changes/archive/2026-08-26-collection-library/design.md:12`). Each tab therefore costs two
-round trips: the sync, then a batch fan-out.
+**The two-round-trip premise was wrong, and the correction is recorded here rather than quietly
+applied.** The archived reasoning
+(`openspec/changes/archive/2026-08-26-collection-library/design.md:12,56`) said the only route to a
+liked album was `collection_sync`, which "returns bare ids needing a second fan-out through calls
+that have no batch form". That was read from the *vendored crate's* surface, not from the service.
+Probed against the live account (`client.rs`'s `probe_what_the_library_endpoints_answer`), the
+service answers each tab whole, in **one** GET:
+
+| request | answers |
+| --- | --- |
+| `users/{uid}/likes/albums?rich=true` | `result: [{ album: {id, title, artists[], coverUri, year, trackCount, likesCount, ..}, timestamp }]` |
+| `users/{uid}/likes/albums` | `result: [{ id, timestamp }]` — the bare-id form the archive described |
+| `users/{uid}/likes/playlists` | `result: [{ playlist: {uid, kind, title, trackCount, cover, owner{name,uid}, ..}, timestamp }]`, plus a `pager {page, perPage, total}` |
+| `users/{uid}/playlists/list` | `result: [{uid, kind, title, trackCount, cover, owner, ..}]` — the account's own playlists, flat |
+| `collection/sync` | **error** on GET; it is a POST, and it is no longer needed by anything here |
+
+So `?rich=true` is the whole difference, and the bare-id form the archive found is the same endpoint
+without it. **There is no fan-out, no batch-size question and no chunking.** Every task that existed
+to size a second round trip is deleted rather than answered.
+
+The `pager` on the liked-playlists response is the one thing this probe could not settle: the account
+it ran against has one liked playlist, so `total: 1, perPage: 1` is consistent with both "paged" and
+"not paged". Recorded as an open question rather than assumed away.
 
 A card needs four things: an identity, a title, a subtitle and a cover URI. That is as true of an
 album as of a playlist, so the two fan-outs reduce to one type:
@@ -123,10 +142,16 @@ only in which wire field became the subtitle. The tab is the only thing that dif
 already a value (`CollectionTab`).
 
 *The subtitle differs by kind, and that is the producer's decision, not the renderer's:* an album's
-subtitle is its artists, a playlist's is its owner or its track count. The design draws
+subtitle is its artists (`album.artists[].name`), a playlist's is its track count. The design draws
 `24 трека` under a playlist card and `Плейлист друга` under someone else's
 (`Board - Collection Hover States`, `qbDWe`/`VQtRy`), so the wording is settled per producer and the
 card never asks what kind of thing it is holding.
+
+*`Плейлисты` is two requests, not one, and that is a product decision rather than a technical one.*
+`playlists/list` answers the account's **own** playlists — which is what «Мои плейлисты» means in the
+design — and `likes/playlists` answers the ones it saved from other people. A user who saved a
+playlist expects to find it under `Плейлисты`, so the tab is both lists, own first, with a playlist
+that appears in both shown once. Two GETs, one state, one grid.
 
 ### 3. `ContextRef` is the element id, and identity is the only key
 
@@ -224,6 +249,15 @@ errors on an unrecognised `type`**, and `Playlist` carries ten non-`Option` fiel
 `yandex_music`'s `search()` for albums or playlists can fail *the whole response* rather than the one
 branch nobody asked for.
 
+**Probed, and the vendored enum's gap is the crate's and not the service's.** The archived reason
+`"Плейлисты"` could never be wired was that `SearchType` has no `Playlists` variant
+(`openspec/specs/search/spec.md:249`). The service answers
+`search/?text=..&page=0&type=playlist&nocorrect=false` with a full `result.playlists.results` array
+carrying `uid`, `kind`, `title`, `trackCount`, `cover` and `owner` — so the chip was unwirable
+because of the wrapper, not because of the API. `type=album` answers `result.albums.results` the same
+way. Both verified against the live service by
+`probe_what_the_library_endpoints_answer`.
+
 **Decision: search stops going through the vendor's `search()` and issues its own GET, decoded by
 this crate's own wire types** — the pattern `shelf_entries` (`client.rs:424-434`) and
 `context_detail` (`client.rs:476-490`) already use: `format!("{}search/?text=…&page=…&type=…&nocorrect=false", yandex_music::API_PATH)`
@@ -298,15 +332,13 @@ and that hovering does not move it.
 
 ## Risks / Trade-offs
 
-- **`collection_sync` is unwrapped and unverified against the live service.** Its shape is recorded
-  from the vendored crate's types (`archive/2026-08-26-collection-library/design.md:12`), not from a
-  response this repository has ever decoded. **Task 1 verifies it against the real API before any
-  model is written**, and a fixture is committed so the decode is testable. If the shape differs, the
-  model changes and the rest of this design does not.
-- **Two round trips per tab.** A first paint of `Альбомы` costs a sync plus a batch fetch. The
-  `Loading` state already exists and is already specified to be distinguishable from empty and from
-  failed (`openspec/specs/collection-library/spec.md:107`); this change reuses it rather than
-  inventing a partial-load state.
+- **~~`collection_sync` is unwrapped and unverified~~ — retired.** It was verified, it is not the
+  endpoint, and the risk it named does not exist. See decision 2. `collection/sync` stays unwrapped.
+- **The liked-playlists response carries a `pager`.** Whether it paginates could not be settled from
+  an account with one liked playlist. If it does, a large library silently renders short — which is a
+  worse failure than an error, because nothing on screen says anything is missing. Mitigated by
+  reading `pager.total` and comparing it against the number of entries decoded, and saying so when
+  they disagree.
 - **A card play that fails has nowhere obvious to say so.** Mitigated by an explicit requirement
   rather than by hoping.
 - **Widening search costs the chip requirement its current guarantee.** The chips are specified to
@@ -318,11 +350,15 @@ and that hovering does not move it.
 
 ## Open Questions
 
-- **Does `collection_sync` order its entries?** The liked-*tracks* equivalent discards everything but
-  the id and renders service order, and the same question was left open there
-  (`archive/2026-08-26-collection-library/design.md:203`). If the sync carries a usable `timestamp`,
-  newest-first is the obvious order and the design shows no sort control either way. Task 1 records
-  what the live response actually contains; the answer is a one-line sort, not a design change.
+- **~~Does `collection_sync` order its entries?~~ — answered.** Both liked lists carry a
+  per-entry `timestamp` (an ISO-8601 string). The design shows no sort control, and the liked-*tracks*
+  list renders service order for the same reason
+  (`archive/2026-08-26-collection-library/design.md:203`), so these render service order too. The
+  timestamp is parsed by nothing and carried by nothing: a field reduced away is a field that cannot
+  drift.
+- **Does `users/{uid}/likes/playlists` paginate?** Its response carries a `pager`, and the account it
+  was probed against has one liked playlist — `total: 1, perPage: 1` is consistent with both answers.
+  Until it is settled, the loader compares `pager.total` against what it decoded.
 - **Is a personal-playlist landing card's `uid`/`kind` always present?** The fixture has it on a
   `personal-playlist`. Other landing block types in the same response may not. The `Option` in
   decision 1 is what makes that safe, but task 1 records which types actually resolve.
