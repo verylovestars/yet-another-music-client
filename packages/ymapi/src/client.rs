@@ -18,6 +18,9 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
 use crate::error::ApiError;
+use crate::library::{
+    LibraryEntry, LikedAlbumsResponse, LikedPlaylistsResponse, OwnPlaylistsResponse,
+};
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
 use crate::search::{SearchPage, SearchScope};
@@ -473,6 +476,102 @@ impl YMApi {
     /// — 162 of them in 486 KB for the playlist probed — and the album body
     /// carries its volumes, so nothing pages and no second request resolves the
     /// list.
+    /// The albums the account has liked, ready to draw.
+    ///
+    /// One request. `?rich=true` is the whole reason: without it this same
+    /// endpoint answers `[{id, timestamp}]` and every card would need a second
+    /// fetch — which is the shape the archived `collection-library` design read
+    /// off the vendored crate and concluded the tab was not worth building
+    /// (`openspec/changes/archive/2026-08-26-collection-library/design.md:12`).
+    /// Verified against the live service by
+    /// [`tests::probe_what_the_library_endpoints_answer`].
+    ///
+    /// Service order, with the per-entry `timestamp` reduced away: the design
+    /// draws no sort control, and the liked-tracks list takes the same line.
+    pub async fn liked_albums(&self) -> Result<Vec<LibraryEntry>, ApiError> {
+        self.require_account()?;
+        let uid = self.account_uid()?;
+
+        let url = format!(
+            "{}users/{uid}/likes/albums?rich=true",
+            yandex_music::API_PATH
+        );
+
+        self.fetch::<LikedAlbumsResponse>(url).await?.into_entries()
+    }
+
+    /// The account's playlists: its own first, then the ones it saved from other
+    /// people, with a playlist in both lists appearing once.
+    ///
+    /// Two requests, and the second is a product decision rather than a
+    /// technical one. `playlists/list` answers what the design calls
+    /// «Мои плейлисты»; a user who *saved* someone else's playlist still expects
+    /// to find it under `Плейлисты`, so both are the tab.
+    ///
+    /// Either failing fails the tab. A half-list presented as a whole one is the
+    /// failure this refuses to have: it says nothing is missing.
+    pub async fn playlists(&self) -> Result<Vec<LibraryEntry>, ApiError> {
+        self.require_account()?;
+        let uid = self.account_uid()?;
+
+        let own = self
+            .fetch::<OwnPlaylistsResponse>(format!(
+                "{}users/{uid}/playlists/list",
+                yandex_music::API_PATH
+            ))
+            .await?
+            .into_entries()?;
+
+        let (liked, total) = self
+            .fetch::<LikedPlaylistsResponse>(format!(
+                "{}users/{uid}/likes/playlists",
+                yandex_music::API_PATH
+            ))
+            .await?
+            .into_entries()?;
+
+        // Whether this endpoint paginates could not be settled by the probe: the
+        // account it ran against has one liked playlist, so `total: 1` is
+        // consistent with both answers. A library rendered short would say
+        // nothing is missing, so a disagreement is at least made visible rather
+        // than swallowed.
+        if let Some(total) = total
+            && total as usize > liked.len()
+        {
+            eprintln!(
+                "ymapi: the service reports {total} liked playlists and sent {};                  users/{{uid}}/likes/playlists appears to paginate",
+                liked.len()
+            );
+        }
+
+        let mine: std::collections::HashSet<ContextRef> =
+            own.iter().map(|entry| entry.context).collect();
+
+        let mut entries = own;
+        entries.extend(
+            liked
+                .into_iter()
+                .filter(|entry| !mine.contains(&entry.context)),
+        );
+
+        Ok(entries)
+    }
+
+    /// The uid the library endpoints are addressed by, learned from account
+    /// status and never published.
+    ///
+    /// Authenticated but unread status is a real state — [`Self::account`] is
+    /// what fills it — and it is not the same thing as being anonymous, so it
+    /// answers `RequiresAccount` rather than panicking. Same guard
+    /// [`Self::liked_track_ids`] carries inline; lifted here because three calls
+    /// now need it.
+    fn account_uid(&self) -> Result<u64, ApiError> {
+        match self.auth {
+            Auth::Account { uid: Some(uid) } => Ok(uid),
+            _ => Err(ApiError::RequiresAccount),
+        }
+    }
+
     pub async fn context_detail(&self, context: ContextRef) -> Result<ContextDetail, ApiError> {
         match context {
             ContextRef::Playlist { uid, kind } => {
@@ -745,7 +844,10 @@ mod tests {
         };
 
         let candidates = [
-            ("liked albums (rich)", format!("users/{uid}/likes/albums?rich=true")),
+            (
+                "liked albums (rich)",
+                format!("users/{uid}/likes/albums?rich=true"),
+            ),
             ("liked albums", format!("users/{uid}/likes/albums")),
             ("liked playlists", format!("users/{uid}/likes/playlists")),
             ("own playlists", format!("users/{uid}/playlists/list")),
@@ -771,6 +873,55 @@ mod tests {
         }
     }
 
+    /// Write the two library bodies to `fixtures/` so the decode above can be
+    /// pinned by a test that reads what the service actually sent.
+    ///
+    /// Separate from the shape probe because it writes files and captures real
+    /// values, and the two should not be run by accident together. The bodies
+    /// are trimmed and redacted before they are committed — see the fixtures
+    /// themselves.
+    ///
+    /// `cargo test -p ymapi capture_the_library_bodies -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "writes fixture files; needs the network and a token"]
+    async fn capture_the_library_bodies() {
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+
+        let mut api = YMApi::authenticated(&token).expect("a token builds a client");
+        if api.account().await.is_err() {
+            println!("skipped: account status failed");
+            return;
+        }
+        let Auth::Account { uid: Some(uid) } = api.auth else {
+            println!("skipped: no uid");
+            return;
+        };
+
+        for (name, path) in [
+            (
+                "liked_albums",
+                format!("users/{uid}/likes/albums?rich=true"),
+            ),
+            ("liked_playlists", format!("users/{uid}/likes/playlists")),
+            ("own_playlists", format!("users/{uid}/playlists/list")),
+        ] {
+            let url = format!("{}{path}", yandex_music::API_PATH);
+
+            match api.fetch::<serde_json::Value>(url).await {
+                Ok(body) => {
+                    let out = format!("/tmp/{name}.json");
+                    std::fs::write(&out, serde_json::to_string_pretty(&body).unwrap())
+                        .expect("writes");
+                    println!("wrote {out}");
+                }
+                Err(error) => println!("{name}: failed: {error}"),
+            }
+        }
+    }
+
     /// A shape summary of a JSON value: keys, kinds, and the first element of
     /// each array. Used only by the probe above.
     #[cfg(test)]
@@ -780,7 +931,11 @@ mod tests {
         match value {
             serde_json::Value::Object(map) => {
                 if depth >= max_depth {
-                    return format!("{{{} keys: {:?}}}", map.len(), map.keys().collect::<Vec<_>>());
+                    return format!(
+                        "{{{} keys: {:?}}}",
+                        map.len(),
+                        map.keys().collect::<Vec<_>>()
+                    );
                 }
 
                 std::iter::once(String::new())

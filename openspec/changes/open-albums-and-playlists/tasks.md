@@ -42,6 +42,18 @@ sized from an unverified shape is treated as worse than no model.
 - [ ] 1.5 Capture one real body per new endpoint, redact identity, trim the arrays deliberately so a
       list length is not equal to a stated count, and commit them under `packages/ymapi/fixtures/`.
       This is the crate's established regression pattern (`packages/desktop/src/model/playlist.rs:157-206`).
+      **BLOCKED, not skipped.** `capture_the_library_bodies` is written and committed beside the
+      shape probe, but it cannot run unattended: rebuilding the test binary changes its signature, so
+      macOS raises a `SecurityAgent` dialog for the keychain item and the process blocks until a
+      human clicks Allow. Two runs stalled that way and were killed.
+      **To finish it:** `cargo test -p ymapi capture_the_library_bodies -- --ignored --nocapture`,
+      approve the dialog, then trim each `/tmp/*.json` to two entries, redact `uid`, `login`, `name`
+      and `ogImage`, and commit them under `packages/ymapi/fixtures/`.
+      What stands in the meantime: the *shapes* are verified — task 1.3 read them off the live
+      service — and the reducers are covered by unit tests over hand-built wire structs
+      (`library.rs`'s `mod tests`). What is missing is only the captured-body regression guard, so a
+      field the service renames would not be caught until it was noticed on screen. Task 4.7 is
+      blocked on this and is unticked for the same reason.
 - [x] 1.6 **Verify the search request shape for `type=album` and `type=playlist`.**
       **Done, and the service answers both.** `search/?text=..&page=0&type=album&nocorrect=false`
       answers `result.albums.results[]` with `id`, `title`, `artists[]`, `coverUri`, `trackCount`,
@@ -143,33 +155,35 @@ of them in this commit.
 
 `packages/ymapi` only. No desktop change, so this commit adds capability without changing the app.
 
-- [ ] 4.1 Add `LibraryEntry` (`design.md` decision 2) in its own module beside `shelf.rs` and
+- [x] 4.1 Add `LibraryEntry` (`design.md` decision 2) in its own module beside `shelf.rs` and
       `recent.rs`, and export it from `lib.rs`.
-- [ ] 4.2 Add the wire types for the three responses task 1.3 recorded, in this crate's established
+- [x] 4.2 Add the wire types for the three responses task 1.3 recorded, in this crate's established
       style: `#[serde(transparent)] pub struct XResponse(Envelope<XResult>)` with a private payload
       and one `into_*` method, every field `#[serde(default)] Option<..>`, and an unreadable item
       skipped rather than fatal (`envelope.rs:19-25`, `shelf.rs:126-181`). The per-entry `timestamp`
       is reduced away: a field parsed by nothing cannot drift.
-- [ ] 4.3 Add `pub async fn liked_albums(&self) -> Result<Vec<LibraryEntry>, ApiError>` and
+- [x] 4.3 Add `pub async fn liked_albums(&self) -> Result<Vec<LibraryEntry>, ApiError>` and
       `pub async fn playlists(&self) -> Result<Vec<LibraryEntry>, ApiError>` to `client.rs`.
       Each: `self.require_account()?`, then read the uid from `self.auth` exactly as
       `liked_track_ids` does (`client.rs:296-301`) returning `ApiError::RequiresAccount` when it is
       not yet known, then `format!("{}...", yandex_music::API_PATH)` through `self.fetch::<_>()` —
       the `shelf_entries`/`context_detail` pattern (`client.rs:424-434,476-490`). **No uid is added
       to `AccountSummary` and no accessor is added to `YMApi`** (`design.md` decision 1b).
-- [ ] 4.4 `playlists()` is two GETs — `playlists/list` then `likes/playlists` — concatenated own-first
+- [x] 4.4 `playlists()` is two GETs — `playlists/list` then `likes/playlists` — concatenated own-first
       with a playlist appearing in both shown once (`design.md` decision 2). A failure of either is a
       failure of the tab; a half-list presented as a whole one is the failure mode this avoids.
-- [ ] 4.5 Compare the liked-playlists `pager.total` against the number of entries decoded and record
+- [x] 4.5 Compare the liked-playlists `pager.total` against the number of entries decoded and record
       the disagreement where a human will see it, because a silently short library says nothing is
       missing (`design.md` open question 2).
-- [ ] 4.6 Subtitles, decided per producer and written in a doc comment: an album's is its
+- [x] 4.6 Subtitles, decided per producer and written in a doc comment: an album's is its
       `artists[].name`, a playlist's is its track count in Russian. The card never asks what kind of
       thing it is holding.
-- [ ] 4.7 Fixture-backed tests in `packages/desktop` against the bodies captured in task 1.5:
-      deserialise → reduce → assert identity, title, subtitle and resolved cover URL. Assert that an
-      entry the reducer cannot read is skipped and the rest survive.
-- [ ] 4.8 Confirm by grep that no host, path segment or user id string exists in `packages/desktop`.
+- [ ] 4.7 Fixture-backed tests in `packages/desktop` against the bodies captured in task 1.5.
+      **BLOCKED on task 1.5** — see there. The reduction itself is covered by `library.rs`'s unit
+      tests, which assert that an entry the reducer cannot read is skipped and the rest survive; what
+      those cannot catch is the service renaming a field, which is exactly what a captured body is
+      for.
+- [x] 4.8 Confirm by grep that no host, path segment or user id string exists in `packages/desktop`.
       Commit.
 
 ## 5. Commit 4 — `feat(collection): the Альбомы and Плейлисты tabs`
