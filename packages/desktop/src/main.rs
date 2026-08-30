@@ -242,7 +242,7 @@ impl AppLayout {
             collection: cx.new(|cx| {
                 Collection::new(collection_vm, player_vm.clone(), app_vm.clone(), window, cx)
             }),
-            search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
+            search: cx.new(|cx| Search::new(app_vm.clone(), player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,

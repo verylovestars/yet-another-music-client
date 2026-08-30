@@ -1674,6 +1674,7 @@ fn pages_seen(seen: &SeenRequests) -> Vec<u32> {
 fn full_page(page: u32, tracks: Vec<ymapi::TrackSummary>) -> ymapi::SearchPage {
     ymapi::SearchPage {
         tracks,
+        entities: Vec::new(),
         page,
         per_page: FIXTURE_PER_PAGE,
     }
@@ -1711,6 +1712,122 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         duration: Some(Duration::from_secs(84)),
         album_id: None,
     }]
+}
+
+/// A page of album or playlist results.
+fn entity_page(page: u32, entities: Vec<ymapi::LibraryEntry>) -> ymapi::SearchPage {
+    ymapi::SearchPage {
+        tracks: Vec::new(),
+        entities,
+        page,
+        per_page: FIXTURE_PER_PAGE,
+    }
+}
+
+/// An album chip answers cards, and the cards open the albums they stand for.
+#[gpui::test]
+async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext) {
+    let (backend, seen) = paging_backend(|_, page| {
+        Ok(entity_page(
+            page,
+            vec![ymapi::LibraryEntry {
+                context: ContextRef::Album { id: 12_747_464 },
+                title: "Пыль".to_string(),
+                subtitle: Some("Aigel".to_string()),
+                cover_uri: None,
+            }],
+        ))
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Albums, cx);
+            vm.query_changed("aigel".to_string(), cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "the album chip issued no request, or issued two"
+    );
+    assert_eq!(
+        seen.borrow()[0].1,
+        ymapi::SearchScope::Albums,
+        "the request did not carry the album scope"
+    );
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Results { .. }),
+            "an album search did not reach the results state"
+        );
+        assert_eq!(vm.state().entities().len(), 1);
+        assert!(
+            vm.state().rows().is_empty(),
+            "an album scope answered track rows"
+        );
+        assert_eq!(
+            vm.state().entities()[0].context,
+            ContextRef::Album { id: 12_747_464 }
+        );
+    });
+}
+
+/// An empty album search is empty, and is neither a failure nor the
+/// not-implemented body an unwired chip draws.
+#[gpui::test]
+async fn an_empty_album_search_is_empty_and_not_provisional(cx: &mut TestAppContext) {
+    let (backend, _seen) = paging_backend(|_, page| Ok(entity_page(page, Vec::new())));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Albums, cx);
+            vm.query_changed("нетничего".to_string(), cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Empty),
+            "an empty album search landed in {:?}",
+            vm.state()
+        );
+    });
+}
+
+/// The chip row's honesty rule, restated for the two chips that are still
+/// unwired: the wrapper widened, and exactly the scopes it can now answer became
+/// answerable.
+#[gpui::test]
+async fn exactly_the_answerable_chips_are_wired(_cx: &mut TestAppContext) {
+    for scope in [
+        model::SearchScope::All,
+        model::SearchScope::Tracks,
+        model::SearchScope::Albums,
+        model::SearchScope::Playlists,
+    ] {
+        assert!(
+            scope.wired().is_some(),
+            "{scope:?} stopped being answerable"
+        );
+    }
+
+    for scope in [model::SearchScope::Artists, model::SearchScope::Podcasts] {
+        assert!(
+            scope.wired().is_none(),
+            "{scope:?} became wired without the wrapper answering it"
+        );
+    }
+
+    // Every chip is still present and none is disabled or hidden.
+    assert_eq!(model::SearchScope::ALL.len(), 6);
 }
 
 /// Whitespace is not a query: nothing is spawned, so nothing can be issued.
@@ -1999,7 +2116,7 @@ async fn an_unwired_chip_issues_no_request(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         vm.update(cx, |vm, cx| {
-            vm.scope_changed(model::SearchScope::Playlists, cx)
+            vm.scope_changed(model::SearchScope::Podcasts, cx)
         })
     });
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -2008,7 +2125,7 @@ async fn an_unwired_chip_issues_no_request(cx: &mut TestAppContext) {
     vm.read_with(cx, |vm, _| {
         assert!(matches!(vm.state(), SearchState::Provisional));
         assert!(!vm.has_task(), "an unwired chip left work in flight");
-        assert_eq!(vm.scope(), model::SearchScope::Playlists, "the chip is lit");
+        assert_eq!(vm.scope(), model::SearchScope::Podcasts, "the chip is lit");
     });
     assert_eq!(
         seen.borrow().len(),
@@ -2137,7 +2254,14 @@ async fn activating_a_query_row_runs_the_ordinary_change_path(cx: &mut TestAppCo
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
 
     let (vm, history, input) = cx.update(|_, cx| {
@@ -2209,12 +2333,7 @@ async fn each_unwired_chip_names_itself_in_the_provisional_body(cx: &mut TestApp
     cx.run_until_parked();
     let before = seen.borrow().len();
 
-    let unwired = [
-        model::SearchScope::Artists,
-        model::SearchScope::Albums,
-        model::SearchScope::Playlists,
-        model::SearchScope::Podcasts,
-    ];
+    let unwired = [model::SearchScope::Artists, model::SearchScope::Podcasts];
 
     let mut details = Vec::with_capacity(unwired.len());
 
@@ -2269,7 +2388,14 @@ async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppC
 
     // Held the way `AppLayout` holds it: built once, for the life of the shell.
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
 
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
@@ -2821,7 +2947,14 @@ async fn the_results_list_builds_a_bounded_number_of_rows(cx: &mut TestAppContex
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -2880,7 +3013,14 @@ async fn the_results_body_installs_no_scroll_container_of_its_own(cx: &mut TestA
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -2928,7 +3068,14 @@ async fn a_new_query_returns_the_body_to_the_top(cx: &mut TestAppContext) {
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let input = cx.update(|_, cx| search.read(cx).input().clone());
 
@@ -2991,7 +3138,14 @@ async fn liking_a_search_result_does_not_start_the_track(cx: &mut TestAppContext
     let (search, cx) = cx.add_window_view({
         let player = player.clone();
         move |window, cx| {
-            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+            Search::with_parts(
+                cx.new(|_| AppVm::new()),
+                player,
+                backend,
+                SearchHistoryStore::nowhere(),
+                window,
+                cx,
+            )
         }
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
@@ -3074,7 +3228,14 @@ fn search_with_one_result(
     cx.update(gpui_component::init);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -3236,7 +3397,14 @@ async fn a_like_made_from_search_lands_in_the_shared_set(cx: &mut TestAppContext
     });
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let (vm, likes) = cx.update(|_, cx| (search.read(cx).vm().clone(), LikesVm::global(cx)));
 
@@ -9046,7 +9214,14 @@ async fn search_history_rows_offer_no_menu(cx: &mut TestAppContext) {
     let (search, cx) = cx.add_window_view({
         let player = player.clone();
         move |window, cx| {
-            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+            Search::with_parts(
+                cx.new(|_| AppVm::new()),
+                player,
+                backend,
+                SearchHistoryStore::nowhere(),
+                window,
+                cx,
+            )
         }
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());

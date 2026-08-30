@@ -235,6 +235,33 @@ impl WirePlaylist {
     }
 }
 
+/// An album as the *search* response states it: the same fields as a liked
+/// album, sent flat rather than wrapped in `{album, timestamp}`.
+///
+/// A separate type from [`WireAlbum`] only because serde needs one per shape;
+/// the reduction is the same one, so it delegates rather than repeating it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WireSearchAlbum(WireAlbum);
+
+impl WireSearchAlbum {
+    pub(crate) fn reduce(&self) -> Option<LibraryEntry> {
+        self.0.reduce()
+    }
+}
+
+/// A playlist as the search response states it — the same object
+/// `users/{uid}/playlists/list` sends.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WireSearchPlaylist(WirePlaylist);
+
+impl WireSearchPlaylist {
+    pub(crate) fn reduce(&self) -> Option<LibraryEntry> {
+        self.0.reduce()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

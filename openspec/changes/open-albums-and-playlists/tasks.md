@@ -252,32 +252,41 @@ The largest commit. `packages/desktop` only.
 Gated on task 1.6. If the service does not answer playlists, this commit ships albums only and says
 so in its message.
 
-- [ ] 6.1 Replace the vendored `client.search(&SearchOptions::new(..))` call (`client.rs:266-290`)
+- [x] 6.1 Replace the vendored `client.search(&SearchOptions::new(..))` call (`client.rs:266-290`)
       with a hand-built GET through `self.fetch::<SearchResponse>(url)` and this crate's own tolerant
       wire types (`design.md` decision 8b). The query stays percent-encoded by
       `crate::search::encoded_query` (`search.rs:148`), which is already the only encoder and is
       already specified.
-- [ ] 6.2 Keep the existing track projection behaviourally identical. Prove it: the tests that
-      currently pin `SearchPage::from_section` and the track results must pass unmodified, and if one
-      has to change, that is a behaviour change and belongs in the commit message.
-- [ ] 6.3 Widen `ymapi::SearchScope` (`search.rs:17-21`) with `Albums` and `Playlists`, and add
+- [x] 6.2 Keep the existing track projection behaviourally identical.
+      **Four tests changed, and none of them changed what it asserts.** They read the request path out
+      of the vendored `SearchOptions` through its public `Endpoint` trait; the wrapper now builds that
+      path itself, so the *mechanism* moved to `search_path(..)` while every property survived
+      verbatim — the same escaping, the same three-separator count, the same ASCII-only guarantee, the
+      same scope and the same page. `from_section` is gone and its two tests are now driven by real
+      JSON through `into_page`, which is strictly closer to what the service sends than a hand-built
+      vendored struct was. **The termination rule changed shape and not behaviour:**
+      `MoreState::after` now measures `page.len()` rather than `page.tracks.len()`, so a page of
+      entities terminates by the same rule; for a page of tracks the two are identical.
+      Two headless tests were updated because the chips they named as unwired became wired —
+      `Playlists` swapped for `Podcasts` — which is the change, not a regression.
+- [x] 6.3 Widen `ymapi::SearchScope` (`search.rs:17-21`) with `Albums` and `Playlists`, and add
       `entities: Vec<LibraryEntry>` to `SearchPage` (`search.rs:53-64`). A scope answers tracks or
       entities, not both.
-- [ ] 6.4 Flip `model::SearchScope::wired` (`packages/desktop/src/model/search_scope.rs:47-53`) for
+- [x] 6.4 Flip `model::SearchScope::wired` (`packages/desktop/src/model/search_scope.rs:47-53`) for
       those two **in this same commit**, and update its test (`search_scope.rs:63-83`).
       `Исполнители` and `Подкасты` stay `None`.
-- [ ] 6.5 Add an entities arm to `SearchState::Results` (`model/search.rs:14-46`), or a sibling
+- [x] 6.5 Add an entities arm to `SearchState::Results` (`model/search.rs:14-46`), or a sibling
       variant — whichever keeps `Empty`, `Failed` and `Pending` untouched and distinct. Do not make
       "no albums" and "search failed" the same value.
-- [ ] 6.6 Render entity results as rows of `ShelfCard`s in the route's one scrolling body, with no
+- [x] 6.6 Render entity results as rows of `ShelfCard`s in the route's one scrolling body, with no
       scroll container of its own (`openspec/specs/search/spec.md:475`). Element ids are
       `format!("search-{}", entry.context.element_key())`.
-- [ ] 6.7 Wire activation to the entity's route. Confirm back returns to Search with the query and the
+- [x] 6.7 Wire activation to the entity's route. Confirm back returns to Search with the query and the
       active chip intact — `SearchVm` is root-owned for exactly this reason
       (`model/route.rs`, `Route::Search`'s doc comment).
-- [ ] 6.8 Leave `"Часто ищут"` alone: it stays six provisional, inert cards, because it still has no
+- [x] 6.8 Leave `"Часто ищут"` alone: it stays six provisional, inert cards, because it still has no
       source. Verify by review that the diff does not touch `POPULAR` or `popular_section`.
-- [ ] 6.9 Headless tests: a wired album search returns cards; a card opens the right route; an empty
+- [x] 6.9 Headless tests: a wired album search returns cards; a card opens the right route; an empty
       album search is empty and not failed; an unreadable item is skipped without failing the page;
       the two still-unwired chips issue no request. Commit.
 

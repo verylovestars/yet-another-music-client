@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use yandex_music::YandexMusicClient;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
-use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_file_info::GetFileInfoOptions;
@@ -23,7 +22,7 @@ use crate::library::{
 };
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
-use crate::search::{SearchPage, SearchScope};
+use crate::search::{SearchPage, SearchResponse, SearchScope};
 use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
@@ -266,34 +265,35 @@ impl YMApi {
     /// section from page 100 onwards whatever `total` claims — and it is not
     /// stable between two requests for the same query. [`SearchPage`] records
     /// the measurement in full.
+    /// One page of search results for a scope this wrapper can project.
+    ///
+    /// Issues and decodes its own request rather than going through
+    /// `yandex_music`'s `search()`. Two properties of the vendored crate made
+    /// that unavoidable once albums and playlists were wanted: `BestResult` has
+    /// a hand-written `Deserialize` that hard-errors on an unrecognised `type`,
+    /// and `Playlist` has ten non-`Option` fields — either can fail the *whole*
+    /// response and turn a working track search into a failed one. The wire
+    /// types in `search.rs` are all-optional and skip what they cannot read,
+    /// which is what makes widening safe.
+    ///
+    /// No account guard: search succeeds anonymously.
     pub async fn search(
         &self,
         text: &str,
         scope: SearchScope,
         page: u32,
     ) -> Result<SearchPage, ApiError> {
-        let client = self.detached();
-        let text = crate::search::encoded_query(text);
+        let url = format!(
+            "{}{}",
+            yandex_music::API_PATH,
+            crate::search::search_path(text, scope, page)
+        );
 
-        run(async move {
-            let results = client
-                .search(
-                    &SearchOptions::new(text)
-                        .page(page)
-                        .item_type(scope.item_type()),
-                )
-                .await?;
-
-            // An absent section is the ordinary ending, not a failure — the
-            // shape the service returns for a query that matched nothing and
-            // for every page past its cap. `from_section` reads it as an empty
-            // page, which the short-page rule reads as terminal.
-            Ok(SearchPage::from_section(results.tracks, page))
-        })
-        .await?
+        self.fetch::<SearchResponse>(url)
+            .await?
+            .into_page(scope, page)
     }
 
-    /// The ids of the user's liked tracks. Account-bound.
     pub async fn liked_track_ids(&self) -> Result<Vec<String>, ApiError> {
         self.require_account()?;
 
