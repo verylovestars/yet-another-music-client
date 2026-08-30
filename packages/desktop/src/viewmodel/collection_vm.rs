@@ -1,11 +1,94 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{Context, Subscription, Task};
-use ymapi::{TrackSummary, YMApi};
+use gpui::{Context, Entity, Subscription, Task};
+use ymapi::{AccessToken, ApiError, ContextDetail, ContextRef, LibraryEntry, TrackSummary, YMApi};
 
-use crate::model::{CollectionTab, LibraryState, LikedTracks, RemovedTrack};
-use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, SessionVm};
+use crate::model::{CollectionTab, LibraryEntries, LibraryState, LikedTracks, RemovedTrack};
+use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, PlayerVm, SessionVm};
+
+type EntriesFuture = Pin<Box<dyn Future<Output = Result<Vec<LibraryEntry>, ApiError>>>>;
+type DetailFuture = Pin<Box<dyn Future<Output = Result<ContextDetail, ApiError>>>>;
+
+/// Shown when a card's play control could not get the entity's tracks.
+///
+/// Reuses the `notice` channel rather than adding a second one, for the reason
+/// that channel exists: the tab is still loaded and still usable, and the
+/// failure is about one action, not about the library.
+pub const PLAY_FAILED: &str = "Не удалось начать воспроизведение";
+
+/// Where the account's albums and playlists come from.
+///
+/// A seam, for the same reason [`crate::viewmodel::LikesBackend`] is one: every
+/// state this tab has — loading, loaded, empty, failed, retry — is a consequence
+/// of *when* a response arrives and *what* it said, and none of them is
+/// reachable against a live service inside `cargo test`.
+///
+/// The tracks tab deliberately keeps its inline `YMApi::authenticated`
+/// ([`CollectionVm::hydrate`]) rather than being converted here: that is a
+/// separate change with its own risk, and this one does not need it. The
+/// consequence is visible and worth stating — `apply_batch_for_test` exists
+/// precisely because the tracks path has no seam, and the tabs added here need
+/// no such stand-in.
+///
+/// The token is a parameter rather than state, because the session can change
+/// under a long-lived entity.
+pub trait LibraryBackend: 'static {
+    fn liked_albums(&self, token: AccessToken) -> EntriesFuture;
+
+    /// The account's own playlists and the ones it saved, own first.
+    fn playlists(&self, token: AccessToken) -> EntriesFuture;
+
+    /// One entity's tracks, so a card's play control can hand the player the
+    /// same ordered queue the entity's own screen would.
+    ///
+    /// Not account-bound — `context_detail` succeeds without a token — but it
+    /// takes one anyway so a signed-in user's request carries their session,
+    /// exactly as the detail screen's does.
+    fn context_detail(&self, token: Option<AccessToken>, context: ContextRef) -> DetailFuture;
+}
+
+/// The real service.
+pub struct LiveLibrary;
+
+impl LibraryBackend for LiveLibrary {
+    fn liked_albums(&self, token: AccessToken) -> EntriesFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            // `account()` first, and not for tidiness: these endpoints are
+            // addressed by a uid the client learns only from account status, and
+            // a client that has not asked refuses with `RequiresAccount` before
+            // a request goes out — which would render as a failure and read as a
+            // bug for a user who is plainly signed in. Same reason `LiveLikes`
+            // does it (`likes_vm.rs:44-50`).
+            api.account().await?;
+            api.liked_albums().await
+        })
+    }
+
+    fn playlists(&self, token: AccessToken) -> EntriesFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            api.account().await?;
+            api.playlists().await
+        })
+    }
+
+    fn context_detail(&self, token: Option<AccessToken>, context: ContextRef) -> DetailFuture {
+        Box::pin(async move {
+            let api = match token {
+                Some(token) => YMApi::authenticated(&token)?,
+                None => YMApi::anonymous()?,
+            };
+
+            api.context_detail(context).await
+        })
+    }
+}
 
 /// How many ids one metadata request carries.
 ///
@@ -62,10 +145,34 @@ pub struct CollectionVm {
     /// consumed by the matching `LikeRefused`. Keyed rather than kept as one
     /// field because two unlikes can be in flight at once.
     restores: HashMap<String, RemovedTrack>,
+    /// `Альбомы`, and `Плейлисты`, each with their own four-state machine.
+    ///
+    /// Two fields rather than one keyed by tab, so a failure in one is
+    /// structurally incapable of showing in the other and switching tabs cannot
+    /// discard what the other already loaded.
+    albums: LibraryEntries,
+    playlists: LibraryEntries,
+    /// Retained, and separate from `task`: the tracks hydration and a card
+    /// tab's load are different work and neither should cancel the other.
+    albums_task: Option<Task<()>>,
+    playlists_task: Option<Task<()>>,
+    /// Where the card tabs' content comes from. See [`LibraryBackend`].
+    library_backend: Rc<dyn LibraryBackend>,
+    /// Which card's play control is waiting on its entity's tracks.
+    ///
+    /// ViewModel state rather than view state, and one field rather than a set:
+    /// at most one such fetch is outstanding, so starting a second supersedes
+    /// the first and the superseded response is dropped on arrival. A user who
+    /// clicks a second card has changed their mind, and two queues racing to the
+    /// player is the failure that would let the one they did *not* choose win.
+    playing: Option<ContextRef>,
+    /// Retained: dropping cancels. Separate from the tab tasks for the same
+    /// reason those are separate from each other.
+    play_task: Option<Task<()>>,
 }
 
-impl Default for CollectionVm {
-    fn default() -> Self {
+impl CollectionVm {
+    pub fn new(library_backend: Rc<dyn LibraryBackend>) -> Self {
         Self {
             tab: CollectionTab::default(),
             library: LibraryState::Idle,
@@ -77,13 +184,14 @@ impl Default for CollectionVm {
             like_changed: None,
             like_refused: None,
             restores: HashMap::new(),
+            albums: LibraryEntries::default(),
+            playlists: LibraryEntries::default(),
+            albums_task: None,
+            playlists_task: None,
+            library_backend,
+            playing: None,
+            play_task: None,
         }
-    }
-}
-
-impl CollectionVm {
-    pub fn new() -> Self {
-        Self::default()
     }
 
     pub fn tab(&self) -> CollectionTab {
@@ -139,6 +247,17 @@ impl CollectionVm {
     // --- Commands ---------------------------------------------------------
 
     /// Command: show a different tab.
+    ///
+    /// The card tabs load from here, and the tracks tab still does not. The
+    /// asymmetry is deliberate rather than an oversight: `Треки` is loaded by
+    /// the view at construction and on every session change
+    /// (`views/collection.rs:206,224`) because its ids are the app-wide liked
+    /// set that other surfaces read too, whereas an album list is wanted by
+    /// nobody until its tab is looked at. Loading all three at startup would
+    /// issue three requests for a screen showing one.
+    ///
+    /// Idempotent: the load commands return early when the tab already holds
+    /// content, so returning to a loaded tab issues nothing.
     pub fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
@@ -147,6 +266,190 @@ impl CollectionVm {
         self.tab = tab;
         self.notice = None;
         cx.notify();
+
+        match tab {
+            CollectionTab::Albums => self.load_albums(cx),
+            CollectionTab::Playlists => self.load_playlists(cx),
+            CollectionTab::Tracks | CollectionTab::Artists => {}
+        }
+    }
+
+    /// What the given card tab holds. `Треки` has no entries of this kind and
+    /// answers `Idle`, which is the honest answer rather than a panic.
+    pub fn entries(&self, tab: CollectionTab) -> &LibraryEntries {
+        match tab {
+            CollectionTab::Albums => &self.albums,
+            CollectionTab::Playlists => &self.playlists,
+            _ => &LibraryEntries::IDLE,
+        }
+    }
+
+    /// Command: load the account's liked albums.
+    pub fn load_albums(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.spawn_entries(
+            |vm| &mut vm.albums,
+            |backend, token| backend.liked_albums(token),
+            cx,
+        ) else {
+            return;
+        };
+
+        self.albums_task = Some(task);
+    }
+
+    /// Command: load the account's own and saved playlists.
+    pub fn load_playlists(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.spawn_entries(
+            |vm| &mut vm.playlists,
+            |backend, token| backend.playlists(token),
+            cx,
+        ) else {
+            return;
+        };
+
+        self.playlists_task = Some(task);
+    }
+
+    /// The half of a card tab's load that is the same for both tabs.
+    ///
+    /// `None` means nothing was started, and there are three ways to get it:
+    /// anonymous, already loading, and already loaded. Written as one function
+    /// because the two tabs differing only in which field and which endpoint is
+    /// exactly the shape that drifts when it is written twice.
+    fn spawn_entries(
+        &mut self,
+        field: fn(&mut Self) -> &mut LibraryEntries,
+        request: fn(&Rc<dyn LibraryBackend>, AccessToken) -> EntriesFuture,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            // Anonymous: no request is issued at all, and the body is the
+            // sign-in invitation rather than an empty list.
+            *field(self) = LibraryEntries::Idle;
+            cx.notify();
+            return None;
+        };
+
+        let current = field(self);
+        if current.is_loading() || matches!(current, LibraryEntries::Loaded(_)) {
+            // Re-selecting a tab that already has content, or one whose request
+            // is still out, issues nothing. A failed tab is *not* in this list:
+            // returning to it should try again.
+            return None;
+        }
+
+        // Set and notified before the first await, so the pending form is
+        // visible rather than appearing only once the network answers.
+        *field(self) = LibraryEntries::Loading;
+        cx.notify();
+
+        let backend = Rc::clone(&self.library_backend);
+
+        Some(cx.spawn(async move |this, cx| {
+            let result = request(&backend, token).await;
+
+            this.update(cx, |this, cx| {
+                // The session may have gone while this was in flight, and a
+                // previous account's library must not land in a signed-out
+                // screen. `clear` puts the field back to `Idle`, so anything
+                // other than `Loading` means this response is stale.
+                if !field(this).is_loading() {
+                    return;
+                }
+
+                *field(this) = LibraryEntries::for_result(result);
+                cx.notify();
+            })
+            .ok();
+        }))
+    }
+
+    /// Which card, if any, is waiting on the tracks its play control asked for.
+    pub fn playing(&self) -> Option<ContextRef> {
+        self.playing
+    }
+
+    /// Command: play a whole album or playlist from its card.
+    ///
+    /// Not a shortcut to the entity's screen. The route does not change, and
+    /// what plays is what that screen would play — every track, in order, from
+    /// the first — because the card and the screen must agree about what playing
+    /// this thing means.
+    /// The player is passed in rather than held, because this ViewModel does not
+    /// own one: the shell builds one `PlayerVm` and hands it to every view, and
+    /// a second handle rooted here would be a second thing to keep in step with
+    /// the session.
+    pub fn play_entity(
+        &mut self,
+        context: ContextRef,
+        player: &Entity<PlayerVm>,
+        cx: &mut Context<Self>,
+    ) {
+        let token = SessionVm::global(cx).read(cx).account_token();
+        let player = player.clone();
+        let backend = Rc::clone(&self.library_backend);
+
+        // Set and notified before the first await, so the pending form is on the
+        // card in the frame the click happened in.
+        self.notice = None;
+        self.playing = Some(context);
+        cx.notify();
+
+        self.play_task = Some(cx.spawn(async move |this, cx| {
+            let result = backend.context_detail(token, context).await;
+
+            this.update(cx, |this, cx| {
+                // Superseded, cleared by a sign-out, or arrived for a card that
+                // is no longer the one waiting. Dropping it is the whole point:
+                // the queue the user did not choose must not win a race.
+                if this.playing != Some(context) {
+                    return;
+                }
+
+                this.playing = None;
+
+                match result {
+                    Ok(detail) => {
+                        let ids: Rc<[String]> = detail
+                            .tracks
+                            .iter()
+                            .map(|track| track.id.clone())
+                            .collect::<Vec<_>>()
+                            .into();
+
+                        if ids.is_empty() {
+                            // An entity with nothing playable is not a failure
+                            // of the request, but silently doing nothing would
+                            // read as a broken button.
+                            this.notice = Some(PLAY_FAILED);
+                        } else {
+                            player.update(cx, |player, cx| player.play_queue(ids, 0, cx));
+                        }
+                    }
+                    // The player's current queue is untouched: nothing was
+                    // handed to it, so whatever was playing keeps playing.
+                    Err(_) => this.notice = Some(PLAY_FAILED),
+                }
+
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Command: try a failed card tab again.
+    pub fn retry_entries(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
+        match tab {
+            CollectionTab::Albums => {
+                self.albums = LibraryEntries::Idle;
+                self.load_albums(cx);
+            }
+            CollectionTab::Playlists => {
+                self.playlists = LibraryEntries::Idle;
+                self.load_playlists(cx);
+            }
+            CollectionTab::Tracks | CollectionTab::Artists => {}
+        }
     }
 
     /// Command: narrow the list to what matches `query`.
@@ -309,6 +612,17 @@ impl CollectionVm {
         self.ids_watch = None;
         self.restores.clear();
         self.notice = None;
+        // Dropped, not merely replaced: a card tab's response landing after the
+        // session ended would put the previous account's library on a signed-out
+        // screen. Setting the state back to `Idle` is also what makes the
+        // in-flight guard in `spawn_entries` reject that response if it is
+        // already on its way.
+        self.albums_task = None;
+        self.playlists_task = None;
+        self.albums = LibraryEntries::Idle;
+        self.playlists = LibraryEntries::Idle;
+        self.play_task = None;
+        self.playing = None;
         self.set_library(LibraryState::Idle, cx);
     }
 

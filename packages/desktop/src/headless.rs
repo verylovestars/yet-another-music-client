@@ -32,9 +32,9 @@ use crate::model::{
     SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
-    AppVm, CollectionVm, HomeVm, LikeChanged, LikeRefused, LikesBackend, LikesVm, PlayerBackend,
-    PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm,
-    UNLIKE_FAILED,
+    AppVm, CollectionVm, HomeVm, LibraryBackend, LikeChanged, LikeRefused, LikesBackend, LikesVm,
+    PLAY_FAILED, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm,
+    SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, Playlist, QualityControl, Search, account_row, quality_control,
@@ -485,7 +485,7 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
         // reads has to be there before the view's first `load_tracks`.
         install_likes(executor, cx);
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -554,7 +554,7 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
         PreferencesVm::set_global(preferences, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -648,7 +648,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
         install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -788,7 +788,7 @@ async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppCo
         install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -871,7 +871,7 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
         install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -981,7 +981,7 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
         install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -1058,7 +1058,10 @@ async fn activating_a_track_does_not_reload_the_library(cx: &mut TestAppContext)
         PreferencesVm::set_global(preferences, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            // The card tabs are not what this is about, so the library is the
+            // uninteresting one — this test is the tracks tab and a playback
+            // limit.
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -1135,7 +1138,7 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
         PreferencesVm::set_global(preferences, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -1210,7 +1213,7 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
         PreferencesVm::set_global(preferences, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )
@@ -5664,6 +5667,517 @@ async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAp
 /// One command applied to a `CollectionVm`, for the table-driven repaint test.
 type CollectionCommand = Box<dyn Fn(&mut Entity<CollectionVm>, &mut VisualTestContext)>;
 
+/// The albums and playlists a test says the account has.
+///
+/// Every state the two card tabs have — loading, loaded, empty, failed, retry,
+/// superseded — is a consequence of *when* a response arrives and *what* it
+/// said, and none of them is reachable against a live service inside
+/// `cargo test`. Same shape as [`FakeLikes`] and [`FakeBackend`].
+struct FakeLibrary {
+    /// The failure is held as a message rather than an `ApiError`, which is not
+    /// `Clone`: the state machine under test distinguishes failed from empty and
+    /// from loaded, and never inspects which failure it was.
+    albums: RefCell<Result<Vec<ymapi::LibraryEntry>, String>>,
+    playlists: RefCell<Result<Vec<ymapi::LibraryEntry>, String>>,
+    /// One count per endpoint, so "re-selecting a loaded tab issues nothing" is
+    /// checkable rather than assumed.
+    album_fetches: Cell<usize>,
+    playlist_fetches: Cell<usize>,
+    /// What a card's play control gets back, keyed by the entity asked for.
+    /// An entity with nothing staged answers a failure.
+    details: RefCell<HashMap<ContextRef, ymapi::ContextDetail>>,
+    /// Every entity a play control asked about, in order, so "the superseded
+    /// response did not reach the player" is checkable.
+    detail_requests: RefCell<Vec<ContextRef>>,
+    /// Held so a test can keep a response in flight and click a second card
+    /// while the first is still outstanding. `None` answers immediately, which
+    /// is what every test that is not about the in-flight state wants.
+    delay: Cell<Option<Duration>>,
+    executor: RefCell<Option<BackgroundExecutor>>,
+}
+
+impl FakeLibrary {
+    /// An account with nothing in it, which is the state most tests want to be
+    /// uninteresting.
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            albums: RefCell::new(Ok(Vec::new())),
+            playlists: RefCell::new(Ok(Vec::new())),
+            album_fetches: Cell::new(0),
+            playlist_fetches: Cell::new(0),
+            details: RefCell::new(HashMap::new()),
+            detail_requests: RefCell::new(Vec::new()),
+            delay: Cell::new(None),
+            executor: RefCell::new(None),
+        })
+    }
+
+    /// Hold every detail response for `delay`, so a test can click a second card
+    /// while the first is still outstanding.
+    fn holding(self: &Rc<Self>, executor: BackgroundExecutor, delay: Duration) {
+        *self.executor.borrow_mut() = Some(executor);
+        self.delay.set(Some(delay));
+    }
+}
+
+fn library_entry(context: ContextRef, title: &str) -> ymapi::LibraryEntry {
+    ymapi::LibraryEntry {
+        context,
+        title: title.to_string(),
+        subtitle: Some("Aigel".to_string()),
+        cover_uri: Some(fixture_cover_uri("lib")),
+    }
+}
+
+impl LibraryBackend for FakeLibrary {
+    fn liked_albums(
+        &self,
+        _token: AccessToken,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ymapi::LibraryEntry>, ApiError>>>> {
+        self.album_fetches.set(self.album_fetches.get() + 1);
+        let answer = self.albums.borrow().clone();
+
+        Box::pin(async move { answer.map_err(ApiError::Service) })
+    }
+
+    fn playlists(
+        &self,
+        _token: AccessToken,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ymapi::LibraryEntry>, ApiError>>>> {
+        self.playlist_fetches.set(self.playlist_fetches.get() + 1);
+        let answer = self.playlists.borrow().clone();
+
+        Box::pin(async move { answer.map_err(ApiError::Service) })
+    }
+
+    fn context_detail(
+        &self,
+        _token: Option<AccessToken>,
+        context: ContextRef,
+    ) -> Pin<Box<dyn Future<Output = Result<ymapi::ContextDetail, ApiError>>>> {
+        self.detail_requests.borrow_mut().push(context);
+
+        let answer = self.details.borrow().get(&context).cloned();
+        let held = self.delay.get().zip(self.executor.borrow().clone());
+
+        Box::pin(async move {
+            if let Some((delay, executor)) = held {
+                executor.timer(delay).await;
+            }
+
+            // An entity nothing was staged for is a failed fetch, which is the
+            // state a test wants when it is asking what a failure does.
+            answer.ok_or_else(|| ApiError::Service("no detail staged".to_string()))
+        })
+    }
+}
+
+/// A Collection whose card tabs are wired to a fake library.
+///
+/// Separate from [`collection_vm`] because those tests are about the tracks tab
+/// and want the library to be uninteresting, while these are about the library
+/// and want to say exactly what it holds.
+fn collection_cards(
+    cx: &mut TestAppContext,
+    library: Rc<FakeLibrary>,
+) -> (Entity<CollectionVm>, Entity<SessionVm>, Entity<PlayerVm>) {
+    let executor = cx.executor();
+
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        PreferencesVm::set_global(
+            cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere())),
+            cx,
+        );
+        install_likes(executor, cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let vm = cx.new(|_| CollectionVm::new(library));
+
+        (vm, session, player)
+    })
+}
+
+const ALBUM: ContextRef = ContextRef::Album { id: 9_018_708 };
+const OTHER_ALBUM: ContextRef = ContextRef::Album { id: 12_747_464 };
+
+fn detail_of(context: ContextRef, ids: &[&str]) -> ymapi::ContextDetail {
+    ymapi::ContextDetail {
+        context,
+        kind: ymapi::ContextKind::Album,
+        title: "Пыль".to_string(),
+        subtitle: None,
+        description: None,
+        cover_uri: None,
+        track_count: Some(ids.len() as u64),
+        total: None,
+        likes: None,
+        year: None,
+        tracks: ids
+            .iter()
+            .map(|id| track_with_id(id, Duration::from_secs(180)))
+            .collect(),
+    }
+}
+
+// --- The card tabs -------------------------------------------------------
+//
+// `Альбомы` and `Плейлисты` had no implementation and said so. What follows
+// pins the states that replaced that sentence, and above all the two that a
+// four-variant state machine exists to keep apart: an empty library is not a
+// failure, and a failure is not an empty library.
+
+/// Anonymous: the invitation, and not one request.
+#[gpui::test]
+async fn an_anonymous_card_tab_issues_nothing(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    let (vm, _session, _player) = collection_cards(cx, library.clone());
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.entries(CollectionTab::Albums).is_idle(),
+            "an anonymous session loaded a library"
+        );
+    });
+    assert_eq!(
+        library.album_fetches.get(),
+        0,
+        "an anonymous session issued a liked-albums request"
+    );
+}
+
+/// Selecting a tab loads it; selecting it again does not.
+#[gpui::test]
+async fn a_loaded_tab_is_not_fetched_twice(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.entries(CollectionTab::Albums).entries().len(), 1);
+    });
+    assert_eq!(library.album_fetches.get(), 1);
+
+    // Away and back.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Tracks, cx)));
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        library.album_fetches.get(),
+        1,
+        "returning to a loaded tab issued a second request"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.entries(CollectionTab::Albums).entries().len(),
+            1,
+            "returning to a loaded tab lost its content"
+        );
+    });
+}
+
+/// The distinction the whole state machine exists for, asserted through the
+/// ViewModel rather than through the model alone: a library the account really
+/// has nothing in must not render as a failure, and must offer no retry.
+#[gpui::test]
+async fn an_empty_library_is_not_a_failure(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        let entries = vm.entries(CollectionTab::Albums);
+
+        assert!(entries.is_empty_library());
+        assert!(!entries.has_failed(), "an empty library reported a failure");
+        assert!(!entries.is_idle(), "a loaded-empty tab reported as unasked");
+    });
+}
+
+/// A failure in one tab stays in that tab, and a retry that fails again returns
+/// to the failed state rather than accumulating anything.
+#[gpui::test]
+async fn a_failed_tab_retries_and_does_not_touch_the_other(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Err("500".to_string());
+    *library.playlists.borrow_mut() = Ok(vec![library_entry(
+        ContextRef::Playlist { uid: 1, kind: 2 },
+        "Для дороги",
+    )]);
+
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.entries(CollectionTab::Albums).has_failed());
+        assert!(
+            !vm.entries(CollectionTab::Albums).is_empty_library(),
+            "a failure was reported as an empty library"
+        );
+        assert_eq!(
+            vm.entries(CollectionTab::Playlists).entries().len(),
+            1,
+            "one tab's failure discarded the other tab's content"
+        );
+    });
+
+    // A retry that fails again is still exactly one failed state.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry_entries(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        library.album_fetches.get(),
+        2,
+        "the retry issued no request"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.entries(CollectionTab::Albums).has_failed());
+    });
+
+    // And a retry that succeeds recovers.
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry_entries(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.entries(CollectionTab::Albums).entries().len(), 1);
+        assert!(!vm.entries(CollectionTab::Albums).has_failed());
+    });
+}
+
+/// Signing out drops both tabs on the same frame, so no album from the previous
+/// account survives on screen.
+#[gpui::test]
+async fn signing_out_clears_both_card_tabs(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.entries(CollectionTab::Albums).entries().len(), 1);
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.entries(CollectionTab::Albums).is_idle());
+        assert!(vm.entries(CollectionTab::Playlists).is_idle());
+        assert!(
+            vm.entries(CollectionTab::Albums).entries().is_empty(),
+            "an album from the previous account survived the sign-out"
+        );
+    });
+}
+
+/// The card's play control hands the player the whole entity, in order, and
+/// leaves the route alone.
+#[gpui::test]
+async fn playing_from_a_card_queues_the_whole_entity(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx));
+    });
+
+    // The pending form is on the card in the frame the click happened in,
+    // before the response.
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), Some(ALBUM)));
+
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            None,
+            "the card stayed pending after the answer"
+        );
+        assert!(
+            vm.notice().is_none(),
+            "a successful play reported a failure"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        // Counted through what is *after* the current track, because the queue
+        // handle hydrates from metadata this fake does not supply: three tracks
+        // starting at the first leaves two behind it.
+        assert_eq!(
+            player.upcoming_count(),
+            2,
+            "the queue is not the whole entity, in order, from the first track"
+        );
+    });
+}
+
+/// A failed play says so, leaves the player alone, and leaves the card usable.
+#[gpui::test]
+async fn a_failed_card_play_is_reported_and_touches_nothing(cx: &mut TestAppContext) {
+    // Nothing staged for this entity, so the fetch fails.
+    let library = FakeLibrary::new();
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let before = player.read_with(cx, |player, _| player.upcoming_count());
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            None,
+            "the card is stuck pending after a failure"
+        );
+        assert_eq!(vm.notice(), Some(PLAY_FAILED), "a failed play said nothing");
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            before,
+            "a failed play changed the player's queue"
+        );
+    });
+}
+
+/// A second play supersedes the first: at most one fetch is outstanding, and the
+/// queue that plays is the one the user chose second.
+#[gpui::test]
+async fn a_second_play_supersedes_the_first(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["a1", "a2", "a3", "a4"]));
+    library
+        .details
+        .borrow_mut()
+        .insert(OTHER_ALBUM, detail_of(OTHER_ALBUM, &["b1", "b2"]));
+    library.holding(cx.executor(), Duration::from_millis(50));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    // Before the first answers.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(OTHER_ALBUM, &player, cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            Some(OTHER_ALBUM),
+            "the first card is still the pending one"
+        );
+    });
+
+    // Both responses are held behind a timer, so the clock has to move before
+    // either lands — which is exactly what makes "the second was clicked while
+    // the first was outstanding" a real ordering rather than a hopeful one.
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        // The second entity is two tracks and the first is four, so "one
+        // upcoming" is the second and only the second.
+        assert_eq!(
+            player.upcoming_count(),
+            1,
+            "the superseded response reached the player"
+        );
+    });
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), None));
+}
+
+/// Signing out while a play is in flight drops it, so the previous account's
+/// queue cannot land in a signed-out app.
+#[gpui::test]
+async fn a_play_in_flight_does_not_survive_a_sign_out(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2"]));
+    library.holding(cx.executor(), Duration::from_millis(50));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let before = player.read_with(cx, |player, _| player.upcoming_count());
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), None));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            before,
+            "a play from the previous account landed after the sign-out"
+        );
+    });
+}
+
 fn collection_vm(
     cx: &mut TestAppContext,
 ) -> (Entity<CollectionVm>, Entity<SessionVm>, Entity<PlayerVm>) {
@@ -5703,7 +6217,7 @@ fn collection_vm_with_likes(cx: &mut TestAppContext) -> CollectionFixture {
         let backend = install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             session,
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             LikesVm::global(cx),
@@ -6216,7 +6730,7 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
         let backend = install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
             backend,
@@ -6326,7 +6840,9 @@ async fn the_actions_cluster_is_absent_without_playable_rows(cx: &mut TestAppCon
         assert_eq!(state.count(), None, "{state:?}");
     }
 
-    // An unimplemented tab has none either, whatever the library holds.
+    // A tab that is not `Треки` has none either, whatever the library holds:
+    // the cluster is the tracks list's own, and a card grid neither counts
+    // tracks nor plays all of them.
     let (ids, rows) = liked(&["1"]);
     cx.update(|cx| {
         vm.update(cx, |vm, cx| {
@@ -6336,14 +6852,18 @@ async fn the_actions_cluster_is_absent_without_playable_rows(cx: &mut TestAppCon
     });
 
     vm.read_with(cx, |vm, _| {
-        assert!(!vm.tab().is_implemented());
-        // The view gates the cluster on `tab.is_implemented() && has_playable_rows()`.
+        assert!(vm.tab().draws_cards());
+        assert_ne!(vm.tab(), CollectionTab::Tracks);
+        // The view gates the cluster on `tab == Tracks && has_playable_rows()`.
         assert!(vm.library().has_playable_rows());
     });
 }
 
+/// `Артисты` still has no implementation, so selecting it asks for nothing —
+/// and, just as importantly, selecting any other tab never disturbs the tracks
+/// library either.
 #[gpui::test]
-async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
+async fn the_unimplemented_tab_issues_no_request(cx: &mut TestAppContext) {
     let (vm, session, _player) = collection_vm(cx);
 
     cx.update(|cx| {
@@ -6352,32 +6872,36 @@ async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
         })
     });
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
-        assert!(!tab.is_implemented(), "{tab:?}");
-        assert!(!tab.requires_account(), "{tab:?}");
+    assert!(!CollectionTab::Artists.is_implemented());
+    assert!(!CollectionTab::Artists.requires_account());
 
+    for tab in CollectionTab::ALL.iter().copied() {
         cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(tab, cx)));
         cx.run_until_parked();
 
-        // Selecting a tab never loads: only `load_tracks` does, and only
-        // `Треки` calls it.
+        // The tracks library is loaded by `load_tracks` and by nothing else, so
+        // no tab selection may put it anywhere.
         vm.read_with(cx, |vm, _| {
             assert!(
                 matches!(vm.library(), LibraryState::Idle),
-                "{tab:?} triggered a load"
+                "{tab:?} disturbed the tracks library"
             );
         });
     }
+
+    // And the one unimplemented tab holds no entries of any kind.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Artists, cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.entries(CollectionTab::Artists).is_idle());
+    });
 }
 
-/// The three are provisional, not empty. Confusing the two would tell a user
-/// their albums collection is empty when the app simply cannot read it.
+/// `Артисты` is provisional, not empty. Confusing the two would tell a user
+/// their artists collection is empty when the app simply cannot read it — and
+/// the two tabs that *can* now read theirs must not borrow either wording.
 #[gpui::test]
-async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext) {
+async fn the_unimplemented_tab_is_not_presented_as_empty(_cx: &mut TestAppContext) {
     let copy = crate::views::collection_copy();
     let unimplemented = copy
         .iter()
@@ -6387,30 +6911,39 @@ async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext)
     assert!(!unimplemented.contains("пока нет"), "{unimplemented}");
     assert!(!unimplemented.contains("Не удалось"), "{unimplemented}");
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
-        let subtitle = tab.provisional_subtitle().expect("names itself");
+    let subtitle = CollectionTab::Artists
+        .provisional_subtitle()
+        .expect("the one unimplemented tab names itself");
 
-        assert!(subtitle.contains("появятся позже"), "{subtitle}");
-        assert!(!subtitle.contains("пока нет"), "{subtitle}");
-        assert!(!subtitle.contains("Не удалось"), "{subtitle}");
+    assert!(subtitle.contains("появятся позже"), "{subtitle}");
+    assert!(!subtitle.contains("пока нет"), "{subtitle}");
+    assert!(!subtitle.contains("Не удалось"), "{subtitle}");
+
+    // An implemented tab's empty line is about the account, not about the app.
+    for tab in [CollectionTab::Albums, CollectionTab::Playlists] {
+        assert_eq!(tab.provisional_subtitle(), None, "{tab:?}");
+        assert!(!tab.empty_title().contains("ещё не готов"), "{tab:?}");
+        assert!(!tab.empty_title().contains("появятся позже"), "{tab:?}");
+        assert!(!tab.empty_title().contains("Не удалось"), "{tab:?}");
     }
 }
 
 #[gpui::test]
-async fn unimplemented_tabs_do_not_depend_on_the_session(_cx: &mut TestAppContext) {
+async fn the_unimplemented_tab_does_not_depend_on_the_session(_cx: &mut TestAppContext) {
+    // The body branches on `is_implemented()` before it looks at the session at
+    // all, and neither of these reads it — so a guest is never told that a
+    // missing feature is a missing account.
+    assert!(!CollectionTab::Artists.is_implemented());
+    assert!(!CollectionTab::Artists.requires_account());
+
+    // Every tab that *is* implemented is account-bound, which is the opposite
+    // claim and the one that puts the invitation in front of the card grids.
     for tab in [
+        CollectionTab::Tracks,
         CollectionTab::Albums,
         CollectionTab::Playlists,
-        CollectionTab::Artists,
     ] {
-        // The body branches on `is_implemented()` before it looks at the
-        // session at all, and neither of these reads it.
-        assert!(!tab.is_implemented());
-        assert!(!tab.requires_account());
+        assert!(tab.requires_account(), "{tab:?}");
     }
 }
 
@@ -8421,7 +8954,7 @@ async fn opening_a_second_rows_menu_closes_the_first(cx: &mut TestAppContext) {
         install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeLibrary::new())),
             cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
             session,
         )

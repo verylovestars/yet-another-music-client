@@ -5,6 +5,7 @@
 //! `App`, `Window` or `Context` — see the tests beside each type.
 
 mod collection;
+mod entries;
 mod home;
 mod library;
 mod likes;
@@ -24,6 +25,7 @@ mod theme;
 mod track_count;
 
 pub use collection::CollectionTab;
+pub use entries::{LibraryEntries, rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 pub use likes::{LikedTracks, RemovedLike};

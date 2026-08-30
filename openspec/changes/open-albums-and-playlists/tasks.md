@@ -190,61 +190,61 @@ of them in this commit.
 
 The largest commit. `packages/desktop` only.
 
-- [ ] 5.1 Add `LibraryBackend` (`design.md` decision 10), following `LikesBackend`
+- [x] 5.1 Add `LibraryBackend` (`design.md` decision 10), following `LikesBackend`
       (`viewmodel/likes_vm.rs:27`) exactly: a trait with one method per new endpoint, a `LiveLibrary`
       production impl, and a `#[cfg(test)]`-only re-export from `viewmodel/mod.rs:30-41` with the
       same note the others carry. Inject it into `CollectionVm`; the tracks path is untouched.
-- [ ] 5.2 Add a `LibraryEntries` state to `packages/desktop/src/model/` with the same four variants
+- [x] 5.2 Add a `LibraryEntries` state to `packages/desktop/src/model/` with the same four variants
       and the same argument as `LibraryState` (`model/library.rs:13-26`): `Loaded { entries: [] }`
       and `Failed` mean different things and must never render alike.
-- [ ] 5.3 Hold one such state per card tab on `CollectionVm`, written through a single setter in the
+- [x] 5.3 Hold one such state per card tab on `CollectionVm`, written through a single setter in the
       spirit of `set_library` (`collection_vm.rs:133-137`) — *"the only writer"*, so the next
       addition cannot forget the memo.
-- [ ] 5.4 Add `load_albums` / `load_playlists` commands: anonymous → `Idle` and no request; already
+- [x] 5.4 Add `load_albums` / `load_playlists` commands: anonymous → `Idle` and no request; already
       loaded → no request; otherwise `Loading` set and notified **before the first await**, then the
       backend, then re-entry through `this.update(cx, ..)` (`collection_vm.rs:167-281`).
-- [ ] 5.5 Trigger the load. `select_tab` does not load today (`collection_vm.rs:142`) and the tracks
+- [x] 5.5 Trigger the load. `select_tab` does not load today (`collection_vm.rs:142`) and the tracks
       load is session-driven from the view (`views/collection.rs:206,224`). Decide which of the two
       the card tabs follow, write the decision in a comment, and make sure selecting a tab whose
       content is loaded issues nothing.
-- [ ] 5.6 Extend `clear` (`collection_vm.rs:307`) to drop both new states, so signing out clears them
+- [x] 5.6 Extend `clear` (`collection_vm.rs:307`) to drop both new states, so signing out clears them
       on the same frame as the tracks.
-- [ ] 5.7 `CollectionTab::is_implemented` and `requires_account` become true for `Albums` and
+- [x] 5.7 `CollectionTab::is_implemented` and `requires_account` become true for `Albums` and
       `Playlists` (`model/collection.rs:29-44`); `provisional_subtitle` returns `None` for them.
       Update the doc comment — its current text cites the missing endpoints as the reason and that
       reason is retired by commit 3. Update the test `only_tracks_needs_an_account_and_only_tracks_is_implemented`
       to assert the new truth per tab rather than deleting it.
-- [ ] 5.8 Render the two tabs in `body()` (`views/collection.rs:764-868`), whose first branch is the
+- [x] 5.8 Render the two tabs in `body()` (`views/collection.rs:764-868`), whose first branch is the
       unimplemented short-circuit and now falls through for them. Order: account gate, loading,
       failed, empty, loaded — the same order and the same widgets `Треки` uses
       (`SkeletonList`, `EmptyState` + `PillButton` retry, `EmptyState` with no action for empty).
-- [ ] 5.9 Build the grid: chunk the entries into rows of a fixed cards-per-row and render each row as
+- [x] 5.9 Build the grid: chunk the entries into rows of a fixed cards-per-row and render each row as
       an `h_flex` of `ShelfCard`s at the design's gap, in the non-windowed `route_page` path
       (`design.md` decisions 7 and 11). The last row is short, never padded. Element ids are
       `format!("collection-{}", entry.context.element_key())`.
-- [ ] 5.10 Wire activation to `app.navigate(Route::Context(entry.context), cx)`. `Collection` already
+- [x] 5.10 Wire activation to `app.navigate(Route::Context(entry.context), cx)`. `Collection` already
       holds `app: Entity<AppVm>` (`views/collection.rs:71-77`) for the row menu's
       `Перейти к альбому`; use it rather than adding a second navigator.
-- [ ] 5.11 Wire the play control: fetch the entity's detail, hand the ordered queue to `PlayerVm`,
+- [x] 5.11 Wire the play control: fetch the entity's detail, hand the ordered queue to `PlayerVm`,
       keep the route. One task, held on the ViewModel, so a second play supersedes the first and the
       superseded response cannot reach the player — the shape `PlaylistVm::open` already uses for its
       identity guard (`playlist_vm.rs:77-110`). Which card is pending is ViewModel state, not view
       state.
-- [ ] 5.12 A failed card-play is reported and does not touch the player. Reuse the `notice` channel
+- [x] 5.12 A failed card-play is reported and does not touch the player. Reuse the `notice` channel
       (`collection_vm.rs:370`) rather than inventing a second one, or say here why it does not fit.
-- [ ] 5.13 Verify `has_rows` (`views/collection.rs:337-348`) still names `CollectionTab::Tracks` and
+- [x] 5.13 Verify `has_rows` (`views/collection.rs:337-348`) still names `CollectionTab::Tracks` and
       that its comment still describes the truth. If the comment has become wrong, fix the comment in
       this commit.
-- [ ] 5.14 Confirm the filter field and the play-all pill stay `Треки`-only: the design draws neither
+- [x] 5.14 Confirm the filter field and the play-all pill stay `Треки`-only: the design draws neither
       over the card sections.
-- [ ] 5.15 Headless tests in the Collection sections of `headless.rs` (`:474-1215`, `:5208-6050`),
+- [x] 5.15 Headless tests in the Collection sections of `headless.rs` (`:474-1215`, `:5208-6050`),
       using a fake `LibraryBackend`: anonymous shows the invitation and issues nothing; signing in
       loads; loaded renders one card per entry; empty is not failure and offers no retry; failed
       offers a retry that can fail again without a second notice; a failure in one tab leaves the
       other's content; re-selecting a loaded tab issues nothing; signing out clears both; activating
       a card navigates to the right route; play sets the queue and leaves the route; a second play
       supersedes the first.
-- [ ] 5.16 Add the new strings to `views/collection.rs`'s `COPY` (`:897`) so the copy audit still
+- [x] 5.16 Add the new strings to `views/collection.rs`'s `COPY` (`:897`) so the copy audit still
       covers every string the page can paint. Commit.
 
 ## 6. Commit 5 — `feat(search): answer albums and playlists`

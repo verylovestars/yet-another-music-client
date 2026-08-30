@@ -11,14 +11,14 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
-    FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, SkeletonList,
-    TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, ShelfCard,
+    SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{CollectionTab, LibraryState, track_count};
+use crate::model::{self, CollectionTab, LibraryEntries, LibraryState, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
@@ -64,6 +64,29 @@ const NOTICE_HEIGHT: Pixels = px(17.);
 /// `TEXT_BODY_MEDIUM` is 13 × 1.35 = 17.55 → 18, the gap is 4, `TEXT_SMALL` is
 /// 16.2 → 17.
 const NO_MATCHES_HEIGHT: Pixels = px(39.);
+
+/// The design's card width in the Collection sections (`Screen - Collection`,
+/// `Board - Collection Hover States`: a 128 px cover).
+const CARD_WIDTH: Pixels = px(128.);
+
+/// The gap between cards in a row, and between rows.
+///
+/// The design draws 20 between cards, the same value Home's shelf uses. The row
+/// gap is larger because a row's own text column sits under it and needs to read
+/// as belonging to the card above rather than to the row below.
+const CARD_GAP: Pixels = px(20.);
+const CARD_ROW_GAP: Pixels = px(24.);
+
+/// How many cards a row holds.
+///
+/// Fixed rather than measured. Measuring it needs the content card's resolved
+/// width during `render`, and a `render` that reads a resolved size and then
+/// asks for a redraw is the mutation-in-render the layering forbids
+/// (`openspec/specs/app-state/spec.md`). Six 128 px cards at 20 px gaps is
+/// 868 px inside a content card that is ~959 px wide at the designed window
+/// size, so a row fits with room to spare and the slack collects at its end —
+/// the same disposition Home's shelf settled on.
+const CARDS_PER_ROW: usize = 6;
 
 pub struct Collection {
     vm: Entity<CollectionVm>,
@@ -339,9 +362,15 @@ impl Render for Collection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Both reads are subscriptions: a command's notify repaints this page,
         // and so does a session change.
-        let (tab, library, notice) = {
+        let (tab, library, entries, notice, playing) = {
             let vm = self.vm.read(cx);
-            (vm.tab(), vm.library().clone(), vm.notice())
+            (
+                vm.tab(),
+                vm.library().clone(),
+                vm.entries(vm.tab()).clone(),
+                vm.notice(),
+                vm.playing(),
+            )
         };
         let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
 
@@ -473,7 +502,7 @@ impl Render for Collection {
 
                 vec![
                     toolbar(tab, &library, &view, cx).into_any_element(),
-                    body(tab, &library, notice, signed_in, cx),
+                    body(tab, &library, &entries, notice, playing, signed_in, cx),
                 ]
             },
         )
@@ -779,7 +808,9 @@ fn toolbar(
 fn body(
     tab: CollectionTab,
     library: &LibraryState,
-    _notice: Option<&'static str>,
+    entries: &LibraryEntries,
+    notice: Option<&'static str>,
+    playing: Option<ymapi::ContextRef>,
     signed_in: bool,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
@@ -796,27 +827,12 @@ fn body(
         .into_any_element();
     }
 
+    if tab.draws_cards() {
+        return cards_body(tab, entries, notice, playing, signed_in, cx);
+    }
+
     if tab.requires_account() && !signed_in {
-        // Removal, not a disabled list: the account-bound content is absent and
-        // an invitation with a route into sign-in takes its place.
-        return v_flex()
-            .w_full()
-            .items_start()
-            .gap(theme::SPACE_S)
-            .child(
-                div()
-                    .type_scale(theme::TEXT_BODY_MEDIUM)
-                    .text_color(tokens.text_primary)
-                    .child(ANONYMOUS_TITLE),
-            )
-            .child(
-                BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
-                    |_, _, _, cx| {
-                        SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
-                    },
-                )),
-            )
-            .into_any_element();
+        return sign_in_invitation(cx);
     }
 
     if library.is_loading() {
@@ -869,6 +885,170 @@ fn body(
 
 /// A title line over a supporting line — the shape the empty, unimplemented and
 /// invitation bodies share.
+/// A card tab's body: the four states, then a grid.
+///
+/// Not windowed, and `design.md` decision 7 says why: a wrapped or virtualised
+/// grid would have to predict its own reflow to tell a windowed list its height,
+/// while a liked-album library is tens of entries rather than the 1370 that
+/// justified windowing `Треки`. The path out is written down there — window by
+/// *row*, because a row of cards has a fixed height — so the next person does
+/// not have to rediscover it.
+fn cards_body(
+    tab: CollectionTab,
+    entries: &LibraryEntries,
+    notice: Option<&'static str>,
+    playing: Option<ymapi::ContextRef>,
+    signed_in: bool,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
+    if tab.requires_account() && !signed_in {
+        return sign_in_invitation(cx);
+    }
+
+    if entries.is_loading() {
+        return SkeletonList::new("collection-cards-skeleton", SKELETON_ROWS).into_any_element();
+    }
+
+    if entries.has_failed() {
+        return EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
+            .detail(CONNECTION_HINT)
+            .action(
+                PillButton::primary("collection-cards-retry", RETRY).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.vm.update(cx, |vm, cx| vm.retry_entries(tab, cx));
+                        this.reset_scroll();
+                    },
+                )),
+            )
+            .into_any_element();
+    }
+
+    if entries.is_empty_library() {
+        // No action: nothing failed, so there is nothing to retry, and the
+        // detail line already says what fills the tab. The wording is the tab's
+        // own — neither the not-implemented line nor the tracks tab's.
+        return EmptyState::new(AppIcon::Heart, tab.empty_title())
+            .detail(tab.empty_detail())
+            .into_any_element();
+    }
+
+    if entries.is_idle() {
+        // Signed in and nothing asked for yet: the command runs on tab select,
+        // so this is at most one frame. Drawing the skeleton rather than nothing
+        // keeps that frame from being a blank body.
+        return SkeletonList::new("collection-cards-skeleton", SKELETON_ROWS).into_any_element();
+    }
+
+    let entries = entries.entries();
+    let tokens = theme::tokens(cx);
+
+    v_flex()
+        .w_full()
+        .gap(CARD_ROW_GAP)
+        // A play that failed is said out loud rather than swallowed. It sits
+        // above the grid, in the same channel an unlike failure uses, because
+        // the tab is still loaded and still usable — the failure is about one
+        // action, not about the library.
+        .when_some(notice, |this, notice| {
+            this.child(
+                div()
+                    .w_full()
+                    .type_scale(theme::TEXT_SMALL)
+                    .text_color(tokens.text_secondary)
+                    .child(notice),
+            )
+        })
+        .children(
+            model::rows(&entries, CARDS_PER_ROW)
+                .into_iter()
+                .enumerate()
+                .map(|(row, chunk)| {
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .justify_start()
+                        .gap(CARD_GAP)
+                        .children(
+                            chunk
+                                .iter()
+                                .map(|entry| card(entry, playing == Some(entry.context), cx)),
+                        )
+                        // A stable id per row, so hover state does not migrate
+                        // between rows when the library changes underneath.
+                        .id(SharedString::from(format!("collection-card-row-{row}")))
+                }),
+        )
+        .into_any_element()
+}
+
+/// One entity's card.
+///
+/// The card's anatomy, its states and its two intents are `entity-card`'s and
+/// are not restated here; this decides only which entity it draws and what its
+/// two intents do.
+fn card(entry: &ymapi::LibraryEntry, pending: bool, cx: &mut Context<Collection>) -> AnyElement {
+    let context = entry.context;
+
+    ShelfCard::new(
+        // Keyed by the identity, never by the title: two playlists may share a
+        // title, and with hover now carrying a visible control a collision shows
+        // one card's play button over another card's artwork.
+        SharedString::from(format!("collection-{}", context.element_key())),
+        entry.title.clone(),
+    )
+    .subtitle(entry.subtitle.clone())
+    .width(CARD_WIDTH)
+    // The size is the slot's, not the entity's. `ymapi::cover_url` is the one
+    // resolver and the path is passed through unmodified.
+    .cover(
+        entry
+            .cover_uri
+            .as_deref()
+            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+    )
+    .on_activate(cx.listener(move |this, _, _, cx| {
+        this.app.update(cx, |app, cx| {
+            app.navigate(Route::Context(context), cx);
+        });
+    }))
+    // Play, not open: the route stays where it is, and what plays is what the
+    // entity's own screen would play.
+    .on_play(cx.listener(move |this, _, _, cx| {
+        let player = this.player.clone();
+        this.vm
+            .update(cx, |vm, cx| vm.play_entity(context, &player, cx));
+    }))
+    .pending(pending)
+    .into_any_element()
+}
+
+/// The sign-in invitation, shared by every account-bound tab.
+///
+/// Removal, not a disabled list: the account-bound content is absent and an
+/// invitation with a route into sign-in takes its place.
+fn sign_in_invitation(cx: &mut Context<Collection>) -> AnyElement {
+    let tokens = theme::tokens(cx);
+
+    v_flex()
+        .w_full()
+        .items_start()
+        .gap(theme::SPACE_S)
+        .child(
+            div()
+                .type_scale(theme::TEXT_BODY_MEDIUM)
+                .text_color(tokens.text_primary)
+                .child(ANONYMOUS_TITLE),
+        )
+        .child(
+            BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
+                |_, _, _, cx| {
+                    SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
+                },
+            )),
+        )
+        .into_any_element()
+}
+
 fn two_lines(
     title: &'static str,
     detail: &'static str,
@@ -904,7 +1084,15 @@ pub(crate) const COPY: &[&str] = &[
     SIGN_IN,
     UNIMPLEMENTED_TITLE,
     crate::viewmodel::UNLIKE_FAILED,
+    crate::viewmodel::PLAY_FAILED,
     PLAY_ALL,
+    // The card tabs' own empty lines. Listed per tab rather than as one string,
+    // because the audit's point is that every line the page can paint is
+    // findable here, and the two tabs deliberately do not share one.
+    CollectionTab::Albums.empty_title(),
+    CollectionTab::Albums.empty_detail(),
+    CollectionTab::Playlists.empty_title(),
+    CollectionTab::Playlists.empty_detail(),
 ];
 
 #[cfg(test)]
