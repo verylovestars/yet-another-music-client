@@ -2,17 +2,20 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, px, svg, white,
+    App, ClickEvent, Corner, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, anchored, deferred, div, img, px, svg,
+    white,
 };
 use gpui_component::v_flex;
 
 use gpui_component::IconNamed as _;
 
-use crate::{AppIcon, Spinner, TypeScaleExt as _, theme};
+use crate::{AppIcon, ContextMenu, ContextMenuItem, Spinner, TypeScaleExt as _, theme};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The card's own width in the design's component (§4.2); the Home row passes
 /// 140.
@@ -33,8 +36,22 @@ const CARD_PLAY_GLYPH: Pixels = px(16.);
 
 /// The control's inset from the cover's left and bottom edges. The design draws
 /// 8; Yandex's own client draws 12, and the smaller value is the one the design
-/// settled on.
+/// settled on. Every control in the cluster is inset by it, so the play control
+/// on the left and the pills on the right sit on one line.
 const CARD_PLAY_INSET: Pixels = px(8.);
+
+/// The «⋯» and heart pills, 28 px with a 13 px glyph
+/// (`Board - Collection Hover States`, note 2). Smaller than the play control
+/// on purpose: the design gives play the largest target on the card because it
+/// is the action the card is *for*.
+const CARD_PILL: Pixels = px(28.);
+
+/// Their glyph.
+const CARD_PILL_GLYPH: Pixels = px(13.);
+
+/// The gap inside the right-hand group, when the card draws both pills
+/// (design: `Playlist / Hover (чужой)`, `Right Group`).
+const CARD_PILL_GAP: Pixels = px(4.);
 
 /// One card in a shelf: a square cover over a title and an optional subtitle
 /// (design §4.2).
@@ -76,6 +93,34 @@ pub struct ShelfCard {
     /// its own flag would disagree with the caller the moment the caller was
     /// rebuilt — which, for a `RenderOnce` struct, is every frame.
     pending: bool,
+    /// Open this card's context menu — a third intent, and the only one that
+    /// does not act on the entity itself.
+    ///
+    /// `None` draws no «⋯», by the rule the play control already follows.
+    on_menu: Option<ClickHandler>,
+    /// The actions the menu draws while it is open. Assembled by the surface,
+    /// because what an entity can do differs by where it is drawn: Collection
+    /// knows the card in front of it is liked and Home does not
+    /// (`design.md` decision 6).
+    menu: Vec<ContextMenuItem>,
+    /// Whether *this* card's menu is the open one. Owned by the surface, for the
+    /// reason [`Self::pending`] is: one menu is open across a whole page, which
+    /// is a fact no card can hold.
+    menu_open: bool,
+    on_menu_dismiss: Option<DismissHandler>,
+    /// The focus the open menu takes, so Escape reaches it. Without it the
+    /// keystroke is dispatched from whatever held focus before — a filter field,
+    /// or nothing — and never reaches the popup.
+    menu_focus: Option<FocusHandle>,
+    /// Like or unlike this entity — the fourth intent.
+    ///
+    /// `None` draws no heart. Drawn only where the caller *knows* the state:
+    /// a heart whose filled state is a guess reports the user's own library back
+    /// to them, wrongly, which is worse than no heart at all.
+    on_like: Option<ClickHandler>,
+    /// Whether this entity is in the account's library, when a like intent is
+    /// wired. Meaningless without one, and never guessed.
+    liked: bool,
 }
 
 impl ShelfCard {
@@ -91,6 +136,13 @@ impl ShelfCard {
             on_activate: None,
             on_play: None,
             pending: false,
+            on_menu: None,
+            menu: Vec::new(),
+            menu_open: false,
+            on_menu_dismiss: None,
+            menu_focus: None,
+            on_like: None,
+            liked: false,
         }
     }
 
@@ -150,6 +202,68 @@ impl ShelfCard {
         self
     }
 
+    /// The «⋯» control's own click. Reports that the user asked for the menu;
+    /// what opens, and where the open-ness is remembered, is the caller's.
+    pub fn on_menu(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_menu = Some(Rc::new(handler));
+        self
+    }
+
+    /// The actions the menu draws. An empty list draws no popup even while
+    /// `menu_open` is set — the same rule `ContextMenu::is_empty` states, and the
+    /// reason a surface that can back nothing simply wires nothing.
+    pub fn menu(mut self, items: Vec<ContextMenuItem>) -> Self {
+        self.menu = items;
+        self
+    }
+
+    /// Whether this card's menu is the open one.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.menu_open = open;
+        self
+    }
+
+    /// What a press outside the open menu, or an Escape, does.
+    pub fn on_menu_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    /// The focus the open menu takes.
+    pub fn menu_focus(mut self, handle: FocusHandle) -> Self {
+        self.menu_focus = Some(handle);
+        self
+    }
+
+    /// The heart's click, and the state it draws. Taken together in one builder
+    /// because neither is meaningful alone: a heart with no handler is a claim
+    /// about the library that cannot be acted on, and a handler with no state
+    /// has nothing to draw.
+    pub fn on_like(
+        mut self,
+        liked: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.liked = liked;
+        self.on_like = Some(Rc::new(handler));
+        self
+    }
+
+    /// Whether this card offers a menu.
+    #[must_use]
+    pub fn has_menu(&self) -> bool {
+        self.on_menu.is_some()
+    }
+
+    /// Whether this card offers a like.
+    #[must_use]
+    pub fn has_like(&self) -> bool {
+        self.on_like.is_some()
+    }
+
     /// Whether this card does anything when clicked. A card with no activation
     /// draws no pointer cursor and no hover fill.
     #[must_use]
@@ -183,6 +297,26 @@ impl RenderOnce for ShelfCard {
         // same reason.
         let open_id = ElementId::Name(SharedString::from(format!("{}-open", self.id)));
         let play_id = ElementId::Name(SharedString::from(format!("{}-play", self.id)));
+        let more_id = ElementId::Name(SharedString::from(format!("{}-more", self.id)));
+        let like_id = ElementId::Name(SharedString::from(format!("{}-like", self.id)));
+        let more_selector = self.id.clone();
+        let like_selector = self.id.clone();
+        let popup_selector = self.id.clone();
+        let menu_open = self.menu_open;
+        let has_like = self.on_like.is_some();
+        // The heart is the rightmost control, so the «⋯» steps left by a pill
+        // and a gap when there is one. Derived rather than written twice: the
+        // two offsets are one arrangement, and a card that drew them from two
+        // constants could disagree with itself.
+        let more_right = if has_like {
+            CARD_PLAY_INSET + CARD_PILL + CARD_PILL_GAP
+        } else {
+            CARD_PLAY_INSET
+        };
+        // The pills are bottom-aligned with the play control rather than
+        // centred on it: the design's `Controls Bottom` row is `alignItems:
+        // end`, so the three controls share a baseline and not a centreline.
+        let pill_top = self.width - CARD_PILL - CARD_PLAY_INSET;
         let pending = self.pending;
         // The control sits inside the cover square, which starts at the card's
         // top and is `self.width` tall. Computed rather than expressed as
@@ -423,7 +557,156 @@ impl RenderOnce for ShelfCard {
                         }),
                 )
             })
+            // The «⋯», over the cover's lower-right.
+            .when_some(self.on_menu, |card, handler| {
+                card.child(pill(
+                    more_id,
+                    move || format!("{more_selector}-more"),
+                    AppIcon::Ellipsis,
+                    white(),
+                    // While the menu is open the trigger stays fully opaque
+                    // and loses its transparency (`Board - Context Menus`,
+                    // note 2). It has to: the pointer must leave the card to
+                    // reach the popup's items, and a trigger that faded on
+                    // the way would leave the popup hanging off nothing.
+                    if menu_open {
+                        tokens.card_control_open
+                    } else {
+                        tokens.card_control
+                    },
+                    more_right,
+                    pill_top,
+                    menu_open,
+                    handler,
+                ))
+            })
+            // The heart, right of the «⋯».
+            .when_some(self.on_like, |card, handler| {
+                let (icon, glyph) = if self.liked {
+                    // The filled silhouette in the accent, which is the same
+                    // pair `TrackRow` draws for a liked track — the state is one
+                    // state across the app and it is drawn one way.
+                    (AppIcon::HeartFilled, tokens.like_active)
+                } else {
+                    (AppIcon::Heart, white())
+                };
+
+                card.child(pill(
+                    like_id,
+                    move || format!("{like_selector}-like"),
+                    icon,
+                    glyph,
+                    tokens.card_control,
+                    CARD_PLAY_INSET,
+                    pill_top,
+                    menu_open,
+                    handler,
+                ))
+            })
+            // The popup, anchored under the «⋯» by its right edge.
+            //
+            // Drawn from a zero-sized box at the trigger's own bottom-right
+            // corner, so `anchored()` — which anchors at the element's rendered
+            // location — needs no measured bounds and nothing goes stale when
+            // the grid reflows. `deferred` is what makes drawing it here legal:
+            // paint order is tree order with no z-index, so a popup painted in
+            // place would go under every card after this one. `TrackRow` says
+            // the same at greater length (`track_row.rs:754-776`); the geometry
+            // is the only difference.
+            .when(menu_open && !self.menu.is_empty(), |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .right(more_right)
+                        .top(pill_top + CARD_PILL)
+                        .w(px(0.))
+                        .h(px(0.))
+                        .child(
+                            deferred(
+                                anchored()
+                                    .anchor(Corner::TopRight)
+                                    .snap_to_window_with_margin(theme::SPACE_S)
+                                    .child(
+                                        div()
+                                            .when_some(self.menu_focus, |this, handle| {
+                                                this.track_focus(&handle)
+                                            })
+                                            .when_some(self.on_menu_dismiss, |this, dismiss| {
+                                                let on_escape = Rc::clone(&dismiss);
+                                                this.on_mouse_down_out(move |_, window, cx| {
+                                                    dismiss(window, cx)
+                                                })
+                                                .on_key_down(move |event, window, cx| {
+                                                    if event.keystroke.key == "escape" {
+                                                        on_escape(window, cx);
+                                                    }
+                                                })
+                                            })
+                                            .debug_selector(move || {
+                                                format!("{popup_selector}-menu")
+                                            })
+                                            .child(ContextMenu::new(self.menu)),
+                                    ),
+                            )
+                            .with_priority(1),
+                        ),
+                )
+            })
     }
+}
+
+/// One 28 px control in the cover's lower-right cluster.
+///
+/// A function rather than two hand-written blocks: the «⋯» and the heart differ
+/// in their glyph, their fill and where they sit, and in nothing else. Written
+/// twice, they would drift the first time one of them was adjusted.
+///
+/// `visible` forces full opacity regardless of hover — see the «⋯»'s call site.
+#[allow(clippy::too_many_arguments)]
+fn pill(
+    id: ElementId,
+    selector: impl Fn() -> String + 'static,
+    icon: AppIcon,
+    glyph: Hsla,
+    fill: Hsla,
+    right: Pixels,
+    top: Pixels,
+    visible: bool,
+    handler: ClickHandler,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(selector)
+        .absolute()
+        .right(right)
+        .top(top)
+        .size(CARD_PILL)
+        .rounded(CARD_PILL / 2.)
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(fill)
+        .cursor_pointer()
+        // Opacity only, and the element is built either way — the rule the play
+        // control already follows, and for the same reason: a `when(hovered)`
+        // branch changes the element tree at a hover boundary, and a
+        // `StyleRefinement` can carry an opacity but cannot add a child.
+        .opacity(if visible { 1. } else { 0. })
+        .group_hover(SHELF_CARD_GROUP, |style| style.opacity(1.))
+        // Stops the card's own activation. These boxes overlap the activate
+        // target, so both would otherwise record the press and both would fire
+        // on release; swallowing the *down* is what keeps the card from ever
+        // pairing a click.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |event, window, cx| handler(event, window, cx))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(CARD_PILL_GLYPH)
+                .text_color(glyph),
+        )
 }
 
 #[cfg(test)]

@@ -103,6 +103,7 @@ mod tests {
             title: format!("Альбом {id}"),
             subtitle: None,
             cover_uri: None,
+            owned: false,
         }
     }
 

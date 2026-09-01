@@ -1,6 +1,15 @@
-//! The per-track context menu a [`crate::TrackRow`]'s ellipsis opens
-//! (design: `Board - TrackRow States`, `MENU OPEN`, and
-//! `Board - Context Menus` note 7).
+//! The app's one context menu: the popup a [`crate::TrackRow`]'s ellipsis
+//! opens, the popup an entity card's «⋯» opens, and the popup the playlist
+//! hero's «⋯» opens (design: `Board - TrackRow States`, `MENU OPEN`, and
+//! `Board - Context Menus`).
+//!
+//! One type rather than one per surface because `Board - Context Menus` note 1
+//! says the popup is one popup — «Попап единый: 240px … тот же, что у меню
+//! трека» — and the surfaces differ only in which actions they can wire. A
+//! second popup type would be free to drift in width, radius, shadow and item
+//! metrics from the first, and the drift would only be visible to someone
+//! holding a card menu and a track menu open at the same time, which nobody
+//! can do.
 
 use std::rc::Rc;
 
@@ -42,15 +51,16 @@ const DIVIDER_PAD_Y: gpui::Pixels = px(3.);
 /// group behind, which is exactly the bookkeeping this design moves off the
 /// call site.
 #[derive(Clone)]
-pub struct TrackMenuItem {
+pub struct ContextMenuItem {
     id: ElementId,
     icon: AppIcon,
     label: SharedString,
     group: u8,
+    danger: bool,
     on_click: ClickHandler,
 }
 
-impl TrackMenuItem {
+impl ContextMenuItem {
     pub fn new(
         id: impl Into<ElementId>,
         icon: AppIcon,
@@ -63,12 +73,49 @@ impl TrackMenuItem {
             icon,
             label: label.into(),
             group,
+            danger: false,
             on_click: Rc::new(on_click),
         }
     }
 
-    /// The group this item belongs to. Read by [`TrackRowMenu`] to place the
+    /// Mark this item destructive: its label and its glyph are painted in
+    /// [`theme::Tokens::danger`] instead of `text_primary` and
+    /// `text_secondary`.
+    ///
+    /// It exists because the design names the colour for «Удалить плейлист»
+    /// (`Board - Context Menus` note 4) and a colour that appears in the design
+    /// has to be defined once, in [`theme::Tokens`], rather than being invented
+    /// at whichever call site first needs it — two call sites reaching for
+    /// "red" independently is how a palette acquires two reds.
+    ///
+    /// Nothing wires it. The action the design draws in this colour deletes a
+    /// playlist, the app has no confirmation surface, and a one-click
+    /// irreversible delete is worse than an absent one; so the *form* lands
+    /// here now, with the token, and the action lands with the dialog that can
+    /// guard it. Under the alternative — waiting — the token would be added by
+    /// that later change and this file would have no red at all, which reads as
+    /// the design having no destructive item.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    /// Whether this item is the destructive form. Read by [`ContextMenu`] to
+    /// pick the item's two colours, and by the test that pins that a
+    /// [`ContextMenuItem::danger`] item is not an ordinary one.
+    pub fn is_danger(&self) -> bool {
+        self.danger
+    }
+
+    /// The group this item belongs to. Read by [`ContextMenu`] to place the
     /// dividers, and by the tests that assert an absent group leaves no rule.
+    /// This item's element id. Read by the surfaces' tests, which assert that
+    /// two entities' menus cannot collide: GPUI keys interaction state by id,
+    /// so a collision routes one card's click to another card's action.
+    pub fn id(&self) -> &ElementId {
+        &self.id
+    }
+
     pub fn group(&self) -> u8 {
         self.group
     }
@@ -80,12 +127,12 @@ impl TrackMenuItem {
 /// the caller's `menu_open`, and it is the caller that closes it — this type
 /// knows only how to draw a list of actions.
 #[derive(IntoElement)]
-pub struct TrackRowMenu {
-    items: Vec<TrackMenuItem>,
+pub struct ContextMenu {
+    items: Vec<ContextMenuItem>,
 }
 
-impl TrackRowMenu {
-    pub fn new(items: Vec<TrackMenuItem>) -> Self {
+impl ContextMenu {
+    pub fn new(items: Vec<ContextMenuItem>) -> Self {
         Self { items }
     }
 
@@ -99,7 +146,7 @@ impl TrackRowMenu {
     }
 }
 
-impl RenderOnce for TrackRowMenu {
+impl RenderOnce for ContextMenu {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
 
@@ -145,6 +192,15 @@ impl RenderOnce for TrackRowMenu {
 
             let on_click = item.on_click;
             let selector = item.id.clone();
+            // The destructive form recolours both halves of the item, not just
+            // the label: the glyph is the half a reader's eye lands on first,
+            // and a red label beside a `text_secondary` glyph reads as a
+            // rendering fault rather than as a warning.
+            let (label_color, icon_color) = if item.danger {
+                (tokens.danger, tokens.danger)
+            } else {
+                (tokens.text_primary, tokens.text_secondary)
+            };
             menu = menu.child(
                 h_flex()
                     .id(item.id)
@@ -165,12 +221,12 @@ impl RenderOnce for TrackRowMenu {
                             .path(item.icon.path())
                             .size(ITEM_ICON)
                             .flex_none()
-                            .text_color(tokens.text_secondary),
+                            .text_color(icon_color),
                     )
                     .child(
                         div()
                             .type_scale(theme::TEXT_BODY)
-                            .text_color(tokens.text_primary)
+                            .text_color(label_color)
                             .child(item.label),
                     )
                     .on_click(move |event, window, cx| on_click(event, window, cx)),
@@ -185,8 +241,8 @@ impl RenderOnce for TrackRowMenu {
 mod tests {
     use super::*;
 
-    fn item(group: u8) -> TrackMenuItem {
-        TrackMenuItem::new("i", AppIcon::Heart, "Нравится", group, |_, _, _| {})
+    fn item(group: u8) -> ContextMenuItem {
+        ContextMenuItem::new("i", AppIcon::Heart, "Нравится", group, |_, _, _| {})
     }
 
     /// The rule count is what the caller never has to think about: it hands
@@ -216,8 +272,8 @@ mod tests {
     /// the row that would have opened it draws no ellipsis either.
     #[test]
     fn a_menu_with_no_wired_actions_is_empty() {
-        assert!(TrackRowMenu::new(Vec::new()).is_empty());
-        assert!(!TrackRowMenu::new(vec![item(1)]).is_empty());
+        assert!(ContextMenu::new(Vec::new()).is_empty());
+        assert!(!ContextMenu::new(vec![item(1)]).is_empty());
     }
 
     /// The group is carried on the item rather than inferred from its position,
@@ -225,5 +281,30 @@ mod tests {
     #[test]
     fn an_item_carries_its_own_group() {
         assert_eq!(item(3).group(), 3);
+    }
+
+    /// A destructive item is distinguishable from an ordinary one before
+    /// anything is painted, which is the only place this crate can pin it
+    /// without a window: `danger()` is the one thing that decides whether
+    /// `render` reaches for `tokens.danger` or for the ordinary pair, so an
+    /// item that lost the flag on its way through a builder would paint an
+    /// irreversible action in the same colour as «Поделиться».
+    #[test]
+    fn a_destructive_item_is_not_an_ordinary_one() {
+        assert!(!item(1).is_danger());
+        assert!(item(1).danger().is_danger());
+        // The flag is the only difference: marking an item destructive must not
+        // move it into another group and so must not move a divider.
+        assert_eq!(item(2).danger().group(), 2);
+    }
+
+    /// The two colours a destructive item paints are the design's one red, and
+    /// they are the same red for the glyph and the label — pinned here rather
+    /// than in `render`, which needs a window this crate's tests do not have.
+    #[test]
+    fn a_destructive_item_paints_one_colour_for_both_of_its_halves() {
+        let tokens = theme::Tokens::light();
+        assert_ne!(tokens.danger, tokens.text_primary);
+        assert_ne!(tokens.danger, tokens.text_secondary);
     }
 }

@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{AppIcon, TrackMenuItem, TrackRowMenu, TypeScaleExt as _, theme};
+use crate::{AppIcon, ContextMenu, ContextMenuItem, TypeScaleExt as _, theme};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -172,7 +172,7 @@ pub struct TrackRow {
     /// caller can perform. An action the caller left out is absent from the
     /// menu rather than drawn inert, and an empty list means the row offers no
     /// menu at all.
-    menu: Vec<TrackMenuItem>,
+    menu: Vec<ContextMenuItem>,
     /// Closing the menu because the user pressed somewhere else, or pressed
     /// Escape.
     ///
@@ -308,7 +308,7 @@ impl TrackRow {
     }
 
     /// The actions the menu draws while it is open.
-    pub fn menu(mut self, items: Vec<TrackMenuItem>) -> Self {
+    pub fn menu(mut self, items: Vec<ContextMenuItem>) -> Self {
         self.menu = items;
         self
     }
@@ -807,7 +807,7 @@ impl RenderOnce for TrackRow {
                                                     .debug_selector(move || {
                                                         format!("{popup_selector}-popup")
                                                     })
-                                                    .child(TrackRowMenu::new(menu)),
+                                                    .child(ContextMenu::new(menu)),
                                             ),
                                     )
                                     .with_priority(1),

@@ -3,14 +3,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{Context, Entity, Subscription, Task};
+use gpui::{ClipboardItem, Context, Entity, Subscription, Task};
 use ymapi::{AccessToken, ApiError, ContextDetail, ContextRef, LibraryEntry, TrackSummary, YMApi};
 
-use crate::model::{CollectionTab, LibraryEntries, LibraryState, LikedTracks, RemovedTrack};
+use crate::model::{
+    CollectionTab, EntityPlay, LibraryEntries, LibraryState, LikedTracks, RemovedTrack,
+    seed_from_clock, shuffled,
+};
 use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, PlayerVm, SessionVm};
 
 type EntriesFuture = Pin<Box<dyn Future<Output = Result<Vec<LibraryEntry>, ApiError>>>>;
 type DetailFuture = Pin<Box<dyn Future<Output = Result<ContextDetail, ApiError>>>>;
+type EntityMutationFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>>>>;
 
 /// Shown when a card's play control could not get the entity's tracks.
 ///
@@ -18,6 +22,19 @@ type DetailFuture = Pin<Box<dyn Future<Output = Result<ContextDetail, ApiError>>
 /// that channel exists: the tab is still loaded and still usable, and the
 /// failure is about one action, not about the library.
 pub const PLAY_FAILED: &str = "Не удалось начать воспроизведение";
+
+/// Shown when the account's own copy of an album or a playlist could not be
+/// removed. Distinct wording from the track form ([`UNLIKE_FAILED`]) because it
+/// is a different noun and the user is looking at a grid of covers, not a list
+/// of tracks.
+pub const ENTITY_UNLIKE_FAILED: &str = "Не удалось убрать из коллекции";
+
+/// Shown after «Поделиться» put the entity's address on the clipboard.
+///
+/// The app has no share sheet and the design's item does not promise one; what
+/// it can honestly do is hand over the link, and the only way that is visible is
+/// to say so.
+pub const LINK_COPIED: &str = "Ссылка скопирована";
 
 /// Where the account's albums and playlists come from.
 ///
@@ -48,6 +65,18 @@ pub trait LibraryBackend: 'static {
     /// takes one anyway so a signed-in user's request carries their session,
     /// exactly as the detail screen's does.
     fn context_detail(&self, token: Option<AccessToken>, context: ContextRef) -> DetailFuture;
+
+    /// Put one album or playlist into the account's library, or take it out.
+    ///
+    /// `liked` is the state being asked for, not the state being left, so both
+    /// directions are one call site here — the rule
+    /// [`crate::viewmodel::LikesBackend::set_liked`] already states for tracks.
+    fn set_entity_liked(
+        &self,
+        token: AccessToken,
+        context: ContextRef,
+        liked: bool,
+    ) -> EntityMutationFuture;
 }
 
 /// The real service.
@@ -86,6 +115,24 @@ impl LibraryBackend for LiveLibrary {
             };
 
             api.context_detail(context).await
+        })
+    }
+
+    fn set_entity_liked(
+        &self,
+        token: AccessToken,
+        context: ContextRef,
+        liked: bool,
+    ) -> EntityMutationFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            match context {
+                ContextRef::Album { id } => api.set_album_liked(id, liked).await,
+                ContextRef::Playlist { uid, kind } => {
+                    api.set_playlist_liked(uid, kind, liked).await
+                }
+            }
         })
     }
 }
@@ -169,6 +216,11 @@ pub struct CollectionVm {
     /// Retained: dropping cancels. Separate from the tab tasks for the same
     /// reason those are separate from each other.
     play_task: Option<Task<()>>,
+    /// The outstanding «Убрать из любимых», kept for the reason every other task
+    /// on this ViewModel is: dropping the handle cancels the request, and a
+    /// mutation cancelled halfway through leaves the grid disagreeing with the
+    /// service.
+    like_task: Option<Task<()>>,
 }
 
 impl CollectionVm {
@@ -191,6 +243,7 @@ impl CollectionVm {
             library_backend,
             playing: None,
             play_task: None,
+            like_task: None,
         }
     }
 
@@ -385,6 +438,42 @@ impl CollectionVm {
         player: &Entity<PlayerVm>,
         cx: &mut Context<Self>,
     ) {
+        self.queue_entity(context, EntityPlay::FromStart, player, cx);
+    }
+
+    /// Command: «Перемешать» — the same tracks, in an order the user did not
+    /// choose, starting immediately.
+    pub fn shuffle_entity(
+        &mut self,
+        context: ContextRef,
+        player: &Entity<PlayerVm>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_entity(context, EntityPlay::Shuffled, player, cx);
+    }
+
+    /// Command: «Слушать далее» — the whole entity queued after the current
+    /// track, in order, starting nothing.
+    pub fn play_next_entity(
+        &mut self,
+        context: ContextRef,
+        player: &Entity<PlayerVm>,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue_entity(context, EntityPlay::Next, player, cx);
+    }
+
+    /// The one fetch behind all three, because all three want the same thing —
+    /// this entity's tracks, in the entity's own order — and differ only in what
+    /// they hand the player afterwards. Three copies of the supersede rule below
+    /// would be three chances to get the race wrong.
+    fn queue_entity(
+        &mut self,
+        context: ContextRef,
+        disposition: EntityPlay,
+        player: &Entity<PlayerVm>,
+        cx: &mut Context<Self>,
+    ) {
         let token = SessionVm::global(cx).read(cx).account_token();
         let player = player.clone();
         let backend = Rc::clone(&self.library_backend);
@@ -423,7 +512,22 @@ impl CollectionVm {
                             // read as a broken button.
                             this.notice = Some(PLAY_FAILED);
                         } else {
-                            player.update(cx, |player, cx| player.play_queue(ids, 0, cx));
+                            player.update(cx, |player, cx| match disposition {
+                                EntityPlay::FromStart => player.play_queue(ids, 0, cx),
+                                // Seeded here rather than inside `shuffled`, so
+                                // the permutation itself stays a pure function
+                                // the tests can pin.
+                                EntityPlay::Shuffled => player.play_queue(
+                                    shuffled(&ids, seed_from_clock()).into(),
+                                    0,
+                                    cx,
+                                ),
+                                // The tracks rather than the ids: the queue
+                                // panel draws what is coming, and an insertion
+                                // of bare ids would leave it with nothing to
+                                // draw them from.
+                                EntityPlay::Next => player.play_next_all(detail.tracks, cx),
+                            });
                         }
                     }
                     // The player's current queue is untouched: nothing was
@@ -435,6 +539,60 @@ impl CollectionVm {
             })
             .ok();
         }));
+    }
+
+    /// Command: «Убрать из любимых» — take this album or playlist out of the
+    /// account's library.
+    ///
+    /// The tab reloads on success rather than the card being removed locally.
+    /// A local removal would be the optimistic update the tracks tab does, and
+    /// it earns that by having a [`RemovedTrack`] undo path behind it; there is
+    /// no undo here, and a grid that removed a card the service kept would be
+    /// lying about somebody's library until the next visit.
+    pub fn unlike_entity(&mut self, context: ContextRef, cx: &mut Context<Self>) {
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            return;
+        };
+        let backend = Rc::clone(&self.library_backend);
+
+        self.notice = None;
+        cx.notify();
+
+        self.like_task = Some(cx.spawn(async move |this, cx| {
+            let result = backend.set_entity_liked(token, context, false).await;
+
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => match context {
+                        ContextRef::Album { .. } => {
+                            this.albums = LibraryEntries::Idle;
+                            this.load_albums(cx);
+                        }
+                        ContextRef::Playlist { .. } => {
+                            this.playlists = LibraryEntries::Idle;
+                            this.load_playlists(cx);
+                        }
+                    },
+                    Err(_) => this.notice = Some(ENTITY_UNLIKE_FAILED),
+                }
+
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Command: «Поделиться» — put this entity's public address on the
+    /// clipboard and say so.
+    ///
+    /// Synchronous, and deliberately not a task: nothing is requested. The URL
+    /// is built from the identity the card already carries
+    /// (`design.md` decision 9), because the service has no share-link endpoint
+    /// to ask.
+    pub fn share_entity(&mut self, context: ContextRef, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(ymapi::share_url(context)));
+        self.notice = Some(LINK_COPIED);
+        cx.notify();
     }
 
     /// Command: try a failed card tab again.

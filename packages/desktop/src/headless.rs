@@ -1735,6 +1735,7 @@ async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext
                 title: "Пыль".to_string(),
                 subtitle: Some("Aigel".to_string()),
                 cover_uri: None,
+                owned: false,
             }],
         ))
     });
@@ -5446,6 +5447,200 @@ async fn clicking_the_play_control_does_not_open_the_card(cx: &mut TestAppContex
     assert_eq!(played.get(), 1, "clicking the card also started playing it");
 }
 
+/// The «⋯» is a third intent, and the same overlap argument applies to it: it
+/// sits over the activate target, so a press that was not swallowed would open
+/// the entity behind the menu the user just asked for.
+#[gpui::test]
+async fn clicking_the_menu_control_neither_opens_nor_plays_the_card(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let played = Rc::new(Cell::new(0usize));
+    let menued = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let played = played.clone();
+        let menued = menued.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let played = played.clone();
+                let menued = menued.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_play(move |_, _, _| played.set(played.get() + 1))
+                        .on_menu(move |_, _, _| menued.set(menued.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "card-more");
+
+    assert_eq!(menued.get(), 1, "clicking the «⋯» did not ask for the menu");
+    assert_eq!(opened.get(), 0, "clicking the «⋯» also opened the entity");
+    assert_eq!(played.get(), 0, "clicking the «⋯» also started playing it");
+}
+
+/// The heart is the fourth intent and the same rule holds. Its state is passed
+/// in with its handler, because a heart drawn without one is a claim about the
+/// user's library that nothing can act on.
+#[gpui::test]
+async fn clicking_the_heart_reports_only_the_like(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let liked = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let liked = liked.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let liked = liked.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_like(true, move |_, _, _| liked.set(liked.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "card-like");
+
+    assert_eq!(liked.get(), 1, "clicking the heart did not report a like");
+    assert_eq!(opened.get(), 0, "clicking the heart also opened the entity");
+}
+
+/// The designed arrangement, in painted pixels: both pills inside the cover,
+/// bottom-aligned with each other, the heart outermost and the «⋯» to its left.
+#[gpui::test]
+async fn the_pills_sit_inside_the_covers_lower_right(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .width(gpui::px(128.))
+                    .on_menu(|_, _, _| {})
+                    .on_like(false, |_, _, _| {}),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let card = cx.debug_bounds("card").expect("no card");
+    let more = cx.debug_bounds("card-more").expect("no «⋯»");
+    let like = cx.debug_bounds("card-like").expect("no heart");
+    // The cover is a square of the card's own width, so its bottom edge is that
+    // far down from the card's top.
+    let cover_bottom = card.origin.y + card.size.width;
+    let cover_right = card.origin.x + card.size.width;
+
+    for (name, pill) in [("«⋯»", more), ("the heart", like)] {
+        assert!(
+            pill.origin.y + pill.size.height <= cover_bottom,
+            "{name} hangs below the cover, over the title"
+        );
+        assert!(
+            pill.origin.x + pill.size.width <= cover_right,
+            "{name} hangs off the cover's right edge"
+        );
+        assert_eq!(pill.size.width, pill.size.height, "{name} is not circular");
+    }
+
+    assert_eq!(
+        more.origin.y, like.origin.y,
+        "the two pills are not on one line"
+    );
+    assert!(
+        more.origin.x + more.size.width <= like.origin.x,
+        "the «⋯» and the heart overlap"
+    );
+}
+
+/// The rule every control on this card follows: no intent, no control. A card
+/// that drew an ellipsis over an entity whose surface can back nothing would be
+/// a control that silently does nothing.
+#[gpui::test]
+async fn a_card_draws_only_the_controls_it_was_given(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| vec![ui::ShelfCard::new("card", "Для дороги").on_activate(|_, _, _| {})])
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("card").is_some(), "the card did not paint");
+    assert!(cx.debug_bounds("card-more").is_none(), "an unwired «⋯»");
+    assert!(cx.debug_bounds("card-like").is_none(), "an unwired heart");
+    assert!(cx.debug_bounds("card-play").is_none(), "an unwired play");
+}
+
+/// An open menu paints its popup, and paints it under the «⋯» rather than
+/// somewhere the pointer would have to cross the card to reach.
+///
+/// The trigger's own opacity while the menu is open is not asserted here: it is
+/// a style refinement, and a painted-bounds probe cannot see one. It is stated
+/// in `entity-card` and read off the one call site instead.
+#[gpui::test]
+async fn an_open_menu_paints_its_popup_under_the_trigger(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .width(gpui::px(128.))
+                    .on_menu(|_, _, _| {})
+                    .menu(vec![ui::ContextMenuItem::new(
+                        "card-menu-share",
+                        ui::AppIcon::Share,
+                        "Поделиться",
+                        1,
+                        |_, _, _| {},
+                    )])
+                    .menu_open(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let more = cx.debug_bounds("card-more").expect("no «⋯»");
+    let popup = cx
+        .debug_bounds("card-menu")
+        .expect("the open menu drew nothing");
+
+    assert!(
+        popup.origin.y >= more.origin.y + more.size.height,
+        "the popup covers the control that opened it"
+    );
+    assert!(
+        cx.debug_bounds("card-menu-share").is_some(),
+        "the popup drew no items"
+    );
+}
+
+/// A menu with nothing wired is no menu: the popup is not drawn even while the
+/// surface says this card's menu is open, which is the same rule the track row's
+/// trigger follows.
+#[gpui::test]
+async fn an_open_menu_with_no_actions_paints_nothing(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_menu(|_, _, _| {})
+                    .menu_open(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("card-menu").is_none(), "an empty popup");
+}
+
 /// Pending replaces the glyph and moves nothing: a control that resized or
 /// shifted while a fetch was outstanding would move under the pointer that
 /// started it.
@@ -5862,6 +6057,13 @@ struct FakeLibrary {
     /// is what every test that is not about the in-flight state wants.
     delay: Cell<Option<Duration>>,
     executor: RefCell<Option<BackgroundExecutor>>,
+    /// Every entity a like control or menu item asked about, and the state it
+    /// asked for, so «Убрать из любимых» can be checked for having asked the
+    /// right thing about the right entity rather than merely for not crashing.
+    like_calls: RefCell<Vec<(ContextRef, bool)>>,
+    /// What the mutation answers. A failure here is how the notice path is
+    /// reached without a network.
+    like_answer: RefCell<Result<(), String>>,
 }
 
 impl FakeLibrary {
@@ -5877,6 +6079,8 @@ impl FakeLibrary {
             detail_requests: RefCell::new(Vec::new()),
             delay: Cell::new(None),
             executor: RefCell::new(None),
+            like_calls: RefCell::new(Vec::new()),
+            like_answer: RefCell::new(Ok(())),
         })
     }
 
@@ -5894,6 +6098,7 @@ fn library_entry(context: ContextRef, title: &str) -> ymapi::LibraryEntry {
         title: title.to_string(),
         subtitle: Some("Aigel".to_string()),
         cover_uri: Some(fixture_cover_uri("lib")),
+        owned: false,
     }
 }
 
@@ -5937,6 +6142,32 @@ impl LibraryBackend for FakeLibrary {
             // state a test wants when it is asking what a failure does.
             answer.ok_or_else(|| ApiError::Service("no detail staged".to_string()))
         })
+    }
+
+    fn set_entity_liked(
+        &self,
+        _token: AccessToken,
+        context: ContextRef,
+        liked: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+        self.like_calls.borrow_mut().push((context, liked));
+
+        // Answered by dropping the entity from whichever list holds it, so the
+        // reload the ViewModel performs afterwards sees what the service would
+        // have seen. A fake that answered `Ok` and kept the entry would let a
+        // test pass while the grid still showed a card the account no longer
+        // has.
+        if !liked {
+            for list in [&self.albums, &self.playlists] {
+                if let Ok(entries) = list.borrow_mut().as_mut() {
+                    entries.retain(|entry| entry.context != context);
+                }
+            }
+        }
+
+        let answer = self.like_answer.borrow().clone();
+
+        Box::pin(async move { answer.map_err(ApiError::Service) })
     }
 }
 
@@ -8840,7 +9071,7 @@ async fn a_row_paints_a_menu_trigger_only_where_a_menu_was_wired(cx: &mut TestAp
 /// inside a 54 px row and be clipped to it.
 #[gpui::test]
 async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8892,7 +9123,7 @@ async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
 /// carries for it.
 #[gpui::test]
 async fn a_closed_menu_paints_no_popup(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8939,14 +9170,14 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
         let liked = liked.clone();
         let queued = queued.clone();
         vec![
-            ui::TrackMenuItem::new(
+            ui::ContextMenuItem::new(
                 "row-menu-like",
                 ui::AppIcon::Heart,
                 "Нравится",
                 1,
                 move |_, _, _| liked.set(liked.get() + 1),
             ),
-            ui::TrackMenuItem::new(
+            ui::ContextMenuItem::new(
                 "row-menu-play-next",
                 ui::AppIcon::PlayNext,
                 "Слушать далее",
@@ -8998,7 +9229,7 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
 /// rule that separated it rather than leaving one at the edge.
 #[gpui::test]
 async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
-    let single = vec![ui::TrackMenuItem::new(
+    let single = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -9006,14 +9237,14 @@ async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
         |_, _, _| {},
     )];
     let two_groups = vec![
-        ui::TrackMenuItem::new(
+        ui::ContextMenuItem::new(
             "other-menu-like",
             ui::AppIcon::Heart,
             "Нравится",
             1,
             |_, _, _| {},
         ),
-        ui::TrackMenuItem::new(
+        ui::ContextMenuItem::new(
             "other-menu-play-next",
             ui::AppIcon::PlayNext,
             "Слушать далее",

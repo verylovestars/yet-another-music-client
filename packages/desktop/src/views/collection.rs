@@ -14,9 +14,12 @@ use ui::{
     FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, ShelfCard,
     SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
-use ymapi::{CoverSize, TrackSummary};
+use ymapi::{ContextRef, CoverSize, TrackSummary};
 
-use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
+use super::{
+    EntityMenuActions, MenuState, TrackMenuContext, entity_menu_items, route_page,
+    track_menu_items, windowed_route_page,
+};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{self, CollectionTab, LibraryEntries, LibraryState, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LikesVm, PlayerVm, SessionVm};
@@ -108,7 +111,7 @@ pub struct Collection {
     /// `CollectionVm` because it is not part of the library: signing out or
     /// refetching does not have an opinion about an open menu, and a ViewModel
     /// that carried it would have to.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter field's buffer.
     ///
     /// Owned by the view rather than by an element, so it survives the header
@@ -259,7 +262,7 @@ impl Collection {
             vm,
             player,
             app,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll_handle: ScrollHandle::new(),
@@ -481,7 +484,7 @@ impl Render for Collection {
         // branches.
         let player = self.player.clone();
         let app = self.app.clone();
-        let closed = TrackMenuState::default();
+        let closed = MenuState::default();
         let menu_focus = self.menu_focus.clone();
 
         route_page(
@@ -526,7 +529,7 @@ struct Visible<'a> {
     player: &'a Entity<PlayerVm>,
     app: &'a Entity<AppVm>,
     /// Which row's menu is open, so the row that owns it draws its open form.
-    menu: &'a TrackMenuState,
+    menu: &'a MenuState,
     /// The focus an open menu takes.
     menu_focus: &'a FocusHandle,
 }
@@ -988,38 +991,97 @@ fn cards_body(
 /// two intents do.
 fn card(entry: &ymapi::LibraryEntry, pending: bool, cx: &mut Context<Collection>) -> AnyElement {
     let context = entry.context;
+    // Keyed by the identity, never by the title: two playlists may share a
+    // title, and with hover now carrying visible controls a collision shows one
+    // card's play button over another card's artwork. The same key names this
+    // card's menu, so the popup and the card cannot disagree about which entity
+    // is open.
+    let key = SharedString::from(format!("collection-{}", context.element_key()));
+    let menu_open = cx.entity().read(cx).menu.is_open(&key);
+    let menu_key = key.clone();
+    let dismiss_key = key.clone();
 
-    ShelfCard::new(
-        // Keyed by the identity, never by the title: two playlists may share a
-        // title, and with hover now carrying a visible control a collision shows
-        // one card's play button over another card's artwork.
-        SharedString::from(format!("collection-{}", context.element_key())),
-        entry.title.clone(),
-    )
-    .subtitle(entry.subtitle.clone())
-    .width(CARD_WIDTH)
-    // The size is the slot's, not the entity's. `ymapi::cover_url` is the one
-    // resolver and the path is passed through unmodified.
-    .cover(
-        entry
-            .cover_uri
-            .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
-    )
-    .on_activate(cx.listener(move |this, _, _, cx| {
-        this.app.update(cx, |app, cx| {
-            app.navigate(Route::Context(context), cx);
-        });
-    }))
-    // Play, not open: the route stays where it is, and what plays is what the
-    // entity's own screen would play.
-    .on_play(cx.listener(move |this, _, _, cx| {
-        let player = this.player.clone();
-        this.vm
-            .update(cx, |vm, cx| vm.play_entity(context, &player, cx));
-    }))
-    .pending(pending)
-    .into_any_element()
+    // Every entity in these two tabs is in the account's library — that is why
+    // it is in the tab — so the heart is filled and the library action is
+    // «Убрать из любимых». Home and Search know no such thing and draw neither.
+    let view = cx.entity();
+    let entity_action = |run: fn(&mut Collection, ContextRef, &mut Context<Collection>)| {
+        let view = view.clone();
+        Rc::new(move |cx: &mut gpui::App| {
+            view.update(cx, |this, cx| run(this, context, cx));
+        }) as Rc<dyn Fn(&mut gpui::App)>
+    };
+
+    let menu = entity_menu_items(
+        &key,
+        EntityMenuActions {
+            play_next: entity_action(|this, context, cx| {
+                let player = this.player.clone();
+                this.vm
+                    .update(cx, |vm, cx| vm.play_next_entity(context, &player, cx));
+            }),
+            shuffle: entity_action(|this, context, cx| {
+                let player = this.player.clone();
+                this.vm
+                    .update(cx, |vm, cx| vm.shuffle_entity(context, &player, cx));
+            }),
+            share: entity_action(|this, context, cx| {
+                this.vm.update(cx, |vm, cx| vm.share_entity(context, cx));
+            }),
+            unlike: Some(entity_action(|this, context, cx| {
+                this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+            })),
+        },
+    );
+
+    ShelfCard::new(key, entry.title.clone())
+        .subtitle(entry.subtitle.clone())
+        .width(CARD_WIDTH)
+        // The size is the slot's, not the entity's. `ymapi::cover_url` is the one
+        // resolver and the path is passed through unmodified.
+        .cover(
+            entry
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+        )
+        .on_activate(cx.listener(move |this, _, _, cx| {
+            this.app.update(cx, |app, cx| {
+                app.navigate(Route::Context(context), cx);
+            });
+        }))
+        // Play, not open: the route stays where it is, and what plays is what the
+        // entity's own screen would play.
+        .on_play(cx.listener(move |this, _, _, cx| {
+            let player = this.player.clone();
+            this.vm
+                .update(cx, |vm, cx| vm.play_entity(context, &player, cx));
+        }))
+        .pending(pending)
+        // The heart, and the menu it duplicates. Both act on the library, and both
+        // go through the one command, so a card unliked from the heart and one
+        // unliked from the menu are the same operation.
+        .on_like(
+            true,
+            cx.listener(move |this, _, _, cx| {
+                this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+            }),
+        )
+        .menu(menu)
+        .menu_open(menu_open)
+        .menu_focus(cx.entity().read(cx).menu_focus.clone())
+        .on_menu(cx.listener(move |this, _, window, cx| {
+            this.toggle_menu(menu_key.clone(), window, cx);
+        }))
+        // Not `cx.listener`: a dismissal carries no click event, so the handler
+        // takes the window and the app rather than a listener's four arguments.
+        .on_menu_dismiss({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_key, window, cx));
+            }
+        })
+        .into_any_element()
 }
 
 /// The sign-in invitation, shared by every account-bound tab.

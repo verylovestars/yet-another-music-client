@@ -440,6 +440,37 @@ impl PlayerVm {
         cx.notify();
     }
 
+    /// Command: queue a whole entity immediately after the track playing.
+    ///
+    /// A card's «Слушать далее». The plural of [`PlayerVm::play_next`] rather
+    /// than a loop over it, because each singular insertion lands directly
+    /// after the current entry and a loop would queue the album backwards —
+    /// `Queue::insert_all_next` says the same thing from the other side.
+    ///
+    /// The empty-queue case falls back to *starting* the entity, exactly as the
+    /// singular form does: nothing is playing, so there is no current entry for
+    /// these to be next after, and a menu item that reports success while
+    /// changing nothing is the defect this codebase keeps removing.
+    pub fn play_next_all(&mut self, tracks: Vec<TrackSummary>, cx: &mut Context<Self>) {
+        if tracks.is_empty() {
+            return;
+        }
+
+        let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+
+        if !self.queue.insert_all_next(&ids) {
+            self.play_queue(Rc::from(ids), 0, cx);
+            return;
+        }
+
+        // Dropped rather than patched, for the reason `play_next` gives: the
+        // panel's metadata is a cache of `upcoming()` fetched in pages, and an
+        // insertion in the middle invalidates every entry after it.
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+    }
+
     /// Command: move to the next queue entry.
     ///
     /// Stops at the end unless repeat says to wrap. Stopping is not a failure

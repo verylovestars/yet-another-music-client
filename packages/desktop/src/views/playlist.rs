@@ -15,7 +15,7 @@ use ui::{
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
-use super::{TrackMenuContext, TrackMenuState, track_menu_items};
+use super::{MenuState, TrackMenuContext, track_menu_items};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{LikedTracks, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
@@ -83,7 +83,7 @@ pub struct Playlist {
     /// The focus an open row menu takes, so Escape reaches it.
     menu_focus: FocusHandle,
     /// Which row's context menu is open.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter's editing buffer. A `gpui_component` entity, not a ViewModel:
     /// the query it produces is forwarded to a command, which is what the rest of
     /// the screen renders from.
@@ -161,7 +161,7 @@ impl Playlist {
             vm,
             app,
             player,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll: VirtualListScrollHandle::new(),
