@@ -48,6 +48,8 @@ pub struct RodioEngine {
     /// The level the next append is given. `rodio`'s own default is 1.0, and the
     /// application's is not.
     volume: Mutex<f32>,
+    /// The target of a seek the audio thread has not confirmed yet.
+    seeking: Arc<Mutex<Option<Duration>>>,
 }
 
 impl Default for RodioEngine {
@@ -64,6 +66,7 @@ impl RodioEngine {
             generation: Arc::new(AtomicU64::new(0)),
             loading: Arc::new(AtomicBool::new(false)),
             volume: Mutex::new(1.),
+            seeking: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -90,6 +93,21 @@ impl RodioEngine {
         Ok(handle)
     }
 
+    /// Drop every queued source without waiting for the audio thread.
+    ///
+    /// Not `Player::clear`: that one calls `sleep_until_end` and blocks the
+    /// caller until the audio thread has consumed the skip, which it does from
+    /// inside the source's `periodic_access`. A source that is blocked in a
+    /// `Read` on a stream still downloading never gets there, so `clear` from a
+    /// command froze the UI for as long as the network took to answer. `skip_one`
+    /// only raises the skip count; the audio thread honours it at its next pull,
+    /// and the loader thread waiting in `sleep_until_end` is released then.
+    fn discard(player: &Player) {
+        for _ in 0..player.len() {
+            player.skip_one();
+        }
+    }
+
     fn push(events: &Mutex<VecDeque<AudioEvent>>, event: AudioEvent) {
         events
             .lock()
@@ -106,10 +124,11 @@ impl AudioEngine for RodioEngine {
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.loading.store(true, Ordering::SeqCst);
+        *self.seeking.lock().expect("the seek lock is held") = None;
 
-        // Discards the previous track. `clear` also resets the reported
+        // Discards the previous track. A skip also resets the reported
         // position, which is what makes a new track start the bar at zero.
-        player.clear();
+        Self::discard(&player);
         player.set_volume(*self.volume.lock().expect("the volume lock is held"));
         player.play();
 
@@ -181,8 +200,8 @@ impl AudioEngine for RodioEngine {
                 loading.store(false, Ordering::SeqCst);
 
                 // Re-armed by every `append`, so this waits for *this* source.
-                // A concurrent `clear` can take the signal first, in which case
-                // this returns at once and the generation check discards it.
+                // A skip from `play` or `stop` ends the source early and fires
+                // the same signal; the generation check discards it then.
                 player.sleep_until_end();
 
                 if !current() {
@@ -225,6 +244,7 @@ impl AudioEngine for RodioEngine {
     fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.loading.store(false, Ordering::SeqCst);
+        *self.seeking.lock().expect("the seek lock is held") = None;
 
         if let Some(output) = self
             .output
@@ -232,22 +252,56 @@ impl AudioEngine for RodioEngine {
             .expect("the audio output lock is held")
             .as_ref()
         {
-            output.player.clear();
+            Self::discard(&output.player);
+            output.player.pause();
         }
     }
 
     fn seek(&self, position: Duration) -> Result<(), AudioFault> {
-        let output = self.output.lock().expect("the audio output lock is held");
-        let Some(output) = output.as_ref() else {
-            // Nothing loaded: there is no position to move, and that is not a
-            // failure of the seek.
-            return Ok(());
+        let player = {
+            let output = self.output.lock().expect("the audio output lock is held");
+            let Some(output) = output.as_ref() else {
+                // Nothing loaded: there is no position to move, and that is
+                // not a failure of the seek.
+                return Ok(());
+            };
+            output.player.clone()
         };
 
-        output
-            .player
-            .try_seek(position)
-            .map_err(|_| AudioFault::Seek)
+        // `Player::try_seek` waits for the audio thread to report back, and on
+        // a stream still downloading the decoder cannot answer until the bytes
+        // at the target have arrived. That wait belongs off the caller's
+        // thread; a failure comes back as an event, like the loader's do.
+        let generation = self.generation.load(Ordering::SeqCst);
+        let generations = self.generation.clone();
+        let events = self.events.clone();
+        let seeking = self.seeking.clone();
+
+        *seeking.lock().expect("the seek lock is held") = Some(position);
+
+        std::thread::Builder::new()
+            .name("audio-seek".to_string())
+            .spawn(move || {
+                let result = player.try_seek(position);
+
+                let mut pending = seeking.lock().expect("the seek lock is held");
+                if *pending == Some(position) {
+                    *pending = None;
+                }
+                drop(pending);
+
+                if result.is_err() && generations.load(Ordering::SeqCst) == generation {
+                    Self::push(&events, AudioEvent::Fault(AudioFault::Seek));
+                }
+            })
+            .map_err(|_| {
+                // No thread, no seek: the bar must not keep showing a target
+                // nothing is moving towards.
+                *self.seeking.lock().expect("the seek lock is held") = None;
+                AudioFault::Seek
+            })?;
+
+        Ok(())
     }
 
     fn set_volume(&self, level: f32) {
@@ -267,6 +321,12 @@ impl AudioEngine for RodioEngine {
     fn position(&self) -> Duration {
         if self.loading.load(Ordering::SeqCst) {
             return Duration::ZERO;
+        }
+
+        if let Some(target) = *self.seeking.lock().expect("the seek lock is held") {
+            // The decoder still reports where it was; the bar shows where it
+            // was told to go, so a seek does not visibly snap back and forth.
+            return target;
         }
 
         self.output

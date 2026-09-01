@@ -1040,6 +1040,75 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
     );
 }
 
+/// Recording a playback limit is a session notify, but not a session *change*:
+/// the library must not reload — and must not jump to the top — because a
+/// track was activated. It did, and every click on a track refetched the whole
+/// list while the stream was starting.
+#[gpui::test]
+async fn activating_a_track_does_not_reload_the_library(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        install_likes(executor, cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let (ids, rows) = liked(&["1", "2", "3", "4", "5"]);
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
+    });
+    cx.run_until_parked();
+
+    let loaded = collection_vm.read_with(cx, |vm, _| vm.visible_rows().len());
+    assert_eq!(loaded, 5);
+
+    // What `PlayerVm::apply` does once the activation answers.
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.record_playback_limit(PlaybackLimit::Full, cx)
+        })
+    });
+    cx.run_until_parked();
+
+    collection_vm.read_with(cx, |vm, _| {
+        // A reload goes through `load_tracks`, whose first act is `Loading`.
+        assert!(
+            matches!(vm.library(), LibraryState::Loaded { .. }),
+            "recording a playback limit reloaded the library: {:?}",
+            vm.library()
+        );
+        assert_eq!(vm.visible_rows().len(), loaded);
+    });
+    // The view stays where it was; `collection` is held so the observer lives.
+    drop(collection);
+}
+
 /// A session change reloads the list, so the offset must return to the top.
 ///
 /// `collection-library` requires this — "Reloading the list returns to the top",
@@ -3925,14 +3994,113 @@ async fn changing_quality_does_not_interrupt_playback(cx: &mut TestAppContext) {
         assert_eq!(player.play_state(), PlayState::Playing);
     });
 
-    // The next activation asks for the tier the preference now names.
-    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    // The next activation asks for the tier the preference now names. A
+    // different track, because activating the loaded one again toggles it
+    // rather than resolving the stream a second time.
+    backend.offer("b", PlaybackLimit::Full);
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("b", cx)));
     cx.run_until_parked();
 
     assert_eq!(
         backend.qualities(),
         vec![StreamQuality::High, StreamQuality::Standard]
     );
+}
+
+/// Activating the track the engine already holds is a play/pause toggle, not a
+/// second activation: the user clicking the playing row expects it to pause,
+/// not to fetch the stream again and jump back to the start.
+#[gpui::test]
+async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+    engine.set_position(Duration::from_secs(42));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+    let plays = |engine: &FakeEngine| {
+        engine
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, audio::Call::Play(_)))
+            .count()
+    };
+    assert_eq!(plays(&engine), 1);
+
+    // Second click: pauses, keeps the position, asks the service nothing.
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string()],
+        "the second click re-fetched"
+    );
+    assert_eq!(plays(&engine), 1, "the second click restarted the engine");
+    assert!(engine.calls().contains(&audio::Call::Pause));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert_eq!(player.position(), Duration::from_secs(42));
+    });
+
+    // Third click: resumes.
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert!(engine.calls().contains(&audio::Call::Resume));
+    assert_eq!(plays(&engine), 1);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    // Also from a list: the queue is adopted, the sound is toggled.
+    let ids: Rc<[String]> = Rc::from(["a".to_string(), "b".to_string()]);
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids, 0, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+    assert_eq!(plays(&engine), 1);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert_eq!(player.upcoming_count(), 1);
+    });
+}
+
+/// A track that has stopped — here, the end of a preview — is not "held" any
+/// more: the next click on it must start it over rather than resume nothing.
+#[gpui::test]
+async fn activating_a_finished_track_starts_it_again(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer(
+        "a",
+        PlaybackLimit::Preview {
+            duration: Duration::from_secs(30),
+        },
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::Bound,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["a".to_string(), "a".to_string()]);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
 }
 
 // An end-to-end test of the *real* engine against the *real* service does not
@@ -4068,13 +4236,15 @@ async fn quality_follows_entitlement_not_only_the_preference(cx: &mut TestAppCon
 
     assert_eq!(backend.qualities(), vec![StreamQuality::Standard]);
 
-    // With Plus, the same preference now means the high tier.
+    // With Plus, the same preference now means the high tier. A different
+    // track: re-activating the loaded one is a toggle, not a fetch.
+    backend.offer("b", PlaybackLimit::Full);
     cx.update(|cx| {
         SessionVm::global(cx).update(cx, |session, cx| {
             session.authenticate_for_test(account(), cx);
         });
     });
-    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("b", cx)));
     cx.run_until_parked();
 
     assert_eq!(

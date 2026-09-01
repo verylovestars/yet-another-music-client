@@ -102,9 +102,20 @@ impl Home {
         // No scroll reset, unlike Collection's: this replaces six cards with a few
         // cards in a row that does not scroll, and the page offset still describes
         // the same page.
+        //
+        // Only the sign-in transition counts. `SessionVm` also notifies when a
+        // playback limit is recorded after an activation, and reloading both
+        // rows on that made a click on a track refetch the page.
+        let mut was_signed_in = session.read(cx).is_authenticated();
         let _session = cx.observe(&session, {
             let vm = vm.clone();
-            move |_this: &mut Self, _session, cx| {
+            move |_this: &mut Self, session, cx| {
+                let signed_in = session.read(cx).is_authenticated();
+                if signed_in == was_signed_in {
+                    return;
+                }
+                was_signed_in = signed_in;
+
                 vm.update(cx, |vm, cx| {
                     vm.load_shelf(cx);
                     // Both, because both are account-bound and both are wrong

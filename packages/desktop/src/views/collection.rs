@@ -198,10 +198,21 @@ impl Collection {
         // The session is the only thing that decides whether there is a library
         // at all, so a change in it reloads or clears — in place, with no
         // navigation. The view caches nothing; it forwards to a command.
+        //
+        // Reacts to the sign-in *transition*, not to every notify, the way
+        // `LikesVm::watch_session` does: `SessionVm` also carries the playback
+        // limit, and recording one after an activation notified this observer
+        // too. That refetched the whole library on a click and threw the list
+        // back to the top while the track was starting.
+        let mut was_signed_in = session.read(cx).is_authenticated();
         let subscription = cx.observe(&session, {
             let vm = vm.clone();
             move |this: &mut Self, session, cx| {
                 let signed_in = session.read(cx).is_authenticated();
+                if signed_in == was_signed_in {
+                    return;
+                }
+                was_signed_in = signed_in;
 
                 vm.update(cx, |vm, cx| {
                     if signed_in {

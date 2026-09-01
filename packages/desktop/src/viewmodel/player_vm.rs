@@ -123,6 +123,13 @@ pub struct PlayerVm {
     queue_visible: bool,
     /// The last failure, cleared by the next activation that works.
     fault: Option<PlaybackFault>,
+    /// Whether the engine holds a playable source for `track`.
+    ///
+    /// True from a successful `apply` until something ends that source: a new
+    /// activation, a stop, a fault, or the source running out. This is what
+    /// lets a second click on the loaded track pause it instead of resolving
+    /// the stream again and starting over.
+    stream_loaded: bool,
     /// Held so the activation fetch is not cancelled by being dropped.
     /// Reassigning it cancels the previous one: latest wins.
     task: Option<Task<()>>,
@@ -156,6 +163,7 @@ impl PlayerVm {
             queue_requested: 0,
             queue_visible: false,
             fault: None,
+            stream_loaded: false,
             task: None,
             tick: None,
             queue_task: None,
@@ -239,6 +247,19 @@ impl PlayerVm {
         }
     }
 
+    /// Whether `track_id` is the track the engine is already holding.
+    ///
+    /// Activating it again would resolve the stream a second time and restart
+    /// from zero, which turns every repeated click into a round trip and a
+    /// jump back to the beginning. The loaded track is toggled instead.
+    fn holds(&self, track_id: &str) -> bool {
+        self.stream_loaded
+            && self
+                .track
+                .as_ref()
+                .is_some_and(|track| track.id == track_id)
+    }
+
     /// The tier to ask the service for.
     ///
     /// The stored preference alone is not enough: it survives a sign-out, so a
@@ -318,6 +339,12 @@ impl PlayerVm {
         self.queue = Queue::single(track_id.to_string());
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
+
+        if self.holds(track_id) {
+            self.toggle_play(cx);
+            return;
+        }
+
         self.activate(track_id, cx);
     }
 
@@ -329,8 +356,12 @@ impl PlayerVm {
     /// nothing about what this session may play or where the audio is.
     pub fn play_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
         let id = track.id.clone();
-        self.track = Some(track);
-        self.limit = None;
+
+        if !self.holds(&id) {
+            self.track = Some(track);
+            self.limit = None;
+        }
+
         self.load_track(&id, cx);
     }
 
@@ -349,6 +380,7 @@ impl PlayerVm {
         self.position = Duration::ZERO;
         self.play_state = PlayState::Paused;
         self.fault = None;
+        self.stream_loaded = false;
         self.tick = None;
         self.task = None;
         cx.notify();
@@ -370,6 +402,15 @@ impl PlayerVm {
         self.queue = queue;
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
+
+        // Same track, clicked again from a list: the new queue is adopted so
+        // what follows is what the user is looking at, but the sound is
+        // toggled rather than fetched and restarted.
+        if self.holds(&id) {
+            self.toggle_play(cx);
+            return;
+        }
+
         self.activate(&id, cx);
     }
 
@@ -510,6 +551,7 @@ impl PlayerVm {
     pub fn stop_playback(&mut self, cx: &mut Context<Self>) {
         self.engine.stop();
         self.play_state = PlayState::Paused;
+        self.stream_loaded = false;
         self.tick = None;
         self.task = None;
         cx.notify();
@@ -573,6 +615,7 @@ impl PlayerVm {
         // Cleared here rather than on success: the bar must not keep showing a
         // failure from the track before this one while this one is loading.
         self.fault = None;
+        self.stream_loaded = false;
         self.position = Duration::ZERO;
         self.play_state = PlayState::Playing;
         cx.notify();
@@ -629,6 +672,7 @@ impl PlayerVm {
 
         match self.engine.play(request) {
             Ok(()) => {
+                self.stream_loaded = true;
                 self.play_state = PlayState::Playing;
                 self.start_tick(cx);
                 cx.notify();
@@ -640,6 +684,7 @@ impl PlayerVm {
     /// Record a failure and stop claiming to play.
     fn fail(&mut self, fault: PlaybackFault, cx: &mut Context<Self>) {
         self.fault = Some(fault);
+        self.stream_loaded = false;
         self.play_state = PlayState::Paused;
         self.tick = None;
         cx.notify();
@@ -699,6 +744,8 @@ impl PlayerVm {
                 // step through their whole library in 30-second slices.
                 self.position = self.seekable_to().unwrap_or(self.position);
                 self.play_state = PlayState::Paused;
+                // The bounded source is consumed; the next click starts over.
+                self.stream_loaded = false;
                 cx.notify();
                 false
             }
