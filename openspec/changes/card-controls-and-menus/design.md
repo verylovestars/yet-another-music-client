@@ -93,12 +93,18 @@ There is no share-link endpoint. `music.yandex.ru/album/{id}` and
 and both components are already inside `ContextRef`. This lives in `ymapi::share_url`, next to the
 identity it formats — a URL assembled inside `render` is a URL nobody can test.
 
-## 10. Album and playlist likes join the likes capability
+## 10. The entity like is `ymapi`'s to perform and Collection's to own
 
-`LikesBackend` is tracks-only (`liked_ids`, `set_liked`). The card's like is the same idea against a
-different noun, so `ymapi` gains `set_album_liked` / `set_playlist_liked` and the `track-likes`
-capability is re-scoped to say *likes*. A parallel entity-likes ViewModel would give the app two
-answers to "is this liked" and two homes for the optimistic-update rule.
+`ymapi` gains `set_album_liked` / `set_playlist_liked` beside `like_track`, because they are the same
+request against a different noun.
+
+The *app-side* owner is not `LikesVm`, and the first draft of this decision was wrong to say it
+would be. `LikesVm` exists because a track's like state is a set the whole app reads — the row, the
+player bar and the menu all ask it the same question, so one answer has to exist. No surface in this
+app ever asks whether an album is liked: the two Collection tabs know it by construction, and Home
+and Search deliberately do not know it at all (decision 6). A global entity-like set would be a
+cache with exactly one writer and no readers. So the mutation goes on `LibraryBackend`, next to the
+requests whose answers it invalidates, and `track-likes` is left alone.
 
 ## 11. Ownership comes from the request that already knows it
 
