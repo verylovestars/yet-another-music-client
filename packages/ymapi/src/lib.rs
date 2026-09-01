@@ -33,6 +33,7 @@ mod library;
 mod recent;
 mod runtime;
 mod search;
+mod share;
 mod shelf;
 mod storage;
 mod stream;
@@ -53,6 +54,7 @@ pub use library::{
 pub use recent::{ContextRef, RecentContext, RecentResponse};
 pub use runtime::run;
 pub use search::{LAST_SEARCH_PAGE, SearchPage, SearchScope};
+pub use share::share_url;
 pub use shelf::{LandingResponse, ShelfEntry};
 pub use storage::{StorageError, TokenStore};
 pub use stream::{Activation, StreamQuality, StreamSource};

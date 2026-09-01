@@ -42,6 +42,24 @@ pub struct LibraryEntry {
     /// [`crate::cover_url`] is the one resolver, and the size belongs to the
     /// slot that draws the card.
     pub cover_uri: Option<String>,
+    /// Whether the account owns this entity rather than merely having saved it.
+    ///
+    /// Answered here because this is the only place in the app where it is free:
+    /// `users/{uid}/playlists/list` is *by definition* the account's own
+    /// playlists and `users/{uid}/likes/playlists` is by definition other
+    /// people's, so the request that produced an entry already knows. Deriving
+    /// it later would mean comparing the entry's owner against the account uid,
+    /// which would put the uid into a public type — the one thing this crate
+    /// keeps to itself.
+    ///
+    /// Always `false` for an album: an album belongs to its label, an account
+    /// can only like one, and there is no "my albums" request to be on the other
+    /// side of.
+    ///
+    /// Nothing reads it yet. It exists because «Удалить плейлист» is the next
+    /// action anyone will ask for and it is destructive, so the answer to *may
+    /// this be deleted* must not be a guess made by the screen that offers it.
+    pub owned: bool,
 }
 
 /// The Russian plural for a playlist's track count, which is the subtitle the
@@ -133,6 +151,8 @@ impl WireAlbum {
             // height, and six cards of six heights is what that costs.
             subtitle: (!artists.is_empty()).then(|| artists.join(", ")),
             cover_uri: non_blank(self.cover_uri.as_deref()),
+            // An album is never owned; see `LibraryEntry::owned`.
+            owned: false,
         })
     }
 }
@@ -201,7 +221,9 @@ impl LikedPlaylistsResponse {
             self.envelope
                 .into_result("the liked playlists")?
                 .iter()
-                .filter_map(|liked| liked.playlist.as_ref().and_then(WirePlaylist::reduce))
+                // Saved, not owned: this endpoint is the definition of the
+                // other person's playlist.
+                .filter_map(|liked| liked.playlist.as_ref().and_then(|it| it.reduce(false)))
                 .collect(),
             total,
         ))
@@ -214,13 +236,19 @@ impl OwnPlaylistsResponse {
             .0
             .into_result("the account's playlists")?
             .iter()
-            .filter_map(WirePlaylist::reduce)
+            // The one request whose entries are owned by definition.
+            .filter_map(|playlist| playlist.reduce(true))
             .collect())
     }
 }
 
 impl WirePlaylist {
-    fn reduce(&self) -> Option<LibraryEntry> {
+    /// `owned` is a parameter rather than something read off the object because
+    /// the wire object does not say: the same `{uid, kind, title, ...}` shape
+    /// arrives from the own-playlists list, from the liked-playlists list and
+    /// from search, and only the request it came out of distinguishes them. A
+    /// caller therefore cannot forget to state it.
+    fn reduce(&self, owned: bool) -> Option<LibraryEntry> {
         // Both halves or neither. A `kind` with a guessed `uid` addresses a real
         // playlist that is not this one, which is worse than one card fewer.
         let (uid, kind) = self.uid.zip(self.kind)?;
@@ -231,6 +259,7 @@ impl WirePlaylist {
             subtitle: self.track_count.map(tracks_line),
             title,
             cover_uri: self.cover.as_ref().and_then(choose_cover),
+            owned,
         })
     }
 }
@@ -257,8 +286,12 @@ impl WireSearchAlbum {
 pub(crate) struct WireSearchPlaylist(WirePlaylist);
 
 impl WireSearchPlaylist {
+    /// Never owned. Search answers the *catalogue*, not the library, so a hit
+    /// that happens to be one of the account's own playlists still arrives with
+    /// nothing on it saying so — and claiming ownership on a guess is what would
+    /// offer a delete action for someone else's playlist.
     pub(crate) fn reduce(&self) -> Option<LibraryEntry> {
-        self.0.reduce()
+        self.0.reduce(false)
     }
 }
 
@@ -309,6 +342,7 @@ mod tests {
                 title: "Пыль".to_string(),
                 subtitle: Some("Aigel".to_string()),
                 cover_uri: Some("avatars.yandex.net/a/%%".to_string()),
+                owned: false,
             }]
         );
     }
@@ -353,7 +387,7 @@ mod tests {
     #[test]
     fn a_playlist_reduces_to_a_card() {
         let entry = playlist(Some(692_529_388), Some(186_618_111), Some(24))
-            .reduce()
+            .reduce(true)
             .expect("a readable playlist");
 
         assert_eq!(
@@ -366,12 +400,61 @@ mod tests {
         assert_eq!(entry.subtitle.as_deref(), Some("24 трека"));
     }
 
+    /// Which request an entry came out of is the whole answer to `owned`, so
+    /// this pins that each of the two playlist listings states its own — a
+    /// listing that forgot would offer a destructive action on someone else's
+    /// playlist, or withhold it on the account's own.
+    #[test]
+    fn the_request_an_entry_came_from_decides_whether_it_is_owned() {
+        let own = OwnPlaylistsResponse(Envelope::for_test(
+            Some(vec![playlist(Some(1), Some(2), Some(3))]),
+            None,
+        ))
+        .into_entries()
+        .expect("not an error");
+
+        let (saved, _) = LikedPlaylistsResponse {
+            envelope: Envelope::for_test(
+                Some(vec![LikedPlaylist {
+                    playlist: Some(playlist(Some(9), Some(8), Some(7))),
+                }]),
+                None,
+            ),
+            pager: None,
+        }
+        .into_entries()
+        .expect("not an error");
+
+        assert!(own[0].owned, "the account's own playlists list is owned");
+        assert!(!saved[0].owned, "a saved playlist belongs to someone else");
+    }
+
+    /// One unreadable row is one card fewer, on the owned list as much as on the
+    /// liked one — and the rows that survive keep their ownership answer rather
+    /// than being reduced by a fallback path that forgot it.
+    #[test]
+    fn an_unreadable_own_playlist_is_skipped_and_the_rest_stay_owned() {
+        let entries = OwnPlaylistsResponse(Envelope::for_test(
+            Some(vec![
+                playlist(Some(1), None, Some(3)),
+                playlist(None, None, None),
+                playlist(Some(4), Some(5), Some(6)),
+            ]),
+            None,
+        ))
+        .into_entries()
+        .expect("one bad row is not a bad response");
+
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].owned);
+    }
+
     /// Half an identity addresses a real playlist that is not this one.
     #[test]
     fn a_playlist_missing_half_its_identity_is_skipped() {
-        assert!(playlist(Some(1), None, Some(4)).reduce().is_none());
-        assert!(playlist(None, Some(1), Some(4)).reduce().is_none());
-        assert!(playlist(None, None, Some(4)).reduce().is_none());
+        assert!(playlist(Some(1), None, Some(4)).reduce(true).is_none());
+        assert!(playlist(None, Some(1), Some(4)).reduce(true).is_none());
+        assert!(playlist(None, None, Some(4)).reduce(true).is_none());
     }
 
     /// The catalogue counts every number, and 11–14 take the many-form whatever
@@ -406,7 +489,10 @@ mod tests {
     #[test]
     fn a_playlist_with_no_count_makes_no_claim_about_one() {
         assert_eq!(
-            playlist(Some(1), Some(2), None).reduce().unwrap().subtitle,
+            playlist(Some(1), Some(2), None)
+                .reduce(true)
+                .unwrap()
+                .subtitle,
             None
         );
     }
