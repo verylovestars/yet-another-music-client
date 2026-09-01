@@ -5447,9 +5447,12 @@ async fn clicking_the_play_control_does_not_open_the_card(cx: &mut TestAppContex
     assert_eq!(played.get(), 1, "clicking the card also started playing it");
 }
 
-/// The «⋯» is a third intent, and the same overlap argument applies to it: it
-/// sits over the activate target, so a press that was not swallowed would open
-/// the entity behind the menu the user just asked for.
+/// The «⋯» is a third intent: asking for the menu must not also open the entity
+/// behind it.
+///
+/// Unlike the play control's twin of this test, it does not fail when the
+/// control's `stop_propagation` is deleted — the pill occludes the activate
+/// target underneath it — so what this pins is the outcome, not the mechanism.
 #[gpui::test]
 async fn clicking_the_menu_control_neither_opens_nor_plays_the_card(cx: &mut TestAppContext) {
     let opened = Rc::new(Cell::new(0usize));

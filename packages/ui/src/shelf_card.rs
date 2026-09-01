@@ -693,10 +693,15 @@ fn pill(
         // `StyleRefinement` can carry an opacity but cannot add a child.
         .opacity(if visible { 1. } else { 0. })
         .group_hover(SHELF_CARD_GROUP, |style| style.opacity(1.))
-        // Stops the card's own activation. These boxes overlap the activate
-        // target, so both would otherwise record the press and both would fire
-        // on release; swallowing the *down* is what keeps the card from ever
-        // pairing a click.
+        // Stops the card's own activation, as the play control's guard does.
+        //
+        // The play control's is load-bearing and verified by deletion: without
+        // it, `clicking_the_play_control_does_not_open_the_card` sees the card
+        // open as well. These two do not currently need it — deleting it leaves
+        // that test green, because a later-painted hitbox occludes the activate
+        // target underneath — so this one is defensive and kept for symmetry
+        // rather than because a test fails without it. Written down rather than
+        // left as an identical-looking line that means something weaker.
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
