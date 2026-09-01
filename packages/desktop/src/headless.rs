@@ -6459,6 +6459,82 @@ async fn playing_from_a_card_queues_the_whole_entity(cx: &mut TestAppContext) {
     });
 }
 
+/// The tab the whole feature is for, rendered in a window.
+///
+/// Every other card test drives the ViewModel or hosts a bare `ShelfCard`, and
+/// none of them opened a window on Collection's own card branch — which is how a
+/// `cx.entity().read(cx)` inside `render` shipped: the view is borrowed for the
+/// whole of its own update, so reading it from `render` aborts the process with
+/// "cannot read Collection while it is already being updated". A ViewModel test
+/// cannot see that, and neither can a bare card.
+#[gpui::test]
+async fn the_albums_tab_renders_its_grid_and_opens_a_cards_menu(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![
+        library_entry(ALBUM, "Пыль"),
+        library_entry(OTHER_ALBUM, "Другой"),
+    ]);
+
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new(library)),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (_, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx));
+    });
+    cx.run_until_parked();
+
+    let card = cx
+        .debug_bounds("collection-album-9018708")
+        .expect("the Альбомы tab drew no card");
+    assert!(card.size.width > gpui::px(0.), "the card has no width");
+    assert!(
+        cx.debug_bounds("collection-album-12747464").is_some(),
+        "the grid drew one card and not the other"
+    );
+
+    // The cluster, and then the menu it opens — the whole path the panic was on.
+    assert!(cx.debug_bounds("collection-album-9018708-more").is_some());
+    assert!(cx.debug_bounds("collection-album-9018708-like").is_some());
+
+    click_selector(cx, "collection-album-9018708-more");
+
+    assert!(
+        cx.debug_bounds("collection-album-9018708-menu").is_some(),
+        "the card's «⋯» opened nothing"
+    );
+    assert!(
+        cx.debug_bounds("collection-album-9018708-menu-share")
+            .is_some(),
+        "the card's menu drew no actions"
+    );
+}
+
 /// «Слушать далее» leaves what is playing alone and puts the entity behind it,
 /// in the entity's own order. The order is the assertion that matters: a loop
 /// over the singular insertion would queue the album backwards.

@@ -479,13 +479,23 @@ impl Render for Collection {
         let empty_ids: Rc<[String]> = Rc::from([]);
 
         // Cloned before the closure, which outlives the borrow on `self`. The
-        // empty branch draws no rows, so nothing here can open a menu — the
-        // entities are carried only because `Visible` is one shape for both
-        // branches.
+        // *rows* branch draws none here, so the row menus are handed a closed
+        // state — the entities are carried only because `Visible` is one shape
+        // for both branches. The card grid is a different matter: it is drawn on
+        // this branch, its cards open menus, and so it is handed the real state.
+        //
+        // Cloned rather than read back inside `render`: the view is borrowed for
+        // the whole of its own update, so `cx.entity().read(cx)` from anything
+        // `render` reaches aborts the process with "cannot read Collection while
+        // it is already being updated". That is not a lint — it is what the card
+        // grid did until `the_albums_tab_renders_its_grid_and_opens_a_cards_menu`
+        // opened a window on this branch.
         let player = self.player.clone();
         let app = self.app.clone();
         let closed = MenuState::default();
         let menu_focus = self.menu_focus.clone();
+        let card_menu = self.menu.clone();
+        let card_menu_focus = self.menu_focus.clone();
 
         route_page(
             "collection-body",
@@ -505,7 +515,17 @@ impl Render for Collection {
 
                 vec![
                     toolbar(tab, &library, &view, cx).into_any_element(),
-                    body(tab, &library, &entries, notice, playing, signed_in, cx),
+                    body(
+                        tab,
+                        &library,
+                        &entries,
+                        notice,
+                        playing,
+                        signed_in,
+                        &card_menu,
+                        &card_menu_focus,
+                        cx,
+                    ),
                 ]
             },
         )
@@ -808,6 +828,7 @@ fn toolbar(
 }
 
 /// The visible tab's body.
+#[allow(clippy::too_many_arguments)]
 fn body(
     tab: CollectionTab,
     library: &LibraryState,
@@ -815,6 +836,8 @@ fn body(
     notice: Option<&'static str>,
     playing: Option<ymapi::ContextRef>,
     signed_in: bool,
+    menu: &MenuState,
+    menu_focus: &FocusHandle,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
     let tokens = theme::tokens(cx);
@@ -831,7 +854,9 @@ fn body(
     }
 
     if tab.draws_cards() {
-        return cards_body(tab, entries, notice, playing, signed_in, cx);
+        return cards_body(
+            tab, entries, notice, playing, signed_in, menu, menu_focus, cx,
+        );
     }
 
     if tab.requires_account() && !signed_in {
@@ -896,12 +921,15 @@ fn body(
 /// justified windowing `Треки`. The path out is written down there — window by
 /// *row*, because a row of cards has a fixed height — so the next person does
 /// not have to rediscover it.
+#[allow(clippy::too_many_arguments)]
 fn cards_body(
     tab: CollectionTab,
     entries: &LibraryEntries,
     notice: Option<&'static str>,
     playing: Option<ymapi::ContextRef>,
     signed_in: bool,
+    menu: &MenuState,
+    menu_focus: &FocusHandle,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
     if tab.requires_account() && !signed_in {
@@ -971,11 +999,9 @@ fn cards_body(
                         .items_start()
                         .justify_start()
                         .gap(CARD_GAP)
-                        .children(
-                            chunk
-                                .iter()
-                                .map(|entry| card(entry, playing == Some(entry.context), cx)),
-                        )
+                        .children(chunk.iter().map(|entry| {
+                            card(entry, playing == Some(entry.context), menu, menu_focus, cx)
+                        }))
                         // A stable id per row, so hover state does not migrate
                         // between rows when the library changes underneath.
                         .id(SharedString::from(format!("collection-card-row-{row}")))
@@ -989,7 +1015,13 @@ fn cards_body(
 /// The card's anatomy, its states and its two intents are `entity-card`'s and
 /// are not restated here; this decides only which entity it draws and what its
 /// two intents do.
-fn card(entry: &ymapi::LibraryEntry, pending: bool, cx: &mut Context<Collection>) -> AnyElement {
+fn card(
+    entry: &ymapi::LibraryEntry,
+    pending: bool,
+    menu_state: &MenuState,
+    menu_focus: &FocusHandle,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
     let context = entry.context;
     // Keyed by the identity, never by the title: two playlists may share a
     // title, and with hover now carrying visible controls a collision shows one
@@ -997,7 +1029,7 @@ fn card(entry: &ymapi::LibraryEntry, pending: bool, cx: &mut Context<Collection>
     // card's menu, so the popup and the card cannot disagree about which entity
     // is open.
     let key = SharedString::from(format!("collection-{}", context.element_key()));
-    let menu_open = cx.entity().read(cx).menu.is_open(&key);
+    let menu_open = menu_state.is_open(&key);
     let menu_key = key.clone();
     let dismiss_key = key.clone();
 
@@ -1069,7 +1101,7 @@ fn card(entry: &ymapi::LibraryEntry, pending: bool, cx: &mut Context<Collection>
         )
         .menu(menu)
         .menu_open(menu_open)
-        .menu_focus(cx.entity().read(cx).menu_focus.clone())
+        .menu_focus(menu_focus.clone())
         .on_menu(cx.listener(move |this, _, window, cx| {
             this.toggle_menu(menu_key.clone(), window, cx);
         }))
