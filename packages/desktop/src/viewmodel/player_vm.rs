@@ -211,6 +211,23 @@ impl PlayerVm {
         Rc::clone(&self.queue_tracks)
     }
 
+    /// The queue's ids, current one first — what is playing followed by what is
+    /// coming.
+    ///
+    /// Test-only, and named so. The app draws `queue()`, which is metadata
+    /// fetched in pages; the ids are what an insertion actually rearranged, and
+    /// asserting on order is the only way to catch a queue that came out
+    /// backwards.
+    #[cfg(test)]
+    pub fn queue_ids_for_test(&self) -> Vec<String> {
+        self.queue
+            .current_id()
+            .into_iter()
+            .map(str::to_string)
+            .chain(self.queue.upcoming().iter().cloned())
+            .collect()
+    }
+
     /// How many ids are queued after the current one, known metadata or not.
     pub fn upcoming_count(&self) -> usize {
         self.queue.upcoming().len()

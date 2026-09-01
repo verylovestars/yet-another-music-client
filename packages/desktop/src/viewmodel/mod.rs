@@ -31,9 +31,9 @@ pub use app_vm::{AppVm, RouteChanged};
 pub(crate) use collection_vm::LibraryBackend;
 #[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use collection_vm::PLAY_FAILED;
-#[cfg(test)]
-pub(crate) use collection_vm::UNLIKE_FAILED;
 pub use collection_vm::{CollectionVm, LiveLibrary};
+#[cfg(test)]
+pub(crate) use collection_vm::{ENTITY_UNLIKE_FAILED, LINK_COPIED, UNLIKE_FAILED};
 pub use home_vm::HomeVm;
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveLikes`], so naming the trait outside tests would be noise.

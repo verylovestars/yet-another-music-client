@@ -6456,6 +6456,186 @@ async fn playing_from_a_card_queues_the_whole_entity(cx: &mut TestAppContext) {
     });
 }
 
+/// «Слушать далее» leaves what is playing alone and puts the entity behind it,
+/// in the entity's own order. The order is the assertion that matters: a loop
+/// over the singular insertion would queue the album backwards.
+#[gpui::test]
+async fn queueing_an_entity_next_keeps_the_current_track_and_the_entitys_order(
+    cx: &mut TestAppContext,
+) {
+    let library = FakeLibrary::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    // Something is already playing, so "next" has a current entry to be next
+    // after.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(Rc::from(["a".to_string(), "b".to_string()]), 0, cx)
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.play_next_entity(ALBUM, &player, cx));
+    });
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_ids_for_test(),
+            ["a", "1", "2", "3", "b"],
+            "the entity was not queued after the current track in its own order"
+        );
+    });
+}
+
+/// «Перемешать» starts the entity immediately, and starts all of it: the
+/// permutation is pinned in `model::shuffle`, so what this asserts is that the
+/// whole entity reached the player and nothing was dropped on the way.
+#[gpui::test]
+async fn shuffling_an_entity_hands_the_player_every_track(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3", "4"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.shuffle_entity(ALBUM, &player, cx));
+    });
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let mut queued = player.queue_ids_for_test();
+        queued.sort();
+
+        assert_eq!(queued, ["1", "2", "3", "4"], "the shuffle lost a track");
+    });
+}
+
+/// «Убрать из любимых» asks the service, and the grid reloads rather than
+/// removing the card locally: there is no undo path here, and a grid that
+/// dropped a card the service kept would misreport somebody's library until the
+/// next visit.
+#[gpui::test]
+async fn unliking_an_entity_asks_the_service_and_reloads_the_tab(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![
+        library_entry(ALBUM, "Пыль"),
+        library_entry(ContextRef::Album { id: 7 }, "Другой"),
+    ]);
+
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike_entity(ALBUM, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        library.like_calls.borrow().as_slice(),
+        [(ALBUM, false)],
+        "the unlike did not reach the service, or asked for the wrong state"
+    );
+    vm.read_with(cx, |vm, _| {
+        let left: Vec<_> = vm
+            .entries(CollectionTab::Albums)
+            .entries()
+            .iter()
+            .map(|entry| entry.context)
+            .collect();
+
+        assert_eq!(
+            left,
+            [ContextRef::Album { id: 7 }],
+            "the card did not leave"
+        );
+        assert!(
+            vm.notice().is_none(),
+            "a successful unlike reported a failure"
+        );
+    });
+}
+
+/// A refused unlike leaves the grid exactly as it was and says so. The card
+/// staying is the point: the entity is still in the library.
+#[gpui::test]
+async fn a_refused_unlike_keeps_the_card_and_reports_it(cx: &mut TestAppContext) {
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+    *library.like_answer.borrow_mut() = Err("500".to_string());
+
+    let (vm, session, _player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike_entity(ALBUM, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.entries(CollectionTab::Albums).entries().len(),
+            1,
+            "the card left on a failure"
+        );
+        assert_eq!(vm.notice(), Some(crate::viewmodel::ENTITY_UNLIKE_FAILED));
+    });
+}
+
+/// «Поделиться» puts the entity's own address on the clipboard and says so.
+/// The address is the service's, not an invention: it is the one the web client
+/// uses, built from the identity the card already carries.
+#[gpui::test]
+async fn sharing_an_entity_copies_its_address_and_says_so(cx: &mut TestAppContext) {
+    let (vm, session, _player) = collection_cards(cx, FakeLibrary::new());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.share_entity(ALBUM, cx)));
+
+    cx.update(|cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("nothing was put on the clipboard");
+
+        assert_eq!(copied, "https://music.yandex.ru/album/9018708");
+    });
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.notice(), Some(crate::viewmodel::LINK_COPIED));
+    });
+}
+
 /// A failed play says so, leaves the player alone, and leaves the card usable.
 #[gpui::test]
 async fn a_failed_card_play_is_reported_and_touches_nothing(cx: &mut TestAppContext) {
