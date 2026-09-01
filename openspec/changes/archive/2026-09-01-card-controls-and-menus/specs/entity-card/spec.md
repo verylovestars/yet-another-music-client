@@ -1,3 +1,8 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: The card reports two distinct intents and performs neither`
+- TO: `### Requirement: The card reports distinct intents and performs none of them`
+
 ## MODIFIED Requirements
 
 ### Requirement: Hover lights the cover, underlines the title and offers play
@@ -73,24 +78,25 @@ A control whose intent is not wired SHALL NOT be drawn. A card with no activatio
 pointer cursor, no hover response and no controls: it is a picture, and it SHALL NOT present itself
 as a control that silently does nothing.
 
-#### Scenario: Clicking a control
+#### Scenario: Clicking the play control
 
-- **WHEN** the play, the «⋯» or the heart is clicked
-- **THEN** that control's intent is reported once
+- **WHEN** the play control is clicked
+- **THEN** the play intent is reported once
 - **AND** no other intent is reported
-- **AND** the card itself neither navigates, plays, nor mutates anything
+- **AND** the card itself neither navigates nor starts playback
 
-#### Scenario: Clicking the cover beside the controls
+#### Scenario: Clicking the «⋯» or the heart
+
+- **WHEN** either of the two pills is clicked
+- **THEN** that control's own intent is reported once
+- **AND** no other intent is reported
+- **AND** the card itself neither opens a menu nor mutates the library
+
+#### Scenario: Clicking the cover beside the play control
 
 - **WHEN** any part of the card other than a control is clicked
 - **THEN** the activate intent is reported once
 - **AND** no other intent is reported
-
-#### Scenario: An inert card
-
-- **WHEN** a card is built with no intents at all
-- **THEN** pointing at it produces no cursor change, no cover change, no underline and no control
-- **AND** clicking it does nothing
 
 ## ADDED Requirements
 
