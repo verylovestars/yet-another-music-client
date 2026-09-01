@@ -9036,6 +9036,151 @@ fn album_with_one_row(
     (playlist, cx)
 }
 
+/// The hero's «⋯» paints, opens its menu where the design puts it, and closes
+/// on a press outside — the same three things the row menu had to prove, on the
+/// one surface where the popup hangs off a control rather than off a row.
+#[gpui::test]
+async fn the_heros_menu_opens_under_its_control_and_closes_again(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    let trigger = cx
+        .debug_bounds("playlist-hero-more")
+        .expect("the hero drew no «⋯»");
+    assert!(
+        cx.debug_bounds("playlist-hero-menu").is_none(),
+        "the menu was open before anything was clicked"
+    );
+
+    click_selector(cx, "playlist-hero-more");
+
+    let popup = cx
+        .debug_bounds("playlist-hero-menu")
+        .expect("the «⋯» opened nothing");
+    assert!(
+        popup.origin.y >= trigger.origin.y + trigger.size.height,
+        "the popup covers the control that opened it"
+    );
+
+    // The three actions the screen can back, and not one of the design's four
+    // it cannot.
+    for selector in [
+        "playlist-hero-menu-play-next",
+        "playlist-hero-menu-shuffle",
+        "playlist-hero-menu-share",
+    ] {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "the hero menu is missing {selector}"
+        );
+    }
+    assert!(
+        cx.debug_bounds("playlist-hero-menu-unlike").is_none(),
+        "the hero offered a library action it cannot answer"
+    );
+
+    // A second press on the trigger closes it, which is the dismissal stamp
+    // doing its job: the press lands outside the popup first.
+    // A second press on the trigger leaves it closed, which is the dismissal
+    // stamp doing its job: the press lands outside the popup first, closing it,
+    // and the click that follows must not reopen what it just dismissed.
+    //
+    // Asserted on the state rather than on the painted popup: the toggle answers
+    // "nothing changed" and so schedules no frame, leaving the last drawn one
+    // still holding the popup.
+    click_selector(cx, "playlist-hero-more");
+    playlist.read_with(cx, |playlist, _| {
+        assert!(
+            !playlist.hero_menu_is_open(),
+            "the «⋯» reopened the menu its own press had dismissed"
+        );
+    });
+}
+
+/// Escape closes the hero's menu. It reaches the popup only because the popup
+/// takes focus when it opens: gpui dispatches from the focused element outwards,
+/// and a hero that never took focus would leave the keystroke going to whatever
+/// held it before.
+#[gpui::test]
+async fn escape_closes_the_heros_menu(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    playlist.read_with(cx, |playlist, _| assert!(playlist.hero_menu_is_open()));
+
+    cx.simulate_keystrokes("escape");
+
+    playlist.read_with(cx, |playlist, _| {
+        assert!(
+            !playlist.hero_menu_is_open(),
+            "Escape did not reach the open menu"
+        );
+    });
+}
+
+/// «Поделиться» copies the entity's address and says so on the screen, because
+/// nothing else about it is visible.
+#[gpui::test]
+async fn sharing_from_the_hero_copies_the_address_and_says_so(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-share");
+
+    cx.update(|_, cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("nothing was put on the clipboard");
+
+        assert!(
+            copied.starts_with("https://music.yandex.ru/album/"),
+            "the hero shared {copied}"
+        );
+    });
+    playlist.read_with(cx, |playlist, cx| {
+        assert_eq!(
+            playlist.vm().read(cx).notice(),
+            Some(crate::viewmodel::LINK_COPIED),
+            "the copy left nothing on screen to say it happened"
+        );
+    });
+}
+
+/// «Слушать далее» from the hero queues the whole entity and starts nothing,
+/// which is the one disposition that must leave playback alone.
+#[gpui::test]
+async fn queueing_the_hero_next_starts_nothing(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (_playlist, cx) = album_with_one_row(cx, player.clone());
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-play-next");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_ids_for_test().len(),
+            1,
+            "the entity did not reach the queue"
+        );
+    });
+}
+
 /// An anonymous session gets no heart on the album screen — no heart at all,
 /// not a heart without a handler.
 ///
