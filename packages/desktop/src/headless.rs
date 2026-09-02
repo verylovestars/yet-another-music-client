@@ -32,9 +32,9 @@ use crate::model::{
     Session, ShelfState, ThemeMode, WaveState, track_count,
 };
 use crate::viewmodel::{
-    AppVm, CollectionVm, HomeVm, LikeChanged, LikeRefused, LikedVm, LikesBackend, LikesVm,
-    PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm,
-    ThemeVm, UNLIKE_FAILED,
+    AppVm, CollectionVm, GenresBackend, HomeVm, LikeChanged, LikeRefused, LikedVm, LikesBackend,
+    LikesVm, PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm,
+    SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, Liked, Playlist, QualityControl, Search, account_row,
@@ -205,6 +205,105 @@ impl PlayerBackend for FakeBackend {
     }
 }
 
+/// The genre catalogue seam, answering from what a test put in it and counting
+/// what was asked.
+///
+/// The count is the point: "at most one request per process" is a claim about
+/// how many times the network was reached across an open, a leave, a reopen and
+/// a reload, and nothing else can observe that.
+struct FakeGenres {
+    /// `id -> title`, in the order they are answered.
+    titles: RefCell<Vec<(String, String)>>,
+    /// `true` answers every request with a failure instead.
+    fails: Cell<bool>,
+    /// How many requests were issued. The number the "at most once per process"
+    /// test is about, and the only thing that can observe it.
+    asked: Cell<usize>,
+    /// How long the answer waits on the test clock, as `FakeLikes::delay` does
+    /// and for the same reason: it is what makes "the catalogue landed *after*
+    /// the first batch" a real ordering rather than a task that never started.
+    delay: Cell<Option<Duration>>,
+    executor: BackgroundExecutor,
+}
+
+impl FakeGenres {
+    fn new(executor: &BackgroundExecutor) -> Rc<Self> {
+        Rc::new(Self {
+            titles: RefCell::new(Vec::new()),
+            fails: Cell::new(false),
+            asked: Cell::new(0),
+            delay: Cell::new(None),
+            executor: executor.clone(),
+        })
+    }
+
+    /// The catalogue the design's row is drawn from.
+    fn designed(executor: &BackgroundExecutor) -> Rc<Self> {
+        let genres = Self::new(executor);
+        genres.offer(&[
+            ("electronics", "Электроника"),
+            ("rusrap", "Русский рэп"),
+            ("pop", "Поп"),
+            ("rock", "Рок"),
+            ("jazz", "Джаз"),
+        ]);
+        genres
+    }
+
+    fn offer(&self, titles: &[(&str, &str)]) {
+        *self.titles.borrow_mut() = titles
+            .iter()
+            .map(|(id, title)| ((*id).to_string(), (*title).to_string()))
+            .collect();
+    }
+
+    fn fail(&self) {
+        self.fails.set(true);
+    }
+
+    fn answer_after(&self, delay: Duration) {
+        self.delay.set(Some(delay));
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.get()
+    }
+}
+
+impl GenresBackend for FakeGenres {
+    fn genres(
+        &self,
+        _token: Option<AccessToken>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ymapi::GenreTitle>, ApiError>>>> {
+        self.asked.set(self.asked.get() + 1);
+
+        let fails = self.fails.get();
+        let answered: Vec<ymapi::GenreTitle> = self
+            .titles
+            .borrow()
+            .iter()
+            .map(|(id, title)| ymapi::GenreTitle {
+                id: id.clone(),
+                title: title.clone(),
+            })
+            .collect();
+        let delay = self.delay.get();
+        let executor = self.executor.clone();
+
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                executor.timer(delay).await;
+            }
+
+            if fails {
+                return Err(ApiError::Service("no catalogue".to_string()));
+            }
+
+            Ok(answered)
+        })
+    }
+}
+
 /// A `cover_uri` of the shape the service hands back: a schemeless
 /// `avatars.yandex.net/get-music-content/…` path that a call site turns into a
 /// URL with `ymapi::cover_url`.
@@ -229,6 +328,7 @@ fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
         cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
         album_id: None,
+        genre: None,
     }
 }
 
@@ -490,10 +590,14 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 
         // Collection loads through the app-wide liked set, so the global it
         // reads has to be there before the view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (_, cx) = cx.add_window_view({
@@ -559,14 +663,18 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
 
         // Collection loads through the app-wide liked set, so the global it
         // reads has to be there before the view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -661,11 +769,15 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
         // Collection loads through the app-wide liked set, and every row draws
         // a heart that reads it, so the global has to be there before the
         // view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -699,6 +811,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -707,6 +820,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         },
         TrackSummary {
             id: "3".to_string(),
@@ -717,6 +831,7 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         },
     ];
 
@@ -806,11 +921,15 @@ async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppCo
         // Collection loads through the app-wide liked set, and every row draws
         // a heart that reads it, so the global has to be there before the
         // view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -894,11 +1013,15 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
         // Collection loads through the app-wide liked set, and every row draws
         // a heart that reads it, so the global has to be there before the
         // view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -1009,11 +1132,15 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
         // Collection loads through the app-wide liked set, and every row draws
         // a heart that reads it, so the global has to be there before the
         // view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -1088,14 +1215,18 @@ async fn activating_a_track_does_not_reload_the_library(cx: &mut TestAppContext)
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -1170,14 +1301,18 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
 
         // Collection loads through the app-wide liked set, so the global it
         // reads has to be there before the view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -1250,14 +1385,18 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
 
         // Collection loads through the app-wide liked set, so the global it
         // reads has to be there before the view's first `load_tracks`.
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let likes = cx.update(|cx| LikesVm::global(cx));
@@ -1740,6 +1879,7 @@ fn page_of(page: u32, count: usize) -> ymapi::SearchPage {
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
                 album_id: None,
+                genre: None,
             })
             .collect(),
     )
@@ -1758,6 +1898,7 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
         album_id: None,
+        genre: None,
     }]
 }
 
@@ -2434,6 +2575,7 @@ fn tagged_page(query: &str, page: u32, count: usize) -> ymapi::SearchPage {
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
                 album_id: None,
+                genre: None,
             })
             .collect(),
     )
@@ -3334,6 +3476,7 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
         album_id: None,
+        genre: None,
     }
 }
 
@@ -4210,7 +4353,11 @@ async fn a_shuffle_of_nothing_changes_nothing(cx: &mut TestAppContext) {
     let before = backend.asked();
     let held = player.read_with(cx, |player, _| player.track().map(|track| track.id.clone()));
 
-    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(Rc::from([]), cx)));
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue_shuffled(Rc::from([]), cx)
+        })
+    });
     cx.run_until_parked();
 
     assert_eq!(backend.asked(), before, "an empty shuffle issued a request");
@@ -4336,7 +4483,11 @@ async fn the_queue_panel_lists_the_shuffled_order(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let requests = backend.metadata_requests();
-    assert_eq!(requests.len(), 2, "the panel did not refetch after a shuffle");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the panel did not refetch after a shuffle"
+    );
     let listed = requests[1].clone();
     assert_eq!(listed.len(), ids.len() - 1);
 
@@ -5695,12 +5846,12 @@ fn collection_vm_with_likes(cx: &mut TestAppContext) -> CollectionFixture {
 
         // Collection no longer fetches the liked ids itself, so this global is
         // as mandatory here as the session is: `load_tracks` asks it for them.
-        let backend = install_likes(executor, cx);
+        let backend = install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
         (
-            cx.new(|_| LikedVm::new(player.clone())),
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
             session,
             player,
             LikesVm::global(cx),
@@ -5745,6 +5896,7 @@ fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
             cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
             album_id: None,
+            genre: None,
         })
         .collect();
 
@@ -6212,12 +6364,12 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
-        let backend = install_likes(executor, cx);
+        let backend = install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
         (
-            cx.new(|_| LikedVm::new(player.clone())),
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
             player,
             session,
             backend,
@@ -7035,7 +7187,7 @@ fn likes_vm(cx: &mut TestAppContext) -> (Entity<LikesVm>, Entity<SessionVm>, Rc<
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
-        let backend = install_likes(executor, cx);
+        let backend = install_likes(executor.clone(), cx);
 
         (LikesVm::global(cx), session, backend)
     })
@@ -7859,6 +8011,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         },
         TrackSummary {
             id: "2".to_string(),
@@ -7867,6 +8020,7 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         },
     ];
 
@@ -7901,6 +8055,7 @@ fn album_with_one_track() -> ymapi::ContextDetail {
             cover_uri: Some(fixture_cover_uri("42")),
             duration: Some(Duration::from_secs(190)),
             album_id: None,
+            genre: None,
         }],
     }
 }
@@ -8373,7 +8528,7 @@ async fn the_menu_and_the_heart_are_one_like(cx: &mut TestAppContext) {
     let (likes, session) = cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
         (LikesVm::global(cx), session)
     });
     cx.update(|cx| {
@@ -8431,11 +8586,15 @@ async fn opening_a_second_rows_menu_closes_the_first(cx: &mut TestAppContext) {
         let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
         PreferencesVm::set_global(preferences, cx);
 
-        install_likes(executor, cx);
+        install_likes(executor.clone(), cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+        )
     });
 
     let (collection, cx) = cx.add_window_view({
@@ -8614,11 +8773,11 @@ fn liked_vm(cx: &mut TestAppContext) -> LikedFixture {
 
         // The liked ids are `LikesVm`'s answer, not this screen's, so the global
         // is as mandatory here as the session is.
-        let backend = install_likes(executor, cx);
+        let backend = install_likes(executor.clone(), cx);
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
         (
-            cx.new(|_| LikedVm::new(player.clone())),
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
             session,
             player,
             backend,
@@ -9028,5 +9187,382 @@ async fn the_liked_screens_copy_is_recorded_and_distinct(_cx: &mut TestAppContex
     assert!(
         !copy.iter().any(|line| line.contains("Обновлён")),
         "the screen carries copy for a fact the app cannot state"
+    );
+}
+
+// --- Screen - Liked: the genre chips ---------------------------------------
+
+/// The same fixture, plus the catalogue seam — which is what makes the request
+/// count and the arrival order observable.
+type GenreFixture = (
+    Entity<LikedVm>,
+    Entity<SessionVm>,
+    Entity<PlayerVm>,
+    Rc<FakeLikes>,
+    Rc<FakeGenres>,
+);
+
+fn liked_vm_with_genres(cx: &mut TestAppContext) -> GenreFixture {
+    let executor = cx.executor();
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        let likes = install_likes(executor.clone(), cx);
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let genres = FakeGenres::designed(&executor);
+
+        (
+            cx.new(|_| LikedVm::new(player.clone(), genres.clone())),
+            session,
+            player,
+            likes,
+            genres,
+        )
+    })
+}
+
+/// Liked rows carrying genres, in the order named.
+fn genre_rows(rows: &[(&str, &str)]) -> (Vec<String>, Vec<TrackSummary>) {
+    let ids: Vec<String> = rows.iter().map(|(id, _)| (*id).to_string()).collect();
+    let rows: Vec<TrackSummary> = rows
+        .iter()
+        .map(|(id, genre)| TrackSummary {
+            genre: (!genre.is_empty()).then(|| (*genre).to_string()),
+            ..track_with_id(id, Duration::from_secs(204))
+        })
+        .collect();
+
+    (ids, rows)
+}
+
+fn chip_titles(vm: &LikedVm) -> Vec<String> {
+    vm.genre_chips()
+        .iter()
+        .map(|chip| chip.title.clone())
+        .collect()
+}
+
+fn sign_in_and_load(vm: &Entity<LikedVm>, session: &Entity<SessionVm>, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+    cx.run_until_parked();
+}
+
+/// The catalogue is a hundred entries that never change and are not addressed by
+/// a uid, so it is asked for once and retained — across a reload, across
+/// `clear`, and across the session change that causes one.
+#[gpui::test]
+async fn the_genre_catalogue_is_requested_at_most_once_per_process(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1", "2"]);
+
+    sign_in_and_load(&vm, &session, cx);
+    assert_eq!(genres.asked(), 1, "the first load did not ask for titles");
+
+    // Leaving and coming back, and an explicit reload, are both `load`.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+    cx.run_until_parked();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.retry(cx)));
+    cx.run_until_parked();
+
+    // A session change clears the library. The catalogue is not account-bound
+    // and must survive it.
+    cx.update(|cx| {
+        session.update(cx, |session, cx| session.sign_out(cx));
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        genres.asked(),
+        1,
+        "the catalogue was requested more than once per process"
+    );
+}
+
+/// The catalogue and the first metadata batch race. Neither alone can title a
+/// chip, so the row appears at whichever lands second — and until then the field
+/// alone is drawn, which is a valid state rather than a flicker of a wrong one.
+#[gpui::test]
+async fn the_chips_appear_whichever_of_the_batch_and_the_catalogue_lands_second(
+    cx: &mut TestAppContext,
+) {
+    // The batch first: the catalogue is held on the test clock.
+    let (vm, session, _player, likes, genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1", "2"]);
+    genres.answer_after(Duration::from_millis(50));
+
+    sign_in_and_load(&vm, &session, cx);
+    let (ids, rows) = genre_rows(&[("1", "rusrap"), ("2", "pop")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.genre_chips().is_empty(),
+            "a chip was titled before the catalogue arrived"
+        );
+    });
+
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(chip_titles(vm), vec!["Русский рэп", "Поп"]);
+    });
+
+    // The catalogue first: a fresh fixture, answering within the same poll.
+    let (vm, session, _player, likes, _genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1"]);
+
+    sign_in_and_load(&vm, &session, cx);
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.genre_chips().is_empty(),
+            "a chip was drawn for a library with no hydrated row"
+        );
+    });
+
+    let (ids, rows) = genre_rows(&[("1", "electronics")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(chip_titles(vm), vec!["Электроника"]);
+    });
+}
+
+/// A chip narrows the rows and the queue, and combines with the field as AND —
+/// in both orders, because an implementation that applied one and forgot the
+/// other would still pass one of them.
+#[gpui::test]
+async fn selecting_a_genre_narrows_the_rows_and_combines_with_the_field(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, _genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1", "2", "3"]);
+    sign_in_and_load(&vm, &session, cx);
+
+    let (ids, rows) = genre_rows(&[("1", "rusrap"), ("2", "rusrap"), ("3", "pop")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_genre(Some("rusrap".to_string()), cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.genre(), Some("rusrap"));
+        assert!(vm.is_filtered(), "a genre alone did not count as a filter");
+        assert_eq!(
+            vm.visible_ids().as_ref(),
+            ["1".to_string(), "2".to_string()]
+        );
+    });
+
+    // The field narrows further rather than widening back out.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.filter_changed("Трек 2".to_string(), cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.visible_ids().as_ref(),
+            ["2".to_string()],
+            "the two filters did not combine as AND"
+        );
+    });
+
+    // `Всё` clears the genre and leaves the text.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_genre(None, cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.genre(), None);
+        assert_eq!(vm.visible_ids().as_ref(), ["2".to_string()]);
+    });
+
+    // Clearing the field with a genre still active leaves that genre's rows.
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.select_genre(Some("pop".to_string()), cx);
+            vm.filter_changed(String::new(), cx);
+        })
+    });
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.visible_ids().as_ref(), ["3".to_string()]);
+    });
+}
+
+/// Re-activating the active chip changes nothing and repaints nothing. A chip is
+/// still a control when it is selected, so the click is accepted and then costs
+/// nothing.
+#[gpui::test]
+async fn re_selecting_the_active_genre_schedules_no_repaint(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, _genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1"]);
+    sign_in_and_load(&vm, &session, cx);
+
+    let (ids, rows) = genre_rows(&[("1", "rusrap")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    let (renders, cx) = probe_window(cx, {
+        let vm = vm.clone();
+        move |cx| {
+            // The read is the subscription: a notify on the ViewModel repaints
+            // this probe, and nothing else does.
+            let _ = vm.read(cx).genre_chips();
+        }
+    });
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_genre(Some("rusrap".to_string()), cx)));
+    cx.run_until_parked();
+    let after_first = renders.get();
+    assert!(after_first > 1, "the first selection did not repaint");
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_genre(Some("rusrap".to_string()), cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        renders.get(),
+        after_first,
+        "re-activating the active chip repainted the screen"
+    );
+}
+
+/// The selection is state, so it survives leaving and coming back and a reload —
+/// but a selection no hydrated row carries any more is an invisible filter over
+/// a list that then looks empty, so it resets.
+#[gpui::test]
+async fn the_selection_survives_a_reload_and_resets_when_nothing_carries_it(
+    cx: &mut TestAppContext,
+) {
+    let (vm, session, _player, likes, _genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1", "2"]);
+    sign_in_and_load(&vm, &session, cx);
+
+    let (ids, rows) = genre_rows(&[("1", "rusrap"), ("2", "pop")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids.clone(), rows.clone(), cx)));
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_genre(Some("rusrap".to_string()), cx)));
+
+    // A reload: cleared, then loading, then the same library again. The
+    // selection must be there at the end of it — and must not be cleared by the
+    // empty intermediate states, which is the mistake a reset in the wrong place
+    // makes.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.genre(), Some("rusrap"), "clearing dropped the selection");
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.genre(), Some("rusrap"));
+        assert_eq!(vm.visible_ids().as_ref(), ["1".to_string()]);
+    });
+
+    // The last `rusrap` row is unliked: a library that no longer has the genre.
+    let (ids, rows) = genre_rows(&[("2", "pop")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.genre(),
+            None,
+            "the screen stayed filtered by a genre no row carries"
+        );
+        assert_eq!(vm.visible_ids().as_ref(), ["2".to_string()]);
+    });
+}
+
+/// A selected genre that has fallen below the cap is still drawn, in place of
+/// the last chip: an active filter that is not on screen cannot be cleared.
+#[gpui::test]
+async fn a_selected_genre_below_the_cap_stays_on_screen(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, _genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1"]);
+    sign_in_and_load(&vm, &session, cx);
+
+    let mut rows: Vec<(&str, &str)> = Vec::new();
+    for (genre, count) in [
+        ("electronics", 5),
+        ("rusrap", 4),
+        ("pop", 3),
+        ("rock", 2),
+        ("jazz", 1),
+    ] {
+        for _ in 0..count {
+            rows.push((genre, genre));
+        }
+    }
+    // Ids have to be unique, so they are indexed rather than named.
+    let ids: Vec<String> = (0..rows.len()).map(|n| n.to_string()).collect();
+    let rows: Vec<TrackSummary> = rows
+        .iter()
+        .zip(&ids)
+        .map(|((_, genre), id)| TrackSummary {
+            genre: Some((*genre).to_string()),
+            ..track_with_id(id, Duration::from_secs(204))
+        })
+        .collect();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            chip_titles(vm),
+            vec!["Электроника", "Русский рэп", "Поп", "Рок"],
+            "the cap is not four"
+        );
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.select_genre(Some("jazz".to_string()), cx)));
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            chip_titles(vm),
+            vec!["Электроника", "Русский рэп", "Поп", "Джаз"],
+            "the active chip is not on screen, so it cannot be cleared"
+        );
+    });
+}
+
+/// A catalogue that failed costs the chips and nothing else. The list, the
+/// field and the hero are exactly what they would otherwise be, no notice names
+/// it, and no retry is offered for it.
+#[gpui::test]
+async fn a_failed_catalogue_leaves_the_rest_of_the_screen_intact(cx: &mut TestAppContext) {
+    let (vm, session, _player, likes, genres) = liked_vm_with_genres(cx);
+    likes.answer_with(&["1", "2"]);
+    genres.fail();
+
+    sign_in_and_load(&vm, &session, cx);
+    let (ids, rows) = genre_rows(&[("1", "rusrap"), ("2", "pop")]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.genre_chips().is_empty(),
+            "a chip was drawn with no title for it"
+        );
+        assert!(
+            matches!(vm.library(), LibraryState::Loaded { .. }),
+            "a failed catalogue failed the library"
+        );
+        assert_eq!(vm.notice(), None, "the catalogue's failure was reported");
+        assert_eq!(vm.visible_rows().len(), 2, "the list lost rows");
+    });
+
+    // The next load of the screen tries again — and nothing else does.
+    let asked = genres.asked();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        genres.asked(),
+        asked + 1,
+        "a failed catalogue was never asked for again"
     );
 }

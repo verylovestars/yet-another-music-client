@@ -356,6 +356,7 @@ mod tests {
                 cover_uri: None,
                 duration: None,
                 album_id: None,
+                genre: None,
             },
             TrackSummary {
                 id: "2".to_string(),
@@ -364,6 +365,7 @@ mod tests {
                 cover_uri: None,
                 duration: None,
                 album_id: None,
+                genre: None,
             },
         ];
 

@@ -28,9 +28,9 @@ mod theme_vm;
 pub use app_vm::{AppVm, RouteChanged};
 pub use collection_vm::CollectionVm;
 pub use home_vm::HomeVm;
-pub use liked_vm::LikedVm;
 #[cfg(test)]
-pub(crate) use liked_vm::UNLIKE_FAILED;
+pub(crate) use liked_vm::{GenresBackend, UNLIKE_FAILED};
+pub use liked_vm::{LikedVm, LiveGenres};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveLikes`], so naming the trait outside tests would be noise.
 #[cfg(test)]

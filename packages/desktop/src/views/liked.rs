@@ -11,14 +11,14 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
-    FILTER_HEIGHT, FilterField, PageHeader, PillButton, SKELETON_ROWS, SkeletonList,
+    FILTER_HEIGHT, FilterChip, FilterField, PageHeader, PillButton, SKELETON_ROWS, SkeletonList,
     TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 use super::{TrackMenuContext, TrackMenuState, crumb_page, track_menu_items, windowed_crumb_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::LibraryState;
+use crate::model::{GenreChip, LibraryState};
 use crate::viewmodel::{AppVm, LikedVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
@@ -60,6 +60,7 @@ pub(crate) const COPY: &[&str] = &[
     SIGN_IN,
     NO_MATCHES,
     NO_MATCHES_DETAIL,
+    ALL_GENRES,
     crate::viewmodel::UNLIKE_FAILED,
 ];
 
@@ -69,9 +70,8 @@ const HERO_SIZE: Pixels = px(152.);
 const HERO_GLYPH: Pixels = px(56.);
 /// Action pill radius (design: 17, half of the 34 px pill).
 const PILL_RADIUS: Pixels = px(17.);
-/// The filter field's designed width. Explicit rather than `flex_1` so that
-/// `liked-genre-chips`, filling the slot beside it, does not *shrink* a designed
-/// geometry as a side effect.
+/// The filter field's designed width. Explicit rather than `flex_1` so that the
+/// genre chips beside it do not *shrink* a designed geometry as a side effect.
 const FILTER_WIDTH: Pixels = px(280.);
 
 /// The unlike-failed line's height, declared because the windowed list is told
@@ -290,6 +290,17 @@ impl Liked {
         self.list_scroll.set_offset(Point::default());
     }
 
+    /// Forward a chip's intent, then reset the offset.
+    ///
+    /// The same two steps a keystroke takes, for the same reason: the list about
+    /// to render is a different list, so the previous offset describes nothing.
+    /// The command itself belongs to the ViewModel; this method is the forward
+    /// and the scroll, which is the part that really is the view's.
+    fn select_genre(&mut self, genre: Option<String>, cx: &mut Context<Self>) {
+        self.vm.update(cx, |vm, cx| vm.select_genre(genre, cx));
+        self.reset_scroll();
+    }
+
     /// Which row's menu is open, for the tests that assert only one is.
     #[cfg(test)]
     pub(crate) fn open_menu_row(&self) -> Option<SharedString> {
@@ -383,18 +394,22 @@ impl Render for Liked {
                         // Read through rather than capture: the closure outlives
                         // this frame, and the library it should describe is
                         // whichever one is current when it runs.
-                        let (notice, filtered, rows, meta) = {
+                        let (notice, filtered, rows, chips, genre, meta) = {
                             let vm = this.vm.read(cx);
                             (
                                 vm.notice(),
                                 vm.is_filtered(),
                                 vm.visible_rows(),
+                                vm.genre_chips(),
+                                vm.genre().map(ToString::to_string),
                                 vm.meta_parts(cx),
                             )
                         };
                         let view = Visible {
                             filtered,
                             rows: &rows,
+                            chips: &chips,
+                            genre: genre.as_deref(),
                             app: &this.app,
                             player: &this.player,
                             menu: &this.menu,
@@ -431,10 +446,15 @@ impl Render for Liked {
 /// What the filter leaves on screen, as the header item and the rows both read
 /// it.
 struct Visible<'a> {
-    /// Whether a query is in force. Decides which number the metadata line
+    /// Whether either filter is in force. Decides which number the metadata line
     /// states and which ids the actions queue.
     filtered: bool,
     rows: &'a Rc<[TrackSummary]>,
+    /// The genre chips to draw after `"Всё"`. Empty draws **no** chip row: a
+    /// lone `"Всё"` is a control that filters nothing.
+    chips: &'a Rc<[GenreChip]>,
+    /// The selected genre id, `None` for `"Всё"`.
+    genre: Option<&'a str>,
     /// Borrowed for the row's menu, which routes `Перейти к альбому` at the
     /// navigator and `Слушать далее` at the player.
     app: &'a Entity<AppVm>,
@@ -470,6 +490,63 @@ fn item(
     row(track, row_index, view, cx)
 }
 
+/// The chip row's own height. Shorter than the Filter Row it sits in, so it
+/// centres inside it and adds nothing to [`header_height`].
+const CHIP_ROW_HEIGHT: Pixels = px(28.);
+
+/// `"Всё"`: the label for no genre at all.
+///
+/// The view's, not the model's. It is not a genre, and putting it among the
+/// chips would make every caller strip it back out to ask whether there is
+/// anything to filter by.
+const ALL_GENRES: &str = "Всё";
+
+/// The design's Genre Chips (`Jl2FO`), drawn only when there is a genre to name.
+///
+/// `min_w_0().overflow_hidden()` behind `flex_none` chips: a pathological title
+/// clips inside the row rather than pushing the Filter Row past the content
+/// card. The cap is a count rather than a measurement, for the reason
+/// [`crate::model::GENRE_CHIP_CAP`] records.
+fn genre_row(
+    chips: &Rc<[GenreChip]>,
+    selected: Option<&str>,
+    cx: &mut Context<Liked>,
+) -> impl IntoElement {
+    let mut row = h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .h(CHIP_ROW_HEIGHT)
+        .items_center()
+        .gap(theme::SPACE_XS)
+        .child(
+            // The ids are the service's genre ids, never the titles: two
+            // catalogue entries can share a title, and an `ElementId` that
+            // collided would give one chip another's click.
+            FilterChip::new("genre-all", ALL_GENRES)
+                .raised()
+                .active(selected.is_none())
+                .on_click(cx.listener(|this, _, _window, cx| this.select_genre(None, cx))),
+        );
+
+    for chip in chips.iter() {
+        let id = chip.id.clone();
+
+        row = row.child(
+            FilterChip::new(
+                SharedString::from(format!("genre-{id}")),
+                SharedString::from(chip.title.clone()),
+            )
+            .raised()
+            .active(selected == Some(id.as_str()))
+            .on_click(
+                cx.listener(move |this, _, _window, cx| this.select_genre(Some(id.clone()), cx)),
+            ),
+        );
+    }
+
+    row
+}
+
 /// The hero and the filter row, plus whatever else item 0 is carrying.
 fn header_item(
     notice: Option<&'static str>,
@@ -490,10 +567,7 @@ fn header_item(
                 .child(hero(meta, cx)),
         )
         .child(
-            // The design's own Filter Row: the field, then a slot this change
-            // leaves empty. `liked-genre-chips` is what fills it — nothing
-            // stands in for it here, not even a spacer, and the row's height and
-            // gap are the same whether or not something later does.
+            // The design's own Filter Row: the field, then the genre chips.
             h_flex()
                 .w_full()
                 .h(FILTER_HEIGHT + BODY_GAP)
@@ -509,7 +583,10 @@ fn header_item(
                                 .flex_none()
                                 .w(FILTER_WIDTH)
                                 .child(FilterField::new(input)),
-                        ),
+                        )
+                        .when(!view.chips.is_empty(), |this| {
+                            this.child(genre_row(view.chips, view.genre, cx))
+                        }),
                 ),
         )
         .when_some(notice, |this, notice| {
@@ -846,6 +923,23 @@ mod tests {
         assert_eq!(sizes[0].height, HEADER_BLOCK);
         assert_eq!(sizes[1].height, TRACK_ROW_HEIGHT);
         assert_eq!(sizes[1370].height, TRACK_ROW_HEIGHT);
+    }
+
+    /// The chip row centres inside the Filter Row rather than adding to it. A
+    /// row taller than the 34 px it sits in would overflow a size the windowed
+    /// list was already promised, and nothing would report it — the list draws
+    /// item 0 at the declared height whatever it holds.
+    #[test]
+    fn the_chip_row_fits_inside_the_filter_row_it_sits_in() {
+        assert!(
+            CHIP_ROW_HEIGHT <= FILTER_HEIGHT,
+            "the chips are taller than the Filter Row, so item 0 now overflows"
+        );
+        assert_eq!(
+            header_height(false, false),
+            HEADER_HEIGHT,
+            "the chip row changed the header item's declared height"
+        );
     }
 
     /// The hero's declared height is what bounds every child inside it, so it is

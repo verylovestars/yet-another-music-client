@@ -95,6 +95,7 @@ mod tests {
             cover_uri: None,
             duration: Some(Duration::from_secs(180)),
             album_id: None,
+            genre: None,
         }
     }
 

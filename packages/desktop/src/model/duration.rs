@@ -61,6 +61,7 @@ mod tests {
             cover_uri: None,
             duration,
             album_id: None,
+            genre: None,
         }
     }
 
