@@ -16,6 +16,12 @@
 mod app_vm;
 mod collection_vm;
 mod home_vm;
+// The published interface of `collection-sync-library`, which ships no view: the
+// four tabs and two shelves that read it arrive in the sibling changes. Under
+// `test` every item below is exercised, so the allowance covers the shipped
+// binary only and a genuinely dead item still shows up in the suite's build.
+#[cfg_attr(not(test), allow(dead_code))]
+mod library_vm;
 mod likes_vm;
 mod player_vm;
 mod playlist_vm;
@@ -29,6 +35,12 @@ pub use collection_vm::CollectionVm;
 #[cfg(test)]
 pub(crate) use collection_vm::UNLIKE_FAILED;
 pub use home_vm::HomeVm;
+/// The seam the headless suite implements. Production only ever needs
+/// [`LiveLibrary`], so naming the trait outside tests would be noise.
+#[cfg(test)]
+pub(crate) use library_vm::{ARTIST_CHUNK, LibraryBackend};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use library_vm::{LibraryChanged, LibraryPart, LibraryVm, LiveLibrary};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveLikes`], so naming the trait outside tests would be noise.
 #[cfg(test)]
