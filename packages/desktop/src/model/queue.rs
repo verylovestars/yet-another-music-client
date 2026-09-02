@@ -156,9 +156,18 @@ impl Queue {
         // playing *there* — `positions[index] + 1`, which is not `index + 1`
         // once the queue has been shuffled and walked. Dropping the memory
         // instead would make the shuffle control silently stop working after
-        // an unrelated menu action.
+        // an unrelated menu action. `positions` and `ids` share a length with
+        // the live queue, so `self.index` is always in range here, but this
+        // reaches with `.get()` rather than indexing so a future desync stays
+        // a clamp, not a panic — the same non-panicking policy `restore_order`
+        // uses.
         if let Some(order) = &mut self.original {
-            let into = order.positions[self.index] + 1;
+            let into = order
+                .positions
+                .get(self.index)
+                .copied()
+                .unwrap_or_else(|| order.ids.len().saturating_sub(1))
+                + 1;
 
             let mut ids = order.ids.to_vec();
             ids.insert(into, id);
@@ -204,7 +213,12 @@ impl Queue {
         // Spliced into the remembered order too, in the same order, after the
         // entry that is playing there — see [`Queue::insert_next`].
         if let Some(order) = &mut self.original {
-            let into = order.positions[self.index] + 1;
+            let into = order
+                .positions
+                .get(self.index)
+                .copied()
+                .unwrap_or_else(|| order.ids.len().saturating_sub(1))
+                + 1;
             let count = inserted.len();
 
             let mut ids = order.ids.to_vec();
@@ -237,8 +251,12 @@ impl Queue {
     /// "the order this queue was adopted in" however many times the mode is
     /// turned on. A second shuffle **composes**: it permutes what is coming
     /// again and updates the map, rather than forgetting the order to go back
-    /// to — which is what makes shuffle → advance → off → on a queue that can
-    /// still be restored.
+    /// to. Nothing in the binary calls this with `original` already `Some` —
+    /// [`Queue::restore_order`] `take()`s it on the way out and adopting a new
+    /// queue builds one with no memory of its own — so this branch is kept
+    /// not because a production path exercises it, but so the operation stays
+    /// closed: applying it twice in a row is still well-defined and still
+    /// undoes cleanly, whatever calls it that way in the future.
     ///
     /// An empty queue records nothing: there is no entry for a map to be about,
     /// and reporting [`Queue::is_shuffled`] for a queue that holds nothing
@@ -305,12 +323,17 @@ impl Queue {
         // `positions` has the length of `ids` and the index is in range
         // whenever the queue is non-empty, so the fallback is unreachable; it
         // is a clamp rather than a panic because a panic here would take the
-        // whole player down over a reordering.
+        // whole player down over a reordering. The fallback lands on the last
+        // entry of the *restored* order rather than echoing `self.index` back
+        // unchanged, so it stays in bounds of `order.ids` even if `self.index`
+        // is not — the same policy [`Queue::insert_next`] and
+        // [`Queue::insert_next_all`] use when they reach into this map.
+        let restored_index = order.ids.len().saturating_sub(1);
         self.index = order
             .positions
             .get(self.index)
             .copied()
-            .unwrap_or(self.index);
+            .unwrap_or(restored_index);
         self.ids = order.ids;
         true
     }
@@ -728,7 +751,10 @@ mod tests {
         assert_eq!(queue.current_id(), Some(playing.as_str()));
         assert_eq!(
             queue.index(),
-            input.iter().position(|id| *id == playing).expect("in the list"),
+            input
+                .iter()
+                .position(|id| *id == playing)
+                .expect("in the list"),
             "the restore landed somewhere other than the playing entry"
         );
         assert_eq!(queue.upcoming(), &input[queue.index() + 1..]);
@@ -743,7 +769,11 @@ mod tests {
 
         queue.shuffle_upcoming(0xC0FFEE);
         queue.go_to(7);
-        assert_eq!(queue.next_index(RepeatMode::All), Some(0), "no wrap to take");
+        assert_eq!(
+            queue.next_index(RepeatMode::All),
+            Some(0),
+            "no wrap to take"
+        );
         queue.go_to(0);
         queue.go_to(4);
         let playing = queue.current_id().map(str::to_string).expect("an entry");
@@ -817,6 +847,11 @@ mod tests {
         assert!(queue.restore_order());
 
         let restored = queue.index();
+        assert!(
+            restored <= 13,
+            "need at least two upcoming entries for the second shuffle to have \
+             anything to permute, and `go_to(restored + 2)` below to land in range"
+        );
         queue.shuffle_upcoming(0xCD);
 
         assert!(queue.is_shuffled());
@@ -826,7 +861,10 @@ mod tests {
             "the second shuffle left the order alone"
         );
 
-        queue.go_to(restored + 2);
+        assert!(
+            queue.go_to(restored + 2).is_some(),
+            "restored + 2 should still be a valid index"
+        );
         let playing = queue.current_id().map(str::to_string).expect("an entry");
         assert!(queue.restore_order());
 

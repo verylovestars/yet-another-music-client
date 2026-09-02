@@ -6428,9 +6428,7 @@ async fn turning_shuffle_off_after_advancing_restores_the_order_at_the_track_pla
     }
 
     let playing = player
-        .read_with(cx, |player, _| {
-            player.track().map(|track| track.id.clone())
-        })
+        .read_with(cx, |player, _| player.track().map(|track| track.id.clone()))
         .expect("two steps into the shuffled order there is a track");
     assert_eq!(
         backend.asked().last(),
