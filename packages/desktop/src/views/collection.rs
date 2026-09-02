@@ -6,7 +6,7 @@ use gpui::{
     ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px, svg,
 };
-use gpui_component::{IconNamed as _, h_flex, v_flex};
+use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex};
 use ui::{
     AppIcon, ArtistCard, BorderedButton, EmptyState, PageContainer, PageContent, PageHeader,
     PillButton, ShelfCard, Skeleton, TypeScaleExt as _, format_duration, theme,
@@ -16,6 +16,9 @@ use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary}
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
+use crate::windowed::ItemSizes;
+
+use super::collection_artists::{self, ArtistsGridState};
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Коллекция";
@@ -86,6 +89,26 @@ pub struct Collection {
     /// grid, which is why `PageContent::framed` and `windowed_crumb_page` are
     /// left in place rather than deleted.
     scroll_handle: ScrollHandle,
+    /// The `Артисты` grid's own offset.
+    ///
+    /// A second handle rather than a second use of the first: the grid is a
+    /// windowed list that scrolls *itself*, so its offset lives on the handle
+    /// that list tracks, and the Overview's scrolling column keeps the one
+    /// above. Both are written in exactly one place — [`Collection::reset_scroll`].
+    artists_scroll: VirtualListScrollHandle,
+    /// The grid's per-item size vector, memoised on the shape it describes.
+    ///
+    /// Not observable state: nothing but the list reads it and changing it
+    /// cannot change what anything else renders, which is what makes refreshing
+    /// it from `render` legal.
+    artists_sizes: ItemSizes,
+    /// How many row items the windowed builder was asked for on the last frame.
+    ///
+    /// Test-only, and a `Cell` because the builder runs behind a shared borrow.
+    /// The per-frame bound is what windowing exists to deliver and nothing else
+    /// can observe it.
+    #[cfg(test)]
+    pub(super) artists_built_rows: std::cell::Cell<usize>,
     /// Retained: both sources have to follow the session without a
     /// re-navigation, and a dropped subscription stops delivery silently.
     _session: Subscription,
@@ -142,12 +165,26 @@ impl Collection {
             player,
             app,
             scroll_handle: ScrollHandle::new(),
+            artists_scroll: VirtualListScrollHandle::new(),
+            artists_sizes: ItemSizes::default(),
+            #[cfg(test)]
+            artists_built_rows: std::cell::Cell::new(0),
             _session: subscription,
         }
     }
 
     fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
         self.vm.update(cx, |vm, cx| vm.select_tab(tab, cx));
+
+        // From a command, never from `render`: a redraw requested during the
+        // draw phase is discarded. `ensure_loaded` is idempotent, so a tab
+        // pressed twice — or a tab whose content the Overview already
+        // loaded — issues nothing, which is what makes calling it on every
+        // selection of an account-bound tab safe rather than wasteful.
+        if tab.requires_account() {
+            self.library
+                .update(cx, |library, cx| library.ensure_loaded(cx));
+        }
 
         // A new tab starts at the top; the previous tab's offset means nothing
         // here. A `Показать все` goes through this same command, which is what
@@ -163,6 +200,18 @@ impl Collection {
     /// nothing.
     fn reset_scroll(&mut self) {
         self.scroll_handle.set_offset(Point::default());
+        self.artists_scroll.set_offset(Point::default());
+    }
+
+    /// Load the collection again after a failure, and send the body back to the
+    /// top.
+    ///
+    /// Named because two failure states offer it — the Overview's shelf and the
+    /// `Артисты` grid — and the reset belongs with the command rather than
+    /// beside each caller.
+    pub(crate) fn retry_library(&mut self, cx: &mut Context<Self>) {
+        self.library.update(cx, |library, cx| library.retry(cx));
+        self.reset_scroll();
     }
 
     /// Navigate to the liked tracks.
@@ -186,6 +235,24 @@ impl Collection {
     pub(crate) fn offset_for_test(&self) -> Point<Pixels> {
         self.scroll_handle.offset()
     }
+
+    /// Move the `Артисты` grid's offset, so a test can prove a reset happened.
+    #[cfg(test)]
+    pub(crate) fn scroll_grid_to_for_test(&self, offset: Point<Pixels>) {
+        self.artists_scroll.set_offset(offset);
+    }
+
+    /// The grid's current offset.
+    #[cfg(test)]
+    pub(crate) fn grid_offset_for_test(&self) -> Point<Pixels> {
+        self.artists_scroll.offset()
+    }
+
+    /// How many row items the grid's windowed builder was asked for last frame.
+    #[cfg(test)]
+    pub(crate) fn built_rows(&self) -> usize {
+        self.artists_built_rows.get()
+    }
 }
 
 /// Everything the Overview draws, read once in `render`.
@@ -206,7 +273,7 @@ struct Overview {
 }
 
 impl Render for Collection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Every read here is a subscription: a command's notify repaints this
         // page, and so do a session change, a snapshot landing and a like
         // toggled anywhere in the app.
@@ -220,12 +287,53 @@ impl Render for Collection {
             playlists: self.library.read(cx).own_playlists().clone(),
         };
 
-        PageContainer::new()
-            .child(PageHeader::new(TITLE).beside(tabs(tab, cx)))
-            .child(
-                PageContent::new("collection-body", &self.scroll_handle)
-                    .children(body(tab, signed_in, &overview, cx)),
-            )
+        let header = PageHeader::new(TITLE).beside(tabs(tab, cx));
+
+        // The one dispatch point for the `Артисты` tab's body. It is decided
+        // here rather than inside `body` because the choice is not only *what*
+        // to draw but which framing form the page takes: a windowed grid
+        // scrolls itself, and GPUI's scroll listener is bubble-phase with no
+        // stop, so nesting it in the scrolling column below would apply one
+        // wheel delta twice.
+        //
+        // `render`'s `has_rows` guard is left hardcoded to `Треки`'s successor
+        // on purpose: a second implemented tab must not inherit another list's
+        // toolbar or filter field.
+        if tab == CollectionTab::Artists {
+            let state = collection_artists::state(signed_in, &overview.artists);
+            let columns = collection_artists::columns(window);
+
+            let content = if state == ArtistsGridState::Grid {
+                let rows = collection_artists::rows(&overview.artists, columns);
+                let (leading, rest, row) = collection_artists::row_heights(rows.len());
+                let sizes = self.artists_sizes.get(&[leading], rest, row, &[]);
+
+                PageContent::framed("collection-body").child(collection_artists::grid(
+                    cx.entity(),
+                    &self.artists_scroll,
+                    sizes,
+                    rows,
+                ))
+            } else {
+                // The four states are each a fixed amount of content, so they
+                // take the ordinary scrolling column. The invitation is the
+                // route's own, shared verbatim with the Overview's.
+                let body = if state == ArtistsGridState::Anonymous {
+                    sign_in_invitation(&theme::tokens(cx), cx)
+                } else {
+                    collection_artists::fixed(state, columns, cx)
+                };
+
+                PageContent::new("collection-body", &self.scroll_handle).child(body)
+            };
+
+            return PageContainer::new().child(header).child(content);
+        }
+
+        PageContainer::new().child(header).child(
+            PageContent::new("collection-body", &self.scroll_handle)
+                .children(body(tab, signed_in, &overview, cx)),
+        )
     }
 }
 
@@ -305,26 +413,7 @@ fn body(
         // Removal, not a disabled body: the account-bound content is absent and
         // an invitation with a route into sign-in takes its place. No card, no
         // shelf, and no request of any kind was issued to draw this.
-        return vec![
-            v_flex()
-                .w_full()
-                .items_start()
-                .gap(theme::SPACE_S)
-                .child(
-                    div()
-                        .type_scale(theme::TEXT_BODY_MEDIUM)
-                        .text_color(tokens.text_primary)
-                        .child(ANONYMOUS_TITLE),
-                )
-                .child(
-                    BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
-                        |_, _, _, cx| {
-                            SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
-                        },
-                    )),
-                )
-                .into_any_element(),
-        ];
+        return vec![sign_in_invitation(&tokens, cx)];
     }
 
     // Two sources, two states, and no shared spinner: the card follows
@@ -836,12 +925,8 @@ fn shelf_row<T: Hydrated>(
                         .child(SHELF_FAILED),
                 )
                 .child(
-                    BorderedButton::new("collection-shelf-retry", RETRY).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.library.update(cx, |library, cx| library.retry(cx));
-                            this.reset_scroll();
-                        },
-                    )),
+                    BorderedButton::new("collection-shelf-retry", RETRY)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_library(cx))),
                 )
                 .into_any_element(),
         );
@@ -923,6 +1008,37 @@ fn section(
         .into_any_element()
 }
 
+/// The route's sign-in invitation, drawn wherever an account-bound body has no
+/// account behind it.
+///
+/// One builder for every such body, so the Overview and the `Артисты` grid
+/// cannot come to word or shape the invitation differently — the requirement is
+/// that they are *the same* invitation, and two copies would be two places for
+/// that to stop being true.
+pub(super) fn sign_in_invitation(
+    tokens: &theme::Tokens,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
+    v_flex()
+        .w_full()
+        .items_start()
+        .gap(theme::SPACE_S)
+        .child(
+            div()
+                .type_scale(theme::TEXT_BODY_MEDIUM)
+                .text_color(tokens.text_primary)
+                .child(ANONYMOUS_TITLE),
+        )
+        .child(
+            BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
+                |_, _, _, cx| {
+                    SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
+                },
+            )),
+        )
+        .into_any_element()
+}
+
 /// A title line over a supporting line — the shape the unimplemented and
 /// invitation bodies share.
 fn two_lines(
@@ -962,4 +1078,9 @@ pub(crate) const COPY: &[&str] = &[
     ANONYMOUS_TITLE,
     SIGN_IN,
     UNIMPLEMENTED_TITLE,
+    // The `Артисты` tab's own three lines, listed here so the route's existing
+    // copy inventory covers the body it dispatches to.
+    collection_artists::FAILED_TITLE,
+    collection_artists::EMPTY_TITLE,
+    collection_artists::EMPTY_DETAIL,
 ];

@@ -26,21 +26,23 @@ impl CollectionTab {
 
     /// Whether the tab's content needs an account bound to the session.
     ///
-    /// Only `Обзор` does — the other three have no implementation at all, so
-    /// they neither need nor issue a request.
+    /// Every implemented tab does: all of them are drawn from the account's own
+    /// collection. A tab with no implementation neither needs nor issues a
+    /// request, so it answers `false` rather than inviting a sign-in for
+    /// content that would not arrive.
     #[must_use]
     pub fn requires_account(self) -> bool {
-        matches!(self, Self::Overview)
+        matches!(self, Self::Overview | Self::Artists)
     }
 
     /// Whether this tab has a backing implementation.
     ///
-    /// The three that do not are each their own change: `collection-albums-tab`,
-    /// `collection-playlists-tab` and `collection-artists-tab` fill them from
-    /// the snapshot `LibraryVm` already holds.
+    /// The two that do not are each their own change: `collection-albums-tab`
+    /// and `collection-playlists-tab` fill them from the snapshot `LibraryVm`
+    /// already holds, which is where `Артисты` gets its grid.
     #[must_use]
     pub fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview)
+        matches!(self, Self::Overview | Self::Artists)
     }
 
     /// What an unimplemented tab says about itself, or `None` for a tab that
@@ -48,10 +50,9 @@ impl CollectionTab {
     #[must_use]
     pub fn provisional_subtitle(self) -> Option<&'static str> {
         match self {
-            Self::Overview => None,
+            Self::Overview | Self::Artists => None,
             Self::Albums => Some("Альбомы появятся позже"),
             Self::Playlists => Some("Плейлисты появятся позже"),
-            Self::Artists => Some("Артисты появятся позже"),
         }
     }
 }
@@ -81,20 +82,30 @@ mod tests {
         );
     }
 
+    /// The two built tabs are account-bound and implemented; the two unbuilt
+    /// ones are neither. One loop over all four, so a tab that gains an
+    /// implementation without gaining its account binding fails here.
     #[test]
-    fn only_overview_needs_an_account_and_only_overview_is_implemented() {
+    fn an_implemented_tab_is_exactly_an_account_bound_tab() {
         for tab in CollectionTab::ALL.iter().copied() {
-            let is_overview = tab == CollectionTab::Overview;
+            let built = matches!(tab, CollectionTab::Overview | CollectionTab::Artists);
 
-            assert_eq!(tab.requires_account(), is_overview, "{tab:?}");
-            assert_eq!(tab.is_implemented(), is_overview, "{tab:?}");
+            assert_eq!(tab.is_implemented(), built, "{tab:?}");
+            assert_eq!(
+                tab.requires_account(),
+                built,
+                "{tab:?} is implemented but not account-bound, or the reverse"
+            );
         }
     }
 
-    /// An unimplemented tab names itself, so the three do not share one line.
+    /// An unimplemented tab names itself, so the two do not share one line —
+    /// and an implemented one has nothing provisional to say, which is what
+    /// keeps `"Раздел ещё не готов"` off it in every session state.
     #[test]
-    fn every_unimplemented_tab_names_itself() {
+    fn every_unimplemented_tab_names_itself_and_no_built_one_does() {
         assert_eq!(CollectionTab::Overview.provisional_subtitle(), None);
+        assert_eq!(CollectionTab::Artists.provisional_subtitle(), None);
         assert_eq!(
             CollectionTab::Albums.provisional_subtitle(),
             Some("Альбомы появятся позже")
@@ -103,10 +114,14 @@ mod tests {
             CollectionTab::Playlists.provisional_subtitle(),
             Some("Плейлисты появятся позже")
         );
-        assert_eq!(
-            CollectionTab::Artists.provisional_subtitle(),
-            Some("Артисты появятся позже")
-        );
+
+        for tab in CollectionTab::ALL.iter().copied() {
+            assert_eq!(
+                tab.provisional_subtitle().is_none(),
+                tab.is_implemented(),
+                "{tab:?} has a subtitle that disagrees with its implementation"
+            );
+        }
     }
 
     #[test]

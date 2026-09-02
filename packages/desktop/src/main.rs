@@ -367,6 +367,27 @@ fn navbar_icon(route: Route) -> AppIcon {
     }
 }
 
+/// Everything the shell puts to the left and the right of a route's content
+/// card, added up: the left inset, the nav rail, the gap after it and the right
+/// inset.
+///
+/// **Declared, not measured.** A grid that windows its rows must know its
+/// column count *before* the element tree exists, and GPUI resolves layout only
+/// after `render` returns — so a windowed body derives the width available to
+/// it as the viewport's width minus this, minus the scroll area's own inset. A
+/// `canvas` or a deferred measurement would give the true width one frame late,
+/// and the first frame after every resize would lay out at the previous column
+/// count and visibly reflow.
+///
+/// The risk a declared constant carries is drifting out of step with the layout
+/// it describes, so [`the_declared_chrome_is_the_shell_it_describes`] recomputes
+/// it from the four tokens the shell actually applies. Moving one of them
+/// without moving this fails a test rather than clipping a card off the right
+/// edge.
+///
+/// [`the_declared_chrome_is_the_shell_it_describes`]: tests::the_declared_chrome_is_the_shell_it_describes
+pub const SHELL_CHROME_WIDTH: gpui::Pixels = px(99.);
+
 impl Render for AppLayout {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Reading `AppVm` here subscribes this view to it; `AppVm::navigate`
@@ -435,5 +456,32 @@ fn appearance_of(appearance: WindowAppearance) -> Appearance {
     match appearance {
         WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one number a windowed body cannot measure for itself, recomputed
+    /// from the four the shell applies — and checked against the design's own
+    /// Content Card, which `Screen - Collection` draws at 1001 in a 1100 px
+    /// window.
+    #[test]
+    fn the_declared_chrome_is_the_shell_it_describes() {
+        assert_eq!(
+            SHELL_CHROME_WIDTH,
+            // `.pl(SPACE_XS)`, the rail, `.gap(SPACE_S)` between the rail and
+            // the outlet, and `.pr(SPACE_S)` — every one of them applied in
+            // `AppLayout::render` above.
+            theme::SPACE_XS + theme::NAVBAR_WIDTH + theme::SPACE_S + theme::SPACE_S,
+            "a shell token moved without moving the declared chrome width"
+        );
+
+        assert_eq!(
+            px(1100.) - SHELL_CHROME_WIDTH,
+            px(1001.),
+            "the designed window no longer produces the design's Content Card"
+        );
     }
 }

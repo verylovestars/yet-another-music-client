@@ -757,11 +757,13 @@ async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
 
     // Asserted on the selected tab rather than on the card's absence:
     // `debug_bounds` accumulates across frames, so an element that has ever been
-    // painted in this window keeps answering. What the body draws for an
-    // unimplemented tab is pinned by `unimplemented_tabs_are_not_presented_as_empty`.
+    // painted in this window keeps answering.
     vm.read_with(cx, |vm, _| {
         assert_eq!(vm.tab(), CollectionTab::Artists);
-        assert!(!vm.tab().is_implemented());
+        assert!(
+            vm.tab().is_implemented(),
+            "`Артисты` is provisional again, so this presses a placeholder"
+        );
     });
     view.read_with(cx, |view, _| {
         assert_eq!(
@@ -770,7 +772,349 @@ async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
             "a tab switch left the previous tab's scroll offset in place"
         );
     });
+    all_tabs_present(cx, "the artists grid");
+
+    // The two that are still unbuilt keep the provisional body, and the tab row
+    // survives it.
+    click_selector(cx, CollectionTab::Albums.label());
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.tab(), CollectionTab::Albums);
+        assert!(!vm.tab().is_implemented());
+    });
     all_tabs_present(cx, "provisional");
+}
+
+// --- The `Артисты` tab ------------------------------------------------------
+
+/// The whole Collection route, wired to fakes and handed a `LibraryVm` whose
+/// backend a test can steer.
+///
+/// A helper rather than the four lines repeated in every test below: every one
+/// of them opens the same window on the same fixtures and differs only in what
+/// the fake was told to answer.
+fn open_collection(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Collection>,
+    Entity<CollectionVm>,
+    Entity<SessionVm>,
+    Rc<FakeLibrary>,
+    &mut VisualTestContext,
+) {
+    let (vm, library, player, session, _likes, snapshots) = collection_globals(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+
+    (view, vm, session, snapshots, cx)
+}
+
+/// Select `Артисты` on an open Collection view, as a click on the tab does.
+fn select_artists(view: &Entity<Collection>, cx: &mut VisualTestContext) {
+    click_selector(cx, CollectionTab::Artists.label());
+    cx.run_until_parked();
+    let _ = view;
+}
+
+/// Anonymity is the invitation, and nothing was asked of the service to draw
+/// it — not the snapshot and not one artist.
+#[gpui::test]
+async fn the_artists_tab_invites_an_anonymous_user_to_sign_in(cx: &mut TestAppContext) {
+    let (view, vm, _session, snapshots, cx) = open_collection(cx);
+    cx.run_until_parked();
+
+    select_artists(&view, cx);
+
+    vm.read_with(cx, |vm, _| assert_eq!(vm.tab(), CollectionTab::Artists));
+    assert_eq!(
+        snapshots.snapshots.get(),
+        0,
+        "an anonymous Артисты issued a snapshot request"
+    );
+    assert!(
+        snapshots.artist_chunks.borrow().is_empty(),
+        "an anonymous Артисты hydrated an artist"
+    );
+    // Asserted on absence rather than on the invitation's own bounds: neither
+    // `BorderedButton` nor `PillButton` carries a debug selector, and
+    // `debug_bounds` accumulates across frames anyway — so "no card from an
+    // account has ever been painted in this window" is the checkable form, and
+    // it holds only because this window has drawn nothing else.
+    assert!(
+        cx.debug_bounds("collection-liked-cover").is_none(),
+        "an anonymous Артисты drew account-bound content"
+    );
+    assert_eq!(
+        crate::views::collection_copy()
+            .iter()
+            .filter(|line| line.contains("Войдите"))
+            .count(),
+        1,
+        "the invitation is written twice, so the two bodies can drift apart"
+    );
+}
+
+/// Selecting the tab asks the library to load, and asking twice loads once:
+/// `ensure_loaded` is idempotent, which is what makes calling it on every
+/// selection safe.
+#[gpui::test]
+async fn selecting_the_artists_tab_loads_the_library_exactly_once(cx: &mut TestAppContext) {
+    let (view, _vm, session, snapshots, cx) = open_collection(cx);
+    snapshots.answer_with(&[11, 22, 33], &[]);
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+    let after_sign_in = snapshots.snapshots.get();
+    assert_eq!(after_sign_in, 1, "signing in did not load the collection");
+
+    select_artists(&view, cx);
+    select_artists(&view, cx);
+    click_selector(cx, CollectionTab::Overview.label());
+    select_artists(&view, cx);
+
+    assert_eq!(
+        snapshots.snapshots.get(),
+        after_sign_in,
+        "selecting the tab issued a second snapshot request"
+    );
+}
+
+/// The four bodies that are not the grid, each reached from the library's own
+/// state and each distinct from the others.
+#[gpui::test]
+async fn the_artists_tab_draws_a_failure_and_an_empty_collection_differently(
+    cx: &mut TestAppContext,
+) {
+    // A failed snapshot offers the retry, and the retry reloads.
+    let (view, _vm, session, snapshots, cx) = open_collection(cx);
+    snapshots.refuse_snapshot.set(true);
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+    select_artists(&view, cx);
+
+    // The tab still renders and the failure is a state, not a panic.
+    cx.update(|_, cx| {
+        assert!(
+            LibraryVm::global(cx).read(cx).artists().has_failed(),
+            "a refused snapshot did not fail the artists part"
+        );
+    });
+
+    // `Повторить`'s command, invoked where the button invokes it. The button's
+    // own bounds are not clickable in a test — neither `PillButton` nor
+    // `EmptyState` carries a debug selector — so the command and the reset it
+    // is paired with are exercised through the view's own method.
+    snapshots.refuse_snapshot.set(false);
+    snapshots.answer_with(&[], &[]);
+    let before = snapshots.snapshots.get();
+
+    view.update(cx, |view, _| {
+        view.scroll_grid_to_for_test(gpui::point(gpui::px(0.), gpui::px(-160.)));
+    });
+    cx.update(|_, cx| view.update(cx, |view, cx| view.retry_library(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        snapshots.snapshots.get(),
+        before + 1,
+        "`Повторить` did not ask the library to load again"
+    );
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.grid_offset_for_test(),
+            gpui::Point::default(),
+            "a retry left the grid's previous offset in place"
+        );
+    });
+
+    // And the reloaded, genuinely empty collection is not a failure.
+    cx.update(|_, cx| {
+        let artists = LibraryVm::global(cx).read(cx).artists().clone();
+
+        assert!(!artists.has_failed(), "the retry did not clear the failure");
+        assert!(
+            artists.is_empty_collection(),
+            "an account that likes no artist is not reported as empty"
+        );
+    });
+}
+
+/// The empty collection and the failure are different words with different
+/// controls: nothing on the empty body suggests a request failed.
+#[gpui::test]
+async fn an_empty_artist_collection_is_not_a_failure(_cx: &mut TestAppContext) {
+    let copy = crate::views::collection_copy();
+
+    let empty = "В коллекции пока нет исполнителей";
+    let failed = "Не удалось загрузить исполнителей";
+
+    assert!(copy.contains(&empty), "the empty title is not in the copy");
+    assert!(
+        copy.contains(&failed),
+        "the failure title is not in the copy"
+    );
+    assert!(copy.contains(&"Отмечайте исполнителей сердечком, чтобы они появились здесь"));
+
+    assert!(!empty.contains("Не удалось"), "{empty}");
+    assert!(!failed.contains("пока нет"), "{failed}");
+    assert!(!empty.contains("ещё не готов"), "{empty}");
+    assert!(!failed.contains("ещё не готов"), "{failed}");
+}
+
+/// The whole point of windowing: the per-frame row count is bounded by the
+/// viewport, and a collection several times larger builds no more rows.
+#[gpui::test]
+async fn the_artists_grid_builds_a_bounded_number_of_rows(cx: &mut TestAppContext) {
+    // Both counts are far past what one viewport of rows can hold, which is
+    // what makes the comparison below about windowing rather than about a grid
+    // that happens to fit.
+    let small: Vec<u64> = (1..=200).collect();
+
+    let (view, _vm, session, snapshots, cx) = open_collection(cx);
+    snapshots.answer_with(&small, &[]);
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+    select_artists(&view, cx);
+
+    let built = view.read_with(cx, |view, _| view.built_rows());
+    assert!(built > 0, "the grid built no rows at all");
+    assert!(
+        built <= small.len(),
+        "the grid built more rows than it has artists"
+    );
+
+    // Five times the collection, in a window of the same height.
+    let large: Vec<u64> = (1..=1000).collect();
+    snapshots.answer_with(&large, &[]);
+    cx.update(|_, cx| {
+        LibraryVm::global(cx).update(cx, |library, cx| library.retry(cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.built_rows()),
+        built,
+        "the per-frame row count grew with the collection, so the grid is not \
+         windowed"
+    );
+}
+
+/// Every planned id gets a cell in the snapshot's order, whatever has hydrated
+/// — and the offset the tab was left at is not moved by an arrival.
+#[gpui::test]
+async fn hydration_fills_the_grid_without_moving_it(cx: &mut TestAppContext) {
+    // Long enough that the grid genuinely overflows the test window: a scroll
+    // offset is clamped to the content, so a grid that fits would report zero
+    // however it was set and this test would pass on nothing.
+    let ids: Vec<u64> = (1..=400).collect();
+
+    let (view, _vm, session, snapshots, cx) = open_collection(cx);
+    snapshots.answer_with(&ids, &[]);
+    // Held open a chunk at a time, so the tail of the fan-out is still coming
+    // while the grid is on screen and scrolled.
+    snapshots.delay.set(Some(Duration::from_secs(5)));
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    // The snapshot, then the first chunk of summaries: the plan is known and
+    // the grid has something in it, which is the state this test is about.
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+
+    select_artists(&view, cx);
+    cx.update(|_, cx| {
+        let artists = LibraryVm::global(cx).read(cx).artists().clone();
+
+        assert_eq!(artists.keys().len(), ids.len(), "the plan is not the whole");
+        assert!(
+            !artists.items().is_empty() && artists.items().len() < ids.len(),
+            "the fan-out is not part-way through, so this test proves nothing"
+        );
+    });
+
+    // Negative, because a list scrolled down carries its content upward — a
+    // positive offset is clamped away and would make the assertion below pass
+    // on a grid that never moved at all.
+    let offset = gpui::point(gpui::px(0.), gpui::px(-400.));
+    view.update(cx, |view, _| view.scroll_grid_to_for_test(offset));
+    assert_ne!(
+        view.read_with(cx, |view, _| view.grid_offset_for_test()),
+        gpui::Point::default(),
+        "the grid never moved, so the assertion below proves nothing"
+    );
+
+    // The rest of the fan-out lands, batch after batch.
+    cx.executor().advance_clock(Duration::from_secs(600));
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.grid_offset_for_test(),
+            offset,
+            "an artist summary landing moved the grid's scroll offset"
+        );
+    });
+
+    // And the plan is intact: one cell per liked id, in the snapshot's order,
+    // none dropped and none doubled.
+    cx.update(|_, cx| {
+        let artists = LibraryVm::global(cx).read(cx).artists().clone();
+
+        assert_eq!(artists.keys(), ids.as_slice(), "the snapshot order moved");
+        assert_eq!(
+            artists.items().len(),
+            ids.len(),
+            "the fan-out finished without filling every cell"
+        );
+    });
+}
+
+/// Signing out clears the grid on the same frame, and signing back in fills it
+/// again with no re-navigation.
+#[gpui::test]
+async fn the_artists_grid_follows_the_session(cx: &mut TestAppContext) {
+    let (view, _vm, session, snapshots, cx) = open_collection(cx);
+    snapshots.answer_with(&[7, 8, 9], &[]);
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+    select_artists(&view, cx);
+
+    assert!(
+        view.read_with(cx, |view, _| view.built_rows()) > 0,
+        "a signed-in Артисты drew no grid"
+    );
+
+    cx.update(|_, cx| session.update(cx, |session, cx| session.sign_out(cx)));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        assert!(
+            !LibraryVm::global(cx).read(cx).artists().is_loaded(),
+            "signing out left the previous account's artists in the library"
+        );
+    });
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        assert!(
+            LibraryVm::global(cx).read(cx).artists().is_loaded(),
+            "signing back in did not refill the grid without a re-navigation"
+        );
+    });
 }
 
 /// `Показать все` is a tab press by another name: same command, same scroll
@@ -7015,11 +7359,7 @@ async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
         })
     });
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Playlists] {
         assert!(!tab.is_implemented(), "{tab:?}");
         assert!(!tab.requires_account(), "{tab:?}");
 
@@ -7050,11 +7390,7 @@ async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext)
     assert!(!unimplemented.contains("пока нет"), "{unimplemented}");
     assert!(!unimplemented.contains("Не удалось"), "{unimplemented}");
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Playlists] {
         let subtitle = tab.provisional_subtitle().expect("names itself");
 
         assert!(subtitle.contains("появятся позже"), "{subtitle}");
@@ -7065,16 +7401,18 @@ async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn unimplemented_tabs_do_not_depend_on_the_session(_cx: &mut TestAppContext) {
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Playlists] {
         // The body branches on `is_implemented()` before it looks at the
         // session at all, and neither of these reads it.
         assert!(!tab.is_implemented());
         assert!(!tab.requires_account());
     }
+
+    // And `Артисты` is no longer one of them: it has a body in every session
+    // state, so nothing draws `"Раздел ещё не готов"` for it.
+    assert!(CollectionTab::Artists.is_implemented());
+    assert!(CollectionTab::Artists.requires_account());
+    assert_eq!(CollectionTab::Artists.provisional_subtitle(), None);
 }
 
 #[gpui::test]
