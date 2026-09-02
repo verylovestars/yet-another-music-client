@@ -90,6 +90,19 @@ impl LibraryState {
         matches!(self, Self::Loading)
     }
 
+    /// Whether every liked id now has a hydrated row.
+    ///
+    /// The one question that separates "this library has no rap track" from
+    /// "the rap tracks have not arrived yet", which are the same shape while
+    /// batches are landing. A caller that acts on the absence of a genre — the
+    /// Liked screen resets a selection no row carries — must wait for this, or
+    /// a reload would clear the selection the moment a first batch without it
+    /// arrives.
+    #[must_use]
+    pub fn is_fully_hydrated(&self) -> bool {
+        matches!(self, Self::Loaded { ids, rows } if rows.len() >= ids.len())
+    }
+
     #[must_use]
     pub fn has_failed(&self) -> bool {
         matches!(self, Self::Failed)
@@ -128,32 +141,45 @@ pub fn row_matches(row: &TrackSummary, folded_query: &str) -> bool {
 }
 
 impl LibraryState {
-    /// The rows a query leaves visible, and the ids of exactly those rows.
+    /// The rows the two filters leave visible, and the ids of exactly those
+    /// rows.
     ///
-    /// **An empty query hands back the library's own handles**, so the
+    /// **Neither filter in force hands back the library's own handles**, so the
     /// unfiltered screen — the common one — does no work and allocates nothing.
     /// The ids returned are the *rows'* ids rather than [`Self::ids`], because
     /// they are what the play-all queue must be once a filter is in force: a
     /// queue built from the full id list would play tracks the user filtered
     /// away.
     ///
+    /// The two filters combine as **AND**, in one pass. The field and the genre
+    /// chips sit in one row over one list, so a user who has narrowed to
+    /// `Русский рэп` and then types is asking a question about the rap rows, not
+    /// widening the list back out.
+    ///
+    /// `genre` is the service's own id ([`ymapi::TrackSummary::genre`]), never a
+    /// title: two genres can share a title across the catalogue's levels, and no
+    /// id is ever displayed.
+    ///
     /// Only hydrated rows can match. The ids arrive before the metadata does, so
-    /// a title that has not been fetched cannot be compared to anything, and the
-    /// match set grows as batches land.
+    /// a title that has not been fetched cannot be compared to anything, and
+    /// neither can a genre — the match set grows as batches land.
     #[must_use]
-    pub fn filtered(&self, query: &str) -> (Rc<[TrackSummary]>, Rc<[String]>) {
+    pub fn filtered(&self, query: &str, genre: Option<&str>) -> (Rc<[TrackSummary]>, Rc<[String]>) {
         let Self::Loaded { ids, rows } = self else {
             return (Rc::from([]), Rc::from([]));
         };
 
         let folded = fold(query.trim());
-        if folded.is_empty() {
+        if folded.is_empty() && genre.is_none() {
             return (Rc::clone(rows), Rc::clone(ids));
         }
 
         let matched: Vec<TrackSummary> = rows
             .iter()
-            .filter(|row| row_matches(row, &folded))
+            .filter(|row| {
+                (folded.is_empty() || row_matches(row, &folded))
+                    && genre.is_none_or(|genre| row.genre.as_deref() == Some(genre))
+            })
             .cloned()
             .collect();
         let matched_ids: Vec<String> = matched.iter().map(|row| row.id.clone()).collect();
@@ -340,6 +366,7 @@ mod tests {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         }
     }
 
@@ -385,7 +412,7 @@ mod tests {
     fn a_blank_query_is_no_filter_at_all() {
         let state = library_of(vec![row("1", "Хмурый", "Лауд"), row("2", "Пыль", "Молли")]);
 
-        let (rows, ids) = state.filtered("   ");
+        let (rows, ids) = state.filtered("   ", None);
 
         assert_eq!(rows.len(), 2);
         assert_eq!(ids.len(), 2);
@@ -402,7 +429,7 @@ mod tests {
             unreachable!("the fixture is loaded");
         };
 
-        let (filtered_rows, filtered_ids) = state.filtered("");
+        let (filtered_rows, filtered_ids) = state.filtered("", None);
 
         assert!(
             Rc::ptr_eq(rows, &filtered_rows),
@@ -425,7 +452,7 @@ mod tests {
             row("3", "Хмурое утро", "Мукка"),
         ]);
 
-        let (rows, ids) = state.filtered("хмур");
+        let (rows, ids) = state.filtered("хмур", None);
 
         assert_eq!(
             rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
@@ -445,15 +472,99 @@ mod tests {
             rows: vec![row("1", "Хмурый", "Лауд")].into(),
         };
 
-        let (rows, _) = state.filtered("хмур");
+        let (rows, _) = state.filtered("хмур", None);
         assert_eq!(rows.len(), 1);
 
-        let (none, ids) = state.filtered("кассета");
+        let (none, ids) = state.filtered("кассета", None);
         assert!(
             none.is_empty(),
             "an unhydrated id matched a title it has not"
         );
         assert!(ids.is_empty());
+    }
+
+    fn genre_row(id: &str, title: &str, artists: &str, genre: Option<&str>) -> TrackSummary {
+        TrackSummary {
+            genre: genre.map(ToString::to_string),
+            ..row(id, title, artists)
+        }
+    }
+
+    fn genre_library() -> LibraryState {
+        library_of(vec![
+            genre_row("1", "Хмурый", "Лауд", Some("rusrap")),
+            genre_row("2", "Кассета", "Скриптонит", Some("rusrap")),
+            genre_row("3", "Хмурое утро", "Мукка", Some("pop")),
+            genre_row("4", "Пыль", "Молли", None),
+        ])
+    }
+
+    /// The chip alone narrows the list, and the ids it answers are the matched
+    /// rows' — the play-all queue under an active chip must play the chip's
+    /// rows, not the library's.
+    #[test]
+    fn a_genre_alone_narrows_to_the_rows_carrying_it() {
+        let (rows, ids) = genre_library().filtered("", Some("rusrap"));
+
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
+        assert_eq!(ids.as_ref(), ["1".to_string(), "2".to_string()]);
+    }
+
+    /// The two filters are one question about one list, so they intersect. The
+    /// pair is asserted in both orders because an implementation that applied
+    /// one and forgot the other would still pass one of them.
+    #[test]
+    fn a_genre_and_a_query_combine_as_and() {
+        let state = genre_library();
+
+        let (rows, ids) = state.filtered("хмур", Some("rusrap"));
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["1"],
+            "the query matched a row outside the selected genre"
+        );
+        assert_eq!(ids.as_ref(), ["1".to_string()]);
+
+        // The same pair the other way round: `pop` holds a `хмур` row, and
+        // `rusrap` holds a `кассета` row, so neither filter alone would be
+        // enough to exclude the other's.
+        let (rows, _) = state.filtered("кассета", Some("pop"));
+        assert!(
+            rows.is_empty(),
+            "the genre was ignored once a query was in force"
+        );
+    }
+
+    /// A genre no row carries is a filter over nothing, not a filter over
+    /// everything.
+    #[test]
+    fn a_genre_no_row_carries_matches_nothing() {
+        let (rows, ids) = genre_library().filtered("", Some("jazz"));
+
+        assert!(rows.is_empty());
+        assert!(ids.is_empty(), "an unmatched genre still queued ids");
+    }
+
+    /// A genre is a filter, so it must break the shared-handle fast path exactly
+    /// as a query does. Sharing here would hand the whole library back under an
+    /// active chip.
+    #[test]
+    fn a_genre_with_a_blank_query_does_not_share_the_library() {
+        let state = genre_library();
+        let LibraryState::Loaded { ids, rows } = &state else {
+            unreachable!("the fixture is loaded");
+        };
+
+        let (filtered_rows, filtered_ids) = state.filtered("", Some("rusrap"));
+
+        assert!(
+            !Rc::ptr_eq(rows, &filtered_rows),
+            "a selected genre handed back the whole library"
+        );
+        assert!(!Rc::ptr_eq(ids, &filtered_ids));
     }
 
     /// A filter against a library that is not loaded has nothing to match, and
@@ -465,7 +576,7 @@ mod tests {
             LibraryState::Loading,
             LibraryState::Failed,
         ] {
-            let (rows, ids) = state.filtered("хмур");
+            let (rows, ids) = state.filtered("хмур", None);
             assert!(rows.is_empty());
             assert!(ids.is_empty());
         }
@@ -570,6 +681,7 @@ mod tests {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         }
     }
 

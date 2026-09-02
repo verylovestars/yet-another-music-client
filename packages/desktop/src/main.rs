@@ -16,8 +16,8 @@ use cover::{CoverCache, LiveCoverSource};
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
-    AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveLibrary, LiveLikes,
-    PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
+    AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveGenres, LiveLibrary,
+    LiveLikes, PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
@@ -144,7 +144,7 @@ impl AppLayout {
         // One liked library for the whole app, handed by handle to the Liked
         // screen and — until `collection-overview-tab` removes the tab — to
         // Collection as well.
-        let liked_vm = cx.new(|_| LikedVm::new(player_vm.clone()));
+        let liked_vm = cx.new(|_| LikedVm::new(player_vm.clone(), Rc::new(LiveGenres)));
         let session = cx.new(|_| SessionVm::new());
 
         // Read before the window paints, so the stored mode is in effect on the

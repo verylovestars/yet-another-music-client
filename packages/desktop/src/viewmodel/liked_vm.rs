@@ -1,14 +1,69 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Subscription, Task};
-use ymapi::{TrackSummary, YMApi};
+use ymapi::{AccessToken, ApiError, GenreTitle, TrackSummary, YMApi};
 
 use crate::model::{
-    LibraryState, LikedTracks, RemovedTrack, duration_line, liked_total, track_count,
+    GENRE_CHIP_CAP, GenreChip, LibraryState, LikedTracks, RemovedTrack, duration_line, genre_chips,
+    liked_total, track_count,
 };
 use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, PlayerVm, SessionVm};
+
+type GenresFuture = Pin<Box<dyn Future<Output = Result<Vec<GenreTitle>, ApiError>>>>;
+
+/// Where the genre catalogue comes from.
+///
+/// A seam, for the same reason [`crate::viewmodel::LikesBackend`] is one: the
+/// once-per-process guard and the "a failed catalogue is not a failed screen"
+/// rule are both consequences of *when* a response arrives and *what* it said,
+/// and neither is reachable against a live service inside `cargo test`.
+/// Production is [`LiveGenres`]; the headless suite supplies its own.
+///
+/// The token is a parameter rather than state for the reason `LikesBackend`
+/// gives: the session can change under a long-lived entity. It is an `Option`
+/// because the catalogue is not addressed by a uid — the bearer is sent when
+/// there is one and the request is made either way.
+pub trait GenresBackend: 'static {
+    fn genres(&self, token: Option<AccessToken>) -> GenresFuture;
+}
+
+/// The real service.
+pub struct LiveGenres;
+
+impl GenresBackend for LiveGenres {
+    fn genres(&self, token: Option<AccessToken>) -> GenresFuture {
+        Box::pin(async move {
+            let api = match token {
+                Some(token) => YMApi::authenticated(&token)?,
+                None => YMApi::anonymous()?,
+            };
+
+            // No `account()` first, unlike every likes endpoint: the catalogue
+            // is the same list for every listener and is not addressed by a uid.
+            api.genres().await
+        })
+    }
+}
+
+/// The genre catalogue, as this entity knows it.
+///
+/// Held here rather than inside `YMApi` because a cache there would be no cache
+/// at all: every caller in this app builds a fresh client per request, so the
+/// answer has to be retained by something that outlives one.
+enum GenreTitles {
+    Idle,
+    Loading,
+    /// `id -> title`, shared: the chip memo reads it on every recompute and the
+    /// map is the whole catalogue.
+    Loaded(Rc<HashMap<String, String>>),
+    /// Retried on the next load of the screen and nowhere else. Nothing reports
+    /// it — a screen without chips is a complete screen.
+    Failed,
+}
 
 /// How many ids one metadata request carries.
 ///
@@ -44,6 +99,24 @@ pub struct LikedVm {
     /// back into the field: the field's buffer is the only writer of this, so
     /// the two cannot drift apart.
     filter: String,
+    /// The genre chip in force, as the service's own id — never a title. `None`
+    /// is `"Всё"`, which is a label for "no genre" rather than a genre.
+    ///
+    /// Written by one command ([`Self::select_genre`]) and by the reset in
+    /// [`Self::set_library`], and by nothing else. A view never assigns to it.
+    genre: Option<String>,
+    /// Where the catalogue comes from, and what it answered. Retained across
+    /// [`Self::clear`]: the catalogue is not account-bound and does not change
+    /// when the account does.
+    genres: Rc<dyn GenresBackend>,
+    titles: GenreTitles,
+    /// Retained: dropping a `Task` cancels the work mid-flight, which here would
+    /// leave `titles` on `Loading` forever and never request it again.
+    titles_task: Option<Task<()>>,
+    /// The chips to draw, recomputed in the same places `visible` is and never
+    /// during rendering — the list is thousands of rows long and `render` runs
+    /// every frame of every scroll.
+    genre_chips: Rc<[GenreChip]>,
     /// The rows the filter leaves visible and the ids of exactly those rows,
     /// recomputed when the filter changes or the library is replaced — never
     /// during rendering.
@@ -85,11 +158,16 @@ pub struct LikedVm {
 }
 
 impl LikedVm {
-    pub fn new(player: Entity<PlayerVm>) -> Self {
+    pub fn new(player: Entity<PlayerVm>, genres: Rc<dyn GenresBackend>) -> Self {
         Self {
             player,
             library: LibraryState::Idle,
             filter: String::new(),
+            genre: None,
+            genres,
+            titles: GenreTitles::Idle,
+            titles_task: None,
+            genre_chips: Rc::from([]),
             visible: (Rc::from([]), Rc::from([])),
             notice: None,
             task: None,
@@ -118,11 +196,24 @@ impl LikedVm {
         &self.filter
     }
 
-    /// Whether a query is in force. `true` is what makes the count, the queue
-    /// and the no-matches body describe the filtered set rather than the
+    /// The genre in force, as the service's id. `None` is `"Всё"`.
+    pub fn genre(&self) -> Option<&str> {
+        self.genre.as_deref()
+    }
+
+    /// The chips to draw after `"Всё"`, shared rather than copied.
+    ///
+    /// Empty means **no chip row at all**, not a row holding `"Всё"` alone: a
+    /// lone `"Всё"` is a control that filters nothing.
+    pub fn genre_chips(&self) -> Rc<[GenreChip]> {
+        Rc::clone(&self.genre_chips)
+    }
+
+    /// Whether either filter is in force. `true` is what makes the count, the
+    /// queue and the no-matches body describe the filtered set rather than the
     /// library.
     pub fn is_filtered(&self) -> bool {
-        !self.filter.trim().is_empty()
+        !self.filter.trim().is_empty() || self.genre.is_some()
     }
 
     /// The rows to draw, shared rather than copied.
@@ -192,9 +283,50 @@ impl LikedVm {
     /// load, every metadata batch, an unlike, its restore, a retry and a clear —
     /// and the next one, added later, would be the one that forgot.
     fn set_library(&mut self, library: LibraryState, cx: &mut Context<Self>) {
-        self.visible = library.filtered(&self.filter);
+        // A selection no hydrated row carries any more — the last such track
+        // unliked, or a different account's library — is an invisible filter
+        // over a list that then looks empty, which is exactly the lie
+        // `LibraryState`'s four variants exist to prevent. Cleared here rather
+        // than in `render`, where a redraw request would be discarded.
+        //
+        // Only once the library is **fully** hydrated: while batches are landing
+        // "no row carries it" and "its rows have not arrived" are the same shape,
+        // and resetting on the first batch would clear the selection on every
+        // reload.
+        if let Some(genre) = self.genre.as_deref()
+            && library.is_fully_hydrated()
+            && !library
+                .rows()
+                .iter()
+                .any(|row| row.genre.as_deref() == Some(genre))
+        {
+            self.genre = None;
+        }
+
+        self.visible = library.filtered(&self.filter, self.genre.as_deref());
         self.library = library;
+        self.refresh_chips();
         cx.notify();
+    }
+
+    /// Recompute the chip memo from the rows and the catalogue as they now are.
+    ///
+    /// Called wherever either changes and nowhere else — never from `render`.
+    /// Until the catalogue lands the set is empty, which draws no row: a chip
+    /// that cannot be titled is not drawn as its raw id.
+    fn refresh_chips(&mut self) {
+        let GenreTitles::Loaded(titles) = &self.titles else {
+            self.genre_chips = Rc::from([]);
+            return;
+        };
+
+        self.genre_chips = genre_chips(
+            self.library.rows(),
+            titles,
+            self.genre.as_deref(),
+            GENRE_CHIP_CAP,
+        )
+        .into();
     }
 
     // --- Commands ---------------------------------------------------------
@@ -210,7 +342,32 @@ impl LikedVm {
         }
 
         self.filter = query;
-        self.visible = self.library.filtered(&self.filter);
+        self.visible = self.library.filtered(&self.filter, self.genre.as_deref());
+        cx.notify();
+    }
+
+    /// Command: narrow the list to one genre, or to none for `"Всё"`.
+    ///
+    /// No request and no debounce: everything it needs is already hydrated, so
+    /// there is nothing to schedule and a pause would only delay a local
+    /// recompute behind the click that caused it.
+    ///
+    /// Re-selecting the active chip is a no-op that does **not** notify. A chip
+    /// is still a control when it is already selected, so the click is accepted
+    /// and then costs nothing — rather than repainting a screen that has not
+    /// changed.
+    ///
+    /// The chips are recomputed as well as the rows, because the selected genre
+    /// is pinned into the row when it has fallen below the cap: an active filter
+    /// that is not on screen cannot be cleared.
+    pub fn select_genre(&mut self, genre: Option<String>, cx: &mut Context<Self>) {
+        if self.genre == genre {
+            return;
+        }
+
+        self.genre = genre;
+        self.visible = self.library.filtered(&self.filter, self.genre.as_deref());
+        self.refresh_chips();
         cx.notify();
     }
 
@@ -259,6 +416,8 @@ impl LikedVm {
             return;
         }
 
+        self.ensure_titles(cx);
+
         // Set and notified before the first await, so the pending form is
         // visible rather than appearing only once the network answers.
         self.notice = None;
@@ -283,6 +442,50 @@ impl LikedVm {
 
         let published = likes.read(cx).state().clone();
         self.hydrate(&published, cx);
+    }
+
+    /// Request the genre catalogue, unless it is already here or on its way.
+    ///
+    /// **At most once per process** in the ordinary case: the answer is retained
+    /// for the life of this entity, including across [`Self::clear`], because the
+    /// catalogue is the same list for every listener and does not change when
+    /// the account does. A failure is the one state that is asked again, and only
+    /// by the next load of the screen — nothing retries it on its own and nothing
+    /// reports it, because the list, the field and every hero action work
+    /// without it.
+    fn ensure_titles(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.titles, GenreTitles::Loading | GenreTitles::Loaded(_)) {
+            return;
+        }
+
+        self.titles = GenreTitles::Loading;
+
+        let token = SessionVm::global(cx).read(cx).account_token();
+        let request = self.genres.genres(token);
+
+        self.titles_task = Some(cx.spawn(async move |this, cx| {
+            let answered = request.await;
+
+            this.update(cx, |this, cx| {
+                this.titles = match answered {
+                    Ok(titles) => GenreTitles::Loaded(Rc::new(
+                        titles
+                            .into_iter()
+                            .map(|entry| (entry.id, entry.title))
+                            .collect(),
+                    )),
+                    Err(_) => GenreTitles::Failed,
+                };
+
+                // The catalogue and the first batch race, and the chips appear
+                // at whichever lands second. Until then the field alone is
+                // drawn, which is a valid state of the screen rather than a
+                // flicker of a wrong one.
+                this.refresh_chips();
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Fill in the rows for a published set of liked ids.

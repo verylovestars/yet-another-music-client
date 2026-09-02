@@ -624,6 +624,7 @@ impl Search {
                     // action, which is the same answer as for a track the
                     // service returned without one.
                     album_id: None,
+                    genre: None,
                 };
 
                 player.update(cx, |player, cx| player.play_track(track, cx));

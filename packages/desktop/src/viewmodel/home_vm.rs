@@ -162,6 +162,7 @@ impl HomeVm {
             duration: Some(row.duration()),
             // Placeholder content is on no album.
             album_id: None,
+            genre: None,
         };
 
         // `show_track`, not a play command: these four rows are the design's

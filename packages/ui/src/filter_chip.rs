@@ -27,6 +27,7 @@ pub struct FilterChip {
     id: ElementId,
     label: SharedString,
     active: bool,
+    raised: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -36,8 +37,23 @@ impl FilterChip {
             id: id.into(),
             label: label.into(),
             active: false,
+            raised: false,
             on_click: None,
         }
+    }
+
+    /// Paint the selected state in the **raised** tone rather than in `accent`.
+    ///
+    /// One tone, one difference: the active chip fills `surface_raise` and puts
+    /// its label in `text_primary`. Everything else — height, radius, padding,
+    /// the idle state, the hover rule, the pointer rule — is shared, which is
+    /// why this is a flag on the one chip widget and not a second widget.
+    ///
+    /// The Liked screen's genre chips call it; the Search route's type filters
+    /// do not, and are unchanged by its existence.
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
+        self
     }
 
     /// Whether this chip is the selected one. The row's own state, passed in as
@@ -86,12 +102,23 @@ struct Appearance {
 }
 
 impl Appearance {
-    fn resolve(active: bool, interactive: bool, tokens: &theme::Tokens) -> Self {
+    fn resolve(active: bool, raised: bool, interactive: bool, tokens: &theme::Tokens) -> Self {
         // Idle *and* clickable. Either condition alone would repaint a selected
         // chip or decorate a dead one.
         let hover = (interactive && !active).then_some(tokens.hover_overlay);
 
-        if active {
+        if active && raised {
+            Self {
+                // The raised tone's fill *is* a theme token, so unlike `accent`
+                // its foreground has to follow the theme too — a fixed label
+                // colour would be near-black on the dark palette's raise.
+                fill: tokens.surface_raise,
+                scale: theme::TEXT_SMALL_STRONG,
+                label: tokens.text_primary,
+                pointer: interactive,
+                hover,
+            }
+        } else if active {
             Self {
                 fill: tokens.accent,
                 scale: theme::TEXT_SMALL_STRONG,
@@ -116,7 +143,8 @@ impl Appearance {
 impl RenderOnce for FilterChip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
-        let appearance = Appearance::resolve(self.active, self.on_click.is_some(), &tokens);
+        let appearance =
+            Appearance::resolve(self.active, self.raised, self.on_click.is_some(), &tokens);
 
         h_flex()
             .id(self.id)
@@ -147,6 +175,64 @@ mod tests {
         [theme::Tokens::light(), theme::Tokens::dark()]
     }
 
+    /// The Liked screen's chips are `surface-raise` under `text-primary` where
+    /// Search's are `accent` under the light palette's foreground. That is the
+    /// **one** difference the tone introduces, so it is the one asserted — and
+    /// asserted in both palettes, because unlike `accent` the raise is a themed
+    /// token and a fixed foreground over it would be unreadable in one of them.
+    #[test]
+    fn the_raised_tone_paints_the_selected_chip_in_the_raise() {
+        for tokens in palettes() {
+            let raised = Appearance::resolve(true, true, true, &tokens);
+
+            assert_eq!(raised.fill, tokens.surface_raise);
+            assert_eq!(raised.label, tokens.text_primary);
+        }
+    }
+
+    /// The tone changes the selected state and nothing else. An idle raised chip
+    /// that drifted from an idle accent one would be a second geometry smuggled
+    /// in behind a colour flag.
+    #[test]
+    fn a_raised_chip_is_idle_exactly_as_an_accent_one_is() {
+        for tokens in palettes() {
+            for interactive in [false, true] {
+                let raised = Appearance::resolve(false, true, interactive, &tokens);
+                let accent = Appearance::resolve(false, false, interactive, &tokens);
+
+                assert_eq!(raised.fill, accent.fill);
+                assert_eq!(raised.label, accent.label);
+                assert_eq!(raised.scale, accent.scale);
+                assert_eq!(raised.pointer, accent.pointer);
+                assert_eq!(raised.hover, accent.hover);
+            }
+        }
+    }
+
+    /// The raised tone's two states have to stay as distinguishable as the
+    /// accent tone's: `surface_raise` is a far quieter fill than `accent`, so
+    /// this is where a selection could plausibly stop reading as one.
+    #[test]
+    fn the_raised_tone_s_two_states_cannot_collapse_either() {
+        for tokens in palettes() {
+            let active = Appearance::resolve(true, true, true, &tokens);
+            let idle = Appearance::resolve(false, true, true, &tokens);
+
+            assert_ne!(
+                active.fill, idle.fill,
+                "the raised chip's two fills are one colour"
+            );
+            assert_ne!(
+                active.scale.weight, idle.scale.weight,
+                "the raised chip's selected label is no longer the heavier one"
+            );
+            assert!(
+                active.hover.is_none(),
+                "the raised selected chip acquired a hover fill, which paints over its raise"
+            );
+        }
+    }
+
     /// The selected chip and an idle one must differ by fill *and* by label
     /// scale. Either difference alone is a single change away from being
     /// undone, and a filter row where the selection is not readable is worse
@@ -154,8 +240,8 @@ mod tests {
     #[test]
     fn the_two_states_cannot_collapse_into_one() {
         for tokens in palettes() {
-            let active = Appearance::resolve(true, true, &tokens);
-            let idle = Appearance::resolve(false, true, &tokens);
+            let active = Appearance::resolve(true, false, true, &tokens);
+            let idle = Appearance::resolve(false, false, true, &tokens);
 
             assert_ne!(active.fill, idle.fill, "the two chip fills are one colour");
             assert_ne!(
@@ -179,7 +265,7 @@ mod tests {
 
         for tokens in palettes() {
             assert_eq!(
-                Appearance::resolve(true, true, &tokens).label,
+                Appearance::resolve(true, false, true, &tokens).label,
                 fixed,
                 "the selected chip's label colour now follows the theme"
             );
@@ -197,7 +283,7 @@ mod tests {
 
         for tokens in palettes() {
             for active in [false, true] {
-                let inert = Appearance::resolve(active, false, &tokens);
+                let inert = Appearance::resolve(active, false, false, &tokens);
 
                 assert!(!inert.pointer, "a chip with no handler shows a pointer");
                 assert!(
@@ -217,8 +303,8 @@ mod tests {
     #[test]
     fn an_active_chip_keeps_its_fill_under_the_pointer() {
         for tokens in palettes() {
-            let active = Appearance::resolve(true, true, &tokens);
-            let idle = Appearance::resolve(false, true, &tokens);
+            let active = Appearance::resolve(true, false, true, &tokens);
+            let idle = Appearance::resolve(false, false, true, &tokens);
 
             assert!(
                 active.hover.is_none(),

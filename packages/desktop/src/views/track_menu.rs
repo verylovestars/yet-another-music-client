@@ -299,6 +299,7 @@ mod tests {
             cover_uri: None,
             duration: None,
             album_id: album,
+            genre: None,
         }
     }
 

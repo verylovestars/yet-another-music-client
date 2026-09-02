@@ -40,9 +40,9 @@ pub use home_vm::HomeVm;
 pub(crate) use library_vm::{ARTIST_CHUNK, LibraryBackend};
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use library_vm::{LibraryChanged, LibraryPart, LibraryVm, LiveLibrary};
-pub use liked_vm::LikedVm;
 #[cfg(test)]
-pub(crate) use liked_vm::UNLIKE_FAILED;
+pub(crate) use liked_vm::{GenresBackend, UNLIKE_FAILED};
+pub use liked_vm::{LikedVm, LiveGenres};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveLikes`], so naming the trait outside tests would be noise.
 #[cfg(test)]

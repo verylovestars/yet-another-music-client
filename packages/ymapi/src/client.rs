@@ -23,6 +23,7 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
 use crate::error::ApiError;
+use crate::genre::{GenreTitle, GenresResponse};
 use crate::library::{
     AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary,
 };
@@ -750,6 +751,33 @@ impl YMApi {
         }
     }
 
+    /// The service's whole genre catalogue, flattened to `(id, title)` pairs.
+    ///
+    /// **No account guard, deliberately.** The catalogue is not addressed by a
+    /// uid — it is the same list for every listener — so a `require_account`
+    /// here would gate a chip row the service does not gate. The client's bearer
+    /// is still sent when there is one, as on every request through
+    /// [`Self::http`].
+    ///
+    /// **Not probed live.** No account token was configured for this workspace's
+    /// tests when the method was written, so neither the anonymous nor the
+    /// signed-in status is recorded here. The shape read is the vendor's own
+    /// (`yandex-music-0.7.0/src/api/common/get_genres.rs:22`,
+    /// `model/common/genre.rs:9-27`) and is pinned by
+    /// `packages/ymapi/fixtures/genres.json`. A 4xx either way reaches the caller
+    /// as an ordinary failure, and the Liked screen answers that by drawing no
+    /// chip row — so a wrong guess about the guard costs a chip row, never a
+    /// broken screen.
+    ///
+    /// Read through this crate's own wire model rather than
+    /// `YandexMusicClient::get_genres`: see [`crate::GenresResponse`] for the
+    /// required fields that would otherwise fail the whole list.
+    pub async fn genres(&self) -> Result<Vec<GenreTitle>, ApiError> {
+        let url = format!("{}genres", yandex_music::API_PATH);
+
+        self.fetch::<GenresResponse>(url).await?.into_titles()
+    }
+
     /// `GET` one URL and decode the `{ result, error }` envelope in its body.
     ///
     /// The three endpoints this crate models itself all need the same two rules,
@@ -1453,6 +1481,7 @@ mod tests {
             cover_uri: None,
             duration: None,
             album_id: None,
+            genre: None,
         }
     }
 

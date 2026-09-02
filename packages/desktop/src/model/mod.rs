@@ -6,6 +6,7 @@
 
 mod collection;
 mod duration;
+mod genre;
 mod home;
 mod library;
 // The published interface of `collection-sync-library`, which ships no view: the
@@ -32,6 +33,7 @@ mod track_count;
 
 pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
+pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 #[cfg_attr(not(test), allow(unused_imports))]
