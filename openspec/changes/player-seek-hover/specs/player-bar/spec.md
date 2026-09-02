@@ -64,6 +64,14 @@ including both clamps, SHALL be a pure function that a unit test can call with n
 - **AND** the position, the fill's fraction and the playback state are exactly what they were
   before the pointer arrived
 
+#### Scenario: Leaving the window clears the hover too
+
+- **WHEN** the pointer leaves the window itself while the seek-hover state is showing — the common
+  path, because the progress row sits at the bar's bottom edge
+- **THEN** the row returns to its resting state and both popups are gone, exactly as if the pointer
+  had left the row inside the window
+- **AND** this SHALL NOT depend on a pointer-move event, because leaving the window produces none
+
 #### Scenario: Hovering mutates nothing
 
 - **WHEN** the pointer enters, moves along and leaves the row without a click
@@ -101,7 +109,10 @@ including both clamps, SHALL be a pure function that a unit test can call with n
 - **THEN** it paints above the bar's main row by being a later, absolutely positioned child of the
   bar's root
 - **AND** no z-index and no sticky positioning is used, because the framework provides neither
-- **AND** neither popup overlaps the row's hit area or intercepts the pointer
+- **AND** its vertical position is measured from the bar's own fixed-height frame, so it sits just
+  above the track in a window of any height
+- **AND** neither popup intercepts the pointer: both are inert paint, carrying no id, no occlusion
+  and no handler, so the hover that produced them survives the pointer passing under them
 
 #### Scenario: The pointer-to-time mapping is unit-testable
 

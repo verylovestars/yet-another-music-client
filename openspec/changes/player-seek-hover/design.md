@@ -100,7 +100,9 @@ agree by construction — one clamp of x to the track, reused. `left` is
 `pointer_x - POPUP_WIDTH / 2` clamped to `track.left ..= track.right - POPUP_WIDTH`, then made
 container-relative by subtracting `container.origin.x`; a track narrower than 50 px collapses the
 range, so the clamp is written low-then-high (`max(low)` after `min(high)`) and pins the popup to
-the track's left edge rather than inverting.
+the track's left edge rather than inverting. `end_popup_left` carries the same low clamp — it is
+`track.right - POPUP_WIDTH` `max`ed against `track.left` — for the same reason and so the two pills
+cannot disagree about where the track's left end is.
 
 These are the only lines here a rendered test cannot pin cheaply — a headless test can see *that* a
 popup painted, not that its left edge is right at the window's edge — and they are pure, so they
@@ -140,7 +142,9 @@ remainder. At fraction 0 the negative margin lets the thumb hang 6 px into the p
 pushing the fill; if the layout engine refuses the negative margin, the equivalent is the thumb as
 the fill's trailing child with `mr(px(-6.))` and the fill `overflow_visible`. Either way there is
 no stacking, which is what *The progress and volume tracks need no stacking* already requires of
-this row.
+this row. The fill is `flex_none`: the thumb is 12 wide and pulled back only 6, so near the track's
+end the row's children want 6 px more than the track has, and a flexible fill would be the one to
+shrink — walking the fill's end away from the thumb exactly where the two must agree.
 
 ### 5. The popups are absolutely positioned children of the bar's root
 
@@ -149,15 +153,30 @@ queue panel as an `.absolute()` overlay (`:401-460`, `:1027-1030`). The popups j
 way, added after the bar and before the queue panel:
 
 ```rust
-div().absolute().bottom(px(13.)).left(preview.left).w(px(50.)).h(px(20.))
+div()
+    .absolute()
+    .top(PLAYER_BAR_HEIGHT - POPUP_BOTTOM - POPUP_HEIGHT) // 70 - 13 - 20
+    .left(preview.left)
+    .w(px(50.))
+    .h(px(20.))
 ```
 
-`bottom(13.)` is derived, not measured: the root's bottom is the bar's bottom, the bar's bottom
-padding is 2, the progress row is 12, and an 8 px track centred in it starts 10 px above the row's
-bottom — so the track's top edge is 12 px up and the popup's bottom edge sits 1 px above it. The
-popups therefore overlap the 50 px main row, which is what the export draws, and they do **not**
-overlap the 12 px hit area — so they never steal the hover that produced them. They carry no `id`,
-no `occlude` and no handler, so they are inert paint.
+`POPUP_BOTTOM = 13` is derived, not measured, and it is measured off the **bar frame**: the frame's
+bottom padding is 2 and the progress row is 12, so the row spans 2..14 above the frame's bottom
+edge, and an 8 px track centred in that row spans 4..12. A popup bottom at 13 therefore sits 1 px
+above the track's top edge, which is what the export draws.
+
+It is written as a `top` and not as a `bottom`, because the parent is the view's root, and that root
+is `size_full()` while the bar is a fixed `PLAYER_BAR_HEIGHT` first child. A `bottom()` there means
+the *window's* bottom, which coincides with the bar's only in a window exactly 70 tall; in any
+taller window — every real one, and the maximized window headless tests open — it would paint the
+pills hundreds of pixels below the track. The frame starts at the root's top, so a top offset names
+the same edge in any window.
+
+The pills therefore overlap the 50 px main row, which is what the export draws. 13 is inside the
+row's own 2..14, so they also clip the hit area's topmost pixel — which costs nothing, because they
+carry no `id`, no `occlude` and no handler: they are inert paint and cannot take the hover that
+produced them.
 
 The End Time popup is drawn first and the Current Time popup second, so where the pointer is near
 the track's right end and the two boxes overlap, the pointer's own time paints on top. That is the
@@ -175,6 +194,10 @@ whole meaning of "no z-index": order is the mechanism.
   a track over 100 minutes would not, and there is none.
 - **A hover needs a stable id.** `.on_hover` is `StatefulInteractiveElement`; the row's existing
   `.id("progress")` supplies it.
+- **No element hears a pointer leave the window.** `on_hover` and `on_mouse_move` are both driven by
+  `MouseMoveEvent`. The exit is `MouseExitEvent`, delivered only to window-level listeners
+  registered through `Window::on_mouse_event`, which asserts the paint phase — so it is registered
+  from a `canvas`'s paint closure, not from `render`.
 - **`svg()` tinting and `.shadow()`.** No glyph is added. The shadow is a `gpui::BoxShadow` list,
   the construction `ui::ContextMenu` already uses (`packages/ui/src/context_menu.rs:258-264`).
 - **Mutation without `cx.notify()` is silent.** Every hover write notifies; every write that
@@ -185,10 +208,20 @@ whole meaning of "no z-index": order is the mechanism.
 - [A mouse-move notify per pixel repaints the whole window] → the window repaints as a whole on any
   notify anyway (AGENTS.md), and the guard suppresses same-x moves. The bar is already repainted
   per frame while playing; this adds the same work only while the pointer is on the row.
-- [`on_hover(false)` can be missed when the pointer leaves the window fast] → the row would keep
-  its thick state with a stale popup. `render` therefore treats `seek_hover` as advisory: it is
-  cleared whenever the recorded track bounds are empty, and the next enter overwrites it. The
-  manual check in tasks.md §6 exercises leaving through every edge of the window.
+- [`on_hover(false)` never fires when the pointer leaves the *window*] → and that is the common
+  path, not a rare one: the row sits 2 px from the bar's bottom edge, so downwards out of the window
+  is the natural way off it. GPUI's hover and mouse-move handlers both ride on `MouseMoveEvent`, and
+  leaving the window produces no move — so the thick track, the thumb and both pills would stay
+  painted over a window the pointer has left. The bar therefore registers a **window-level**
+  `MouseExitEvent` listener, which GPUI delivers to every window listener regardless of hit testing,
+  and clears `seek_hover` from it. `Window::on_mouse_event` asserts the paint phase while `render`
+  runs in the layout phase, so the registration lives in the paint closure of the root-bounds
+  `canvas` the popups already need — the one place inside a view that reaches the paint phase. The
+  listener observes and does not consume: no `stop_propagation`.
+
+  An earlier draft instead treated `seek_hover` as advisory in `render`, clearing it whenever the
+  recorded track bounds were empty. That guard was a no-op — the row is `w_full`, so its bounds are
+  never empty once it has painted once — and it is gone.
 - [The popup may name a time a `Preview` seek will not reach] → decision 3; the alternative
   disagrees with the pointer.
 - [`debug_bounds` accumulates across frames in tests] → a popup that has ever painted keeps

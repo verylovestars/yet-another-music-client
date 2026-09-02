@@ -11410,14 +11410,51 @@ async fn hovering_the_progress_row_shows_the_seek_popups(cx: &mut TestAppContext
             "the row's centre did not put the pointer's x on the view"
         );
     });
+
+    let track = cx
+        .debug_bounds("player-progress-track")
+        .expect("the hovered 8 px track did not paint");
+    let time = cx
+        .debug_bounds("player-seek-time")
+        .expect("the current-time popup did not paint under the pointer");
+    let total = cx
+        .debug_bounds("player-seek-total")
+        .expect("the end-time popup did not paint beside it");
+
+    // Where the pills sit, not merely that they exist: anchoring them off the
+    // view's `size_full()` root instead of the fixed-height bar frame painted
+    // them hundreds of pixels below the track in a window this size, and an
+    // existence assertion could not tell.
+    for (name, pill) in [("player-seek-time", time), ("player-seek-total", total)] {
+        assert!(
+            pill.bottom() <= track.origin.y,
+            "{name} painted at y {:?}..{:?}, not above the track's top at {:?}",
+            pill.origin.y,
+            pill.bottom(),
+            track.origin.y
+        );
+        assert!(
+            pill.origin.y >= row.bottom() - gpui::px(70.),
+            "{name} painted above the bar frame entirely, at y {:?}",
+            pill.origin.y
+        );
+    }
+
+    let centred = (pill_centre_x(time) - row.center().x).abs();
     assert!(
-        cx.debug_bounds("player-seek-time").is_some(),
-        "the current-time popup did not paint under the pointer"
+        centred <= gpui::px(1.),
+        "the current-time pill's centre is {centred:?} from the pointer, not on it"
     );
-    assert!(
-        cx.debug_bounds("player-seek-total").is_some(),
-        "the end-time popup did not paint beside it"
+    assert_eq!(
+        total.right(),
+        track.right(),
+        "the end-time pill is not right-aligned to the track"
     );
+}
+
+/// A pill's horizontal centre, for the assertion that it follows the pointer.
+fn pill_centre_x(pill: gpui::Bounds<gpui::Pixels>) -> gpui::Pixels {
+    pill.origin.x + pill.size.width / 2.
 }
 
 /// Leaving takes the state with it — asserted on the view rather than on
@@ -11443,6 +11480,42 @@ async fn leaving_the_progress_row_clears_the_seek_state(cx: &mut TestAppContext)
             view.seek_hover_for_test(),
             None,
             "the pointer left the row and the hover state stayed behind"
+        );
+    });
+}
+
+/// The row sits 2 px from the bar's bottom edge, so downwards out of the window
+/// is the *common* way to leave it — and it produces no `MouseMoveEvent`, so
+/// `on_hover(false)` never fires. Only the window-level `MouseExitEvent`
+/// listener clears the state; without it the thick track, the thumb and both
+/// pills stay painted over a window the pointer has left.
+#[gpui::test]
+async fn leaving_the_window_clears_the_seek_state(cx: &mut TestAppContext) {
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+
+    let row = progress_row_bounds(cx);
+    move_pointer(cx, row.center());
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.seek_hover_for_test().is_some(),
+            "the hover never started, so leaving proves nothing"
+        );
+    });
+
+    // The platform's own exit, and not a move: leaving downwards through the
+    // window's edge is exactly this event and nothing else.
+    cx.simulate_event(gpui::MouseExitEvent {
+        position: gpui::point(row.center().x, row.bottom() + gpui::px(40.)),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    cx.run_until_parked();
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.seek_hover_for_test(),
+            None,
+            "the pointer left the window and the hover state stayed behind"
         );
     });
 }
@@ -11562,7 +11635,7 @@ async fn no_duration_draws_no_seek_popups(cx: &mut TestAppContext) {
     let _likes = likes_for_search(cx);
 
     let vm = player.clone();
-    let (view, cx) =
+    let (_view, cx) =
         cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
     cx.run_until_parked();
 
@@ -11578,13 +11651,16 @@ async fn no_duration_draws_no_seek_popups(cx: &mut TestAppContext) {
     let at = row.center();
     move_pointer(cx, at);
 
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.seek_hover_for_test(),
-            Some(at.x),
-            "the row stopped being hoverable with no track loaded"
-        );
-    });
+    // Asserted on what painted, not on the view's field: the requirement is that
+    // the affordance still *renders*, and only the 8 px track proves that.
+    let track = cx
+        .debug_bounds("player-progress-track")
+        .expect("the row stopped being hoverable with no track loaded");
+    assert_eq!(
+        track.size.height,
+        gpui::px(8.),
+        "the hovered track did not grow to 8 px with no track loaded"
+    );
     assert!(
         cx.debug_bounds("player-seek-time").is_none(),
         "a popup named a time on a bar with no track loaded"

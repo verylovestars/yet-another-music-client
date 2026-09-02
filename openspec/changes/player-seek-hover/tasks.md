@@ -77,7 +77,7 @@
 - [x] 5.1 Render both popups as absolutely positioned children of the bar's root `v_flex`
       (`:401`), after the bar and before the queue panel (`:449-460`), only while
       `seek_hover.is_some()` **and** the ViewModel reports a duration: `.absolute()
-      .bottom(px(13.)) .w(POPUP_WIDTH) .h(POPUP_HEIGHT) .rounded(theme::RADIUS_S)`, centred text at
+      .top(theme::PLAYER_BAR_HEIGHT - POPUP_BOTTOM - POPUP_HEIGHT) .w(POPUP_WIDTH) .h(POPUP_HEIGHT) .rounded(theme::RADIUS_S)`, centred text at
       `theme::TEXT_MICRO_STRONG` in `theme::Tokens::light().text_primary` (`#1A1A1A`, pinned the
       way the play glyph is, `:665-671`), and `.shadow(vec![BoxShadow { color:
       rgba(0x00000052).into(), offset: point(px(0.), px(2.)), blur_radius: px(6.), spread_radius:
@@ -86,7 +86,7 @@
       `format_duration(total)`), Current Time second (filled `tokens.accent`, left and text from
       `seek_preview`), so the pointer's own time paints on top. Neither carries an `id`, an
       `occlude` or a handler. Verify `cargo clippy -p desktop --all-targets` clean.
-- [ ] 5.2 Verify by manual run that `bottom(px(13.))` puts the popups' bottom edge 1 px above the
+- [ ] 5.2 Verify by manual run that the popups' bottom edge is 1 px above the
       8 px track, that they overlap the main row as `design/yeTu9.png` draws, and that they never
       cover the 12 px hit area — moving the pointer under a popup must keep the hover state alive.
 - [ ] 5.3 Verify by manual run at both ends of the track that the current-time popup stops at the
@@ -133,6 +133,52 @@
       that matches where a click lands, the white pill holds the total at the right end, leaving in
       any direction — including out of the window's bottom and side edges — restores the 3 px row
       with no popup left behind, and the queue panel, volume drag and transport are unaffected.
+
+## 8. Review fixes
+
+Findings raised against the first implementation, fixed here.
+
+- [x] 8.1 Anchor the pills off the bar frame, not the root. `.bottom(POPUP_BOTTOM)` on a
+      `size_full()` root means the *window's* bottom, which is the bar's bottom only in a window
+      exactly `PLAYER_BAR_HEIGHT` tall; in the maximized window headless tests open the pills
+      painted hundreds of pixels below the track. Replaced by
+      `.top(theme::PLAYER_BAR_HEIGHT - POPUP_BOTTOM - POPUP_HEIGHT)` in `seek_popup`, with
+      `design.md`'s decision 5 amended to match.
+- [x] 8.2 Clear the hover when the pointer leaves the **window**. `on_hover` and `on_mouse_move`
+      both ride on `MouseMoveEvent`, and leaving the window produces none — so the thick track, the
+      thumb and both pills stayed painted, and the row being 2 px from the bar's bottom edge makes
+      downwards out of the window the *common* exit. `Player::render` now registers a window-level
+      `gpui::MouseExitEvent` listener that clears `seek_hover` and notifies. `Window::on_mouse_event`
+      asserts the paint phase and `render` runs in the layout phase, so the registration lives in
+      the paint closure of the root-bounds `canvas`. The spec gains a *Leaving the window clears the
+      hover too* scenario and `design.md`'s risk bullet is rewritten.
+
+      Simulable headless: `VisualTestContext::simulate_event` accepts any `InputEvent`, and
+      `MouseExitEvent` is one — `leaving_the_window_clears_the_seek_state` sends the real platform
+      event. Confirmed non-vacuous: disabling the listener fails it.
+- [x] 8.3 `end_popup_left` gained the low clamp `seek_preview` already carried
+      (`(right - POPUP_WIDTH).max(left)`), with the unit test
+      `end_popup_left_pins_to_a_track_narrower_than_the_popup`.
+- [x] 8.4 Removed the stale-hover guard `seek_hover.filter(|_| track_bounds.size.width > px(0.))`
+      and its comment. It was a no-op — the row is `w_full`, so its recorded bounds are never empty
+      once it has painted — and §8.2 is the mechanism that actually clears a missed leave.
+- [x] 8.5 `flex_none()` on the hovered fill. The thumb is 12 wide and pulled back only 6, so near
+      the track's end the row's children want 6 px more than the track has and taffy shrank the
+      fill, walking the fill's end away from the thumb.
+- [x] 8.6 `hovering_the_progress_row_shows_the_seek_popups` asserts *geometry*, not existence: each
+      pill's bottom edge is at or above the hovered track's top edge and inside the bar frame, the
+      current-time pill's centre is within 1 px of the pointer, and the end-time pill's right edge
+      is the track's right edge. Needs a painted box for the hovered track, so `hovered_track` gains
+      a `#[cfg(test)]` `debug_selector` of `"player-progress-track"`. Confirmed non-vacuous:
+      restoring `.bottom(POPUP_BOTTOM)` fails it.
+- [x] 8.7 `no_duration_draws_no_seek_popups` asserts the *painted* affordance — the
+      `"player-progress-track"` box is 8 px tall — instead of reading `seek_hover_for_test()` back.
+- [x] 8.8 `POPUP_BOTTOM`'s comment corrected: 13 is 1 px above the 8 px track's top edge (4..12 in
+      the row's 2..14) but it is *inside* the 12 px hit row, clipping its topmost pixel. That costs
+      nothing because the pills are inert paint — no id, no `occlude`, no handler. The value stays
+      13, as the design draws; the claim that the pills never touch the hit area is what was wrong,
+      in the constant's comment, `seek_popup`'s doc, `design.md` and the delta spec.
+- [x] 8.9 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green.
 
 ## Manual verification still outstanding
 
