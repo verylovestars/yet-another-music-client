@@ -7,9 +7,13 @@ use gpui_component::v_flex;
 
 use crate::{TypeScaleExt as _, theme};
 
-/// The card's own width, from `Artist Card` on `WkRkf`. The cover is the same
-/// number: a circle is as wide as it is tall.
+/// The card's own width, from `Artist Card` on `WkRkf`.
 const DEFAULT_WIDTH: Pixels = px(142.);
+
+/// The round cover's diameter, which is **not** the card's width: the design
+/// centres an 88 px circle in a 142 px card, so the name has room to sit wider
+/// than the portrait it names.
+const DEFAULT_COVER: Pixels = px(88.);
 
 /// One artist in a shelf or a grid: a round cover over a name.
 ///
@@ -25,6 +29,7 @@ pub struct ArtistCard {
     id: ElementId,
     name: SharedString,
     width: Pixels,
+    cover_size: Pixels,
     /// Resolved address of this artist's portrait. `None` draws the circle's
     /// fill alone — which is also its loading and its failed state.
     cover: Option<SharedString>,
@@ -36,6 +41,7 @@ impl ArtistCard {
             id: id.into(),
             name: name.into(),
             width: DEFAULT_WIDTH,
+            cover_size: DEFAULT_COVER,
             cover: None,
         }
     }
@@ -54,6 +60,12 @@ impl ArtistCard {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// The circle's diameter, for a grid that draws the same card larger.
+    pub fn cover_size(mut self, cover_size: Pixels) -> Self {
+        self.cover_size = cover_size;
         self
     }
 }
@@ -77,8 +89,9 @@ impl RenderOnce for ArtistCard {
             .items_center()
             .child(
                 div()
-                    .w(self.width)
-                    .h(self.width)
+                    .flex_none()
+                    .w(self.cover_size)
+                    .h(self.cover_size)
                     .rounded_full()
                     // The clip. A box's own `rounded()` shapes its quad and
                     // clips nothing: GPUI installs a clip only through
@@ -142,6 +155,11 @@ mod tests {
         assert!(card.cover.is_none());
         assert_eq!(card.width, DEFAULT_WIDTH);
         assert_eq!(DEFAULT_WIDTH, px(142.), "the designed card width moved");
+        assert_eq!(
+            card.cover_size,
+            px(88.),
+            "the circle is 88 in a 142 card, not the card's own width"
+        );
     }
 
     /// An address made only of blanks addresses nothing, so it must never reach
@@ -192,6 +210,7 @@ mod tests {
             id: _,
             name: _,
             width: _,
+            cover_size: _,
             cover: _,
         } = card;
     }

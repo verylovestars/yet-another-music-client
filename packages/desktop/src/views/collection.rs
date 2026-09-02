@@ -714,11 +714,12 @@ fn artists_section(
 }
 
 fn artist_card(artist: &ArtistSummary) -> impl IntoElement + use<> {
+    // The card's own 142 and the circle's 88 are both `ui::ArtistCard`'s
+    // defaults, so this shelf states neither.
     ArtistCard::new(
         ElementId::Name(SharedString::from(format!("artist-{}", artist.id))),
         artist.name.clone(),
     )
-    .width(ARTIST_COVER)
     .cover(
         artist
             .cover_uri
