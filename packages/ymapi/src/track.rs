@@ -34,6 +34,17 @@ pub struct TrackSummary {
     /// compilation as well as on its own release, and there is no field on the
     /// menu item for a choice; the service lists the canonical release first.
     pub album_id: Option<u64>,
+    /// The service's own genre id for the album above — `rusrap`, `electronics`
+    /// — never a title, and never translated here.
+    ///
+    /// The **first** album's, by the same rule [`Self::album_id`] follows: a row
+    /// whose chip and whose `Перейти к альбому` named different albums would be
+    /// describing two releases at once. `None` when the track names no album or
+    /// the album names no genre, which costs the row a chip and nothing else.
+    ///
+    /// It is read from the response the caller already has. Naming it in Russian
+    /// is a separate, once-per-process request ([`crate::YMApi::genres`]).
+    pub genre: Option<String>,
 }
 
 impl From<&Track> for TrackSummary {
@@ -58,6 +69,7 @@ impl From<&Track> for TrackSummary {
                 .first()
                 .and_then(|album| album.id)
                 .map(u64::from),
+            genre: track.albums.first().and_then(|album| album.genre.clone()),
         }
     }
 }

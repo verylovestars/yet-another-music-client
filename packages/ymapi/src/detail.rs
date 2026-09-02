@@ -155,9 +155,10 @@ struct WireTrack {
     cover_uri: Option<String>,
     #[serde(default)]
     artists: Vec<WireArtist>,
-    /// The releases this track is on. Only the id is read: the row that offers
-    /// `Перейти к альбому` navigates by id and captions the destination from
-    /// the album screen's own response.
+    /// The releases this track is on. Only the id and the genre are read: the
+    /// row that offers `Перейти к альбому` navigates by id and captions the
+    /// destination from the album screen's own response, and the genre is what
+    /// the Liked screen's chips are counted over.
     #[serde(default)]
     albums: Vec<WireAlbum>,
 }
@@ -172,6 +173,11 @@ struct WireAlbum {
     /// the whole response.
     #[serde(default, deserialize_with = "album_id_as_number")]
     id: Option<u64>,
+    /// The service's genre id for this album, carried so a track read from an
+    /// album or playlist body agrees with the same track read through
+    /// `YMApi::tracks`. Optional on the wire and optional here.
+    #[serde(default)]
+    genre: Option<String>,
 }
 
 /// Accept an album id written as `364729` or as `"364729"`, and answer `None`
@@ -301,6 +307,12 @@ impl WireTrack {
             cover_uri: non_blank(self.cover_uri.as_deref()),
             duration: self.duration_ms.map(Duration::from_millis),
             album_id: self.albums.first().and_then(|album| album.id),
+            // The same first album as `album_id`, so the two never name
+            // different releases.
+            genre: self
+                .albums
+                .first()
+                .and_then(|album| non_blank(album.genre.as_deref())),
         })
     }
 }
@@ -314,4 +326,55 @@ fn join_artists(artists: &[WireArtist]) -> Option<String> {
         .collect();
 
     (!names.is_empty()).then(|| names.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn album(id: u64, genre: Option<&str>) -> WireAlbum {
+        WireAlbum {
+            id: Some(id),
+            genre: genre.map(ToString::to_string),
+        }
+    }
+
+    fn track(albums: Vec<WireAlbum>) -> WireTrack {
+        WireTrack {
+            id: Some("42".to_string()),
+            title: Some("Хмурый".to_string()),
+            duration_ms: None,
+            cover_uri: None,
+            artists: Vec::new(),
+            albums,
+        }
+    }
+
+    /// The genre and the album id must come from the **same** album, or a row's
+    /// chip and its `Перейти к альбому` would name two different releases. A
+    /// track on its own rap release and on a pop compilation is the case that
+    /// tells them apart.
+    #[test]
+    fn the_genre_comes_from_the_same_first_album_as_the_id() {
+        let reduced = track(vec![album(1, Some("rusrap")), album(2, Some("pop"))])
+            .reduce()
+            .expect("an id and a title are enough");
+
+        assert_eq!(reduced.genre.as_deref(), Some("rusrap"));
+        assert_eq!(reduced.album_id, Some(1));
+    }
+
+    /// A missing genre costs the row a chip, not the row.
+    #[test]
+    fn a_track_with_no_album_genre_still_reduces() {
+        let none = track(Vec::new()).reduce().expect("still a row");
+        assert_eq!(none.genre, None);
+        assert_eq!(none.album_id, None);
+
+        let untagged = track(vec![album(1, None)]).reduce().expect("still a row");
+        assert_eq!(untagged.genre, None);
+
+        let blank = track(vec![album(1, Some("  "))]).reduce().expect("a row");
+        assert_eq!(blank.genre, None, "a blank genre is an absent one");
+    }
 }
