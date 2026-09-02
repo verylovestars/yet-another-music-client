@@ -391,6 +391,15 @@ impl SessionVm {
         cx.notify();
     }
 
+    /// Notify without changing anything.
+    ///
+    /// This ViewModel also carries the playback limit, so it notifies for
+    /// reasons that are not a change of authentication. Test-only, so a watch
+    /// can be shown to ignore one.
+    pub fn notify_for_test(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
     /// Whether a command left work in flight. Used to assert that a rejected
     /// input spawns nothing at all.
     pub fn has_task(&self) -> bool {

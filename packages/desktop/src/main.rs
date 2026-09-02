@@ -16,8 +16,8 @@ use cover::{CoverCache, LiveCoverSource};
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
-    AppVm, CollectionVm, LikedVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm,
-    RouteChanged, SessionVm, ThemeVm,
+    AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveLibrary, LiveLikes,
+    PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
@@ -197,6 +197,14 @@ impl AppLayout {
         let likes = cx.new(|_| LikesVm::new(Rc::new(LiveLikes)));
         LikesVm::set_global(likes.clone(), cx);
         likes.update(cx, |likes, cx| likes.watch_session(cx));
+
+        // The one answer to "what is in this account's collection", read by
+        // every Collection tab and the Overview shelves. A global beside the
+        // liked set and for the same reason, and armed the same way: the watch
+        // reads the session global, so it is installed after it.
+        let library = cx.new(|_| LibraryVm::new(Rc::new(LiveLibrary)));
+        LibraryVm::set_global(library.clone(), cx);
+        library.update(cx, |library, cx| library.watch_session(cx));
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would

@@ -1,6 +1,11 @@
 use std::collections::HashMap;
 
 use yandex_music::YandexMusicClient;
+use yandex_music::api::album::get_albums::GetAlbumsOptions;
+use yandex_music::api::artist::get_artist::GetArtistOptions;
+use yandex_music::api::collection::sync::{CollectionSyncOption, CollectionSyncOptions};
+use yandex_music::api::playlist::get_all_playlists::GetAllPlaylistsOptions;
+use yandex_music::api::playlist::get_playlists::GetPlaylistsOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
@@ -18,6 +23,9 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
 use crate::error::ApiError;
+use crate::library::{
+    AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary,
+};
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
 use crate::search::{SearchPage, SearchScope};
@@ -393,6 +401,260 @@ impl YMApi {
                 .map_err(ApiError::from)?;
 
             Ok(())
+        })
+        .await?
+    }
+
+    /// The account's collection — liked artists, liked albums, liked playlists
+    /// and the recency of its liked tracks — in one request.
+    ///
+    /// `POST collection/sync` with the four sections named and
+    /// `allValuesRequired: true`: no revision is sent and the whole collection
+    /// comes back, because a revision-based delta means persisting revisions and
+    /// reconciling against a list this app does not keep between runs.
+    ///
+    /// The clips section is deliberately not requested — nothing in this app
+    /// draws a clip — and the liked-tracks section is requested for its newest
+    /// timestamp alone. Measured on 2026-09-02: that section was 118 707 of the
+    /// answer's 121 870 bytes, one entry per liked track. It is the price of the
+    /// `"Обновлён …"` line, and if it ever stops being worth paying, the section
+    /// can be dropped and the line omitted, which the screen already handles.
+    ///
+    /// Account-bound and refused here rather than by the service, exactly as
+    /// [`YMApi::liked_track_ids`] is — though unlike the library endpoints this
+    /// one is not addressed by uid, so a bound account is enough and read
+    /// account status is not required.
+    pub async fn collection_snapshot(&self) -> Result<CollectionSnapshot, ApiError> {
+        self.require_account()?;
+
+        let client = self.detached();
+
+        run(async move {
+            let every_value = || CollectionSyncOption::new().all_values_required(true);
+
+            let collection = client
+                .collection_sync(
+                    &CollectionSyncOptions::new()
+                        .liked_albums(every_value())
+                        .liked_artists(every_value())
+                        .liked_playlists(every_value())
+                        .liked_tracks(every_value()),
+                )
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(CollectionSnapshot::from_collection(collection))
+        })
+        .await?
+    }
+
+    /// Metadata for a set of artist ids, in the order they were asked for.
+    ///
+    /// **One request per id**, because the vendored crate exposes no batch form
+    /// for artists — `artists/{id}` is the only shape there is. They are issued
+    /// together inside a single [`run`] rather than one after another: a chunk
+    /// of eight sequential round trips at ~100 ms each is most of a second per
+    /// eight cards, and the caller chunks precisely so the grid fills as answers
+    /// land. `tokio::spawn` plus awaited handles, so no `futures` crate is added
+    /// for a `join_all`.
+    ///
+    /// An id whose request failed, or whose answer the reduction cannot read,
+    /// yields no entry rather than failing the chunk — one gap costs one card.
+    pub async fn artists(&self, ids: &[u64]) -> Result<Vec<ArtistSummary>, ApiError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let requested = ids.to_vec();
+        // The connection pool rather than one client: each spawned request needs
+        // a client of its own, and cloning the pool reuses connections instead of
+        // opening one per artist.
+        let http = self.http();
+
+        run(async move {
+            let mut pending = Vec::with_capacity(requested.len());
+
+            for id in &requested {
+                let client = YandexMusicClient::from_client(http.clone());
+                let id = *id;
+
+                pending.push(tokio::spawn(async move {
+                    let info = client
+                        .get_artist(&GetArtistOptions::new(id.to_string()))
+                        .await
+                        .ok()?;
+
+                    ArtistSummary::from_artist(&info.artist)
+                }));
+            }
+
+            let mut answered: HashMap<u64, ArtistSummary> = HashMap::new();
+            for handle in pending {
+                // A panicked join is one missing card, exactly as a refused
+                // request is.
+                if let Ok(Some(summary)) = handle.await {
+                    answered.insert(summary.id, summary);
+                }
+            }
+
+            // The requested order wins, for the reason `ordered_by_request`
+            // states: answers arrive in whatever order the network settles them.
+            Ok(requested
+                .iter()
+                .filter_map(|id| answered.remove(id))
+                .collect())
+        })
+        .await?
+    }
+
+    /// Metadata for a batch of album ids, in the order they were asked for.
+    ///
+    /// One request for the batch — the crate does expose a batch form here, a
+    /// `POST albums` carrying a comma-joined `album-ids` form field rather than
+    /// the query string the shape of the URL suggests.
+    ///
+    /// That form takes `u32` while `collection/sync` answers `u64`, so the
+    /// conversion is checked and an id that does not fit is skipped. Real album
+    /// ids are far below the boundary; the check is there so the failure mode is
+    /// a missing card rather than the wrong one.
+    pub async fn albums(&self, ids: &[u64]) -> Result<Vec<AlbumSummary>, ApiError> {
+        // Checked, never truncated. An id that does not fit is dropped here and
+        // is simply never asked about.
+        let requested: Vec<u32> = ids
+            .iter()
+            .filter_map(|id| u32::try_from(*id).ok())
+            .collect();
+
+        if requested.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let client = self.detached();
+
+        run(async move {
+            let answered = client
+                .get_albums(&GetAlbumsOptions::new(requested.clone()))
+                .await
+                .map_err(ApiError::from)?;
+
+            let mut by_id: HashMap<u32, AlbumSummary> = answered
+                .iter()
+                .filter_map(|album| Some((album.id?, AlbumSummary::from_album(album)?)))
+                .collect();
+
+            Ok(requested.iter().filter_map(|id| by_id.remove(id)).collect())
+        })
+        .await?
+    }
+
+    /// The playlists this account owns, in the order the service lists them.
+    ///
+    /// Addressed by uid, so it carries the same two guards
+    /// [`YMApi::liked_track_ids`] does: anonymous is refused, and so is an
+    /// authenticated client that has not read account status and therefore does
+    /// not know the uid the endpoint is addressed by.
+    ///
+    /// Probed on 2026-09-02: eleven playlists, kinds `102` and `1000..=1009`.
+    /// The `Мне нравится` pseudo-playlist (kind 3) was **not** among them, so a
+    /// surface drawing this list beside a Liked card does not have to filter it
+    /// out.
+    ///
+    /// A playlist the reduction cannot read is skipped rather than failing the
+    /// list.
+    pub async fn own_playlists(&self) -> Result<Vec<PlaylistSummary>, ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid this endpoint is addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let client = self.detached();
+
+        run(async move {
+            let answered = client
+                .get_all_playlists(&GetAllPlaylistsOptions::new(uid))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(answered
+                .iter()
+                .filter_map(PlaylistSummary::from_playlist)
+                .collect())
+        })
+        .await?
+    }
+
+    /// Metadata for a set of liked playlist refs, in the order they were asked
+    /// for.
+    ///
+    /// The endpoint takes **one owner and many kinds**, while liked refs span
+    /// many owners, so the refs are grouped by `uid` and one request goes out per
+    /// distinct owner. The union is re-ordered back into the requested ref order
+    /// afterwards, the same rule [`YMApi::tracks`] applies to its batches.
+    ///
+    /// Account-bound but not uid-addressed by *this* account: the uid in the path
+    /// is the playlist's owner, which the ref states, so a client that has not
+    /// read account status can still issue it.
+    ///
+    /// An owner whose request failed costs that owner's playlists and nothing
+    /// else, and a playlist the reduction cannot read is skipped.
+    ///
+    /// Defined here rather than in `collection-playlists-tab`, which is the only
+    /// surface that draws them, so that change consumes an interface instead of
+    /// widening one.
+    pub async fn liked_playlists(
+        &self,
+        refs: &[PlaylistRef],
+    ) -> Result<Vec<PlaylistSummary>, ApiError> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.require_account()?;
+
+        let requested: Vec<ContextRef> = refs.iter().copied().map(ContextRef::from).collect();
+
+        // Grouped rather than one request per ref: an account that likes eight
+        // playlists by one editor is one request, not eight.
+        let mut by_owner: Vec<(u64, Vec<u32>)> = Vec::new();
+        for reference in refs {
+            // A kind the endpoint's type cannot carry is skipped, never
+            // truncated — the same rule the album batch follows.
+            let Ok(kind) = u32::try_from(reference.kind) else {
+                continue;
+            };
+
+            match by_owner.iter_mut().find(|(uid, _)| *uid == reference.uid) {
+                Some((_, kinds)) => kinds.push(kind),
+                None => by_owner.push((reference.uid, vec![kind])),
+            }
+        }
+
+        let client = self.detached();
+
+        run(async move {
+            let mut by_context: HashMap<ContextRef, PlaylistSummary> = HashMap::new();
+
+            for (uid, kinds) in by_owner {
+                let Ok(answered) = client
+                    .get_playlists(&GetPlaylistsOptions::new(uid).kinds(kinds))
+                    .await
+                else {
+                    // One owner's request failing must not empty the tab.
+                    continue;
+                };
+
+                for summary in answered.iter().filter_map(PlaylistSummary::from_playlist) {
+                    by_context.insert(summary.context, summary);
+                }
+            }
+
+            Ok(requested
+                .iter()
+                .filter_map(|context| by_context.remove(context))
+                .collect())
         })
         .await?
     }
@@ -847,6 +1109,238 @@ mod tests {
         }
     }
 
+    /// What the four collection endpoints actually answer, and whether the
+    /// vendor's models can read them.
+    ///
+    /// Written before anything was built on top of them, for the reason
+    /// `collection-sync-library`'s design states: the vendor's collection and
+    /// playlist models have required fields, and one absent field fails a whole
+    /// answer rather than one entry — the class of defect that already forced
+    /// hand-written models in `shelf.rs`, `recent.rs` and `detail.rs`.
+    ///
+    /// Reports, per endpoint: the HTTP status, the body's byte size, and
+    /// whether the vendor's model deserialises it. The bodies are written to
+    /// `packages/ymapi/fixtures/probe_*.json` so the pinned fixtures beside
+    /// `library.rs` can be trimmed out of a real answer rather than invented.
+    ///
+    /// `cargo test -p ymapi probe_what_the_collection_endpoints_answer -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_collection_endpoints_answer() {
+        use serde_json::{Value, json};
+        use yandex_music::model::collection::Collection;
+
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+        let mut api = YMApi::authenticated(&token).expect("a token builds a client");
+        api.account().await.expect("account status");
+        let Auth::Account { uid: Some(uid) } = api.auth else {
+            println!("skipped: the account status named no uid");
+            return;
+        };
+
+        let http = api.http();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
+
+        /// `GET` or `POST` one URL, report it, and keep the body.
+        async fn capture(request: reqwest::RequestBuilder, name: &str, dir: &str) -> Option<Value> {
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    println!("{name}: request failed: {error}");
+                    return None;
+                }
+            };
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            println!("{name}: status={status} bytes={}", body.len());
+
+            std::fs::write(format!("{dir}/probe_{name}.json"), &body).ok();
+
+            match serde_json::from_str::<Value>(&body) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    println!("{name}: body is not JSON: {error}");
+                    None
+                }
+            }
+        }
+
+        // 1. The sync itself, with the four sections this app wants.
+        let sync = capture(
+            http.post(format!("{}collection/sync", yandex_music::API_PATH))
+                .json(&json!({
+                    "likedAlbums": { "allValuesRequired": true },
+                    "likedArtists": { "allValuesRequired": true },
+                    "likedPlaylists": { "allValuesRequired": true },
+                    "likedTracks": { "allValuesRequired": true },
+                })),
+            "collection_sync",
+            dir,
+        )
+        .await;
+
+        let mut artist_id = None;
+        let mut album_ids: Vec<u64> = Vec::new();
+        let mut liked_playlists: Vec<(u64, Vec<u64>)> = Vec::new();
+
+        if let Some(mut sync) = sync {
+            let sections = sync["result"]["values"].take();
+            println!(
+                "collection_sync: sections answered = {:?}",
+                sections
+                    .as_object()
+                    .map(|map| map.keys().cloned().collect::<Vec<_>>())
+            );
+
+            for (name, section) in sections.as_object().into_iter().flatten() {
+                println!(
+                    "  {name}: {} bytes",
+                    serde_json::to_string(section).map(|s| s.len()).unwrap_or(0)
+                );
+            }
+
+            artist_id = sections["likedArtists"]["values"]["liked"]
+                .as_array()
+                .and_then(|liked| liked.first())
+                .and_then(|entry| entry["artistId"].as_u64());
+            album_ids = sections["likedAlbums"]["values"]["liked"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["albumId"].as_u64())
+                .take(3)
+                .collect();
+
+            for entry in sections["likedPlaylists"]["values"]["liked"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let (Some(uid), Some(kind)) = (
+                    entry["compositeData"]["uid"].as_u64(),
+                    entry["compositeData"]["kind"].as_u64(),
+                ) else {
+                    continue;
+                };
+
+                match liked_playlists.iter_mut().find(|(owner, _)| *owner == uid) {
+                    Some((_, kinds)) => kinds.push(kind),
+                    None => liked_playlists.push((uid, vec![kind])),
+                }
+            }
+
+            // The question the whole fallback hinges on.
+            match serde_json::from_value::<Collection>(sections) {
+                Ok(collection) => println!(
+                    "collection_sync: vendor Collection -> ok; artists={:?} albums={:?} \
+                     playlists={:?} tracks={:?}",
+                    collection.liked_artists.map(|c| c.liked.len()),
+                    collection.liked_albums.map(|c| c.liked.len()),
+                    collection.liked_playlists.map(|c| c.liked.len()),
+                    collection.liked_tracks.map(|c| c.liked.len()),
+                ),
+                Err(error) => println!("collection_sync: vendor Collection -> {error}"),
+            }
+        }
+
+        // 2. One artist, the only form the crate exposes.
+        if let Some(id) = artist_id {
+            let body = capture(
+                http.get(format!("{}artists/{id}", yandex_music::API_PATH)),
+                "artist",
+                dir,
+            )
+            .await;
+
+            if let Some(mut body) = body {
+                match serde_json::from_value::<yandex_music::model::artist::ArtistInfo>(
+                    body["result"].take(),
+                ) {
+                    Ok(info) => println!("artist: vendor ArtistInfo -> ok, {:?}", info.artist.name),
+                    Err(error) => println!("artist: vendor ArtistInfo -> {error}"),
+                }
+            }
+        } else {
+            println!("artist: skipped, the sync named no liked artist");
+        }
+
+        // 3. The batch album form: a POST with form data, not a query string.
+        if !album_ids.is_empty() {
+            let ids = album_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            let body = capture(
+                http.post(format!("{}albums", yandex_music::API_PATH))
+                    .form(&[("album-ids", ids)]),
+                "albums",
+                dir,
+            )
+            .await;
+
+            if let Some(mut body) = body {
+                match serde_json::from_value::<Vec<yandex_music::model::album::Album>>(
+                    body["result"].take(),
+                ) {
+                    Ok(albums) => println!("albums: vendor Vec<Album> -> ok, {}", albums.len()),
+                    Err(error) => println!("albums: vendor Vec<Album> -> {error}"),
+                }
+            }
+        } else {
+            println!("albums: skipped, the sync named no liked album");
+        }
+
+        // 4. The playlists this account has *liked*, which belong to other
+        //    owners: one request per owner, many kinds each.
+        for (uid, kinds) in &liked_playlists {
+            let kinds = kinds
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            capture(
+                http.get(format!(
+                    "{}users/{uid}/playlists?kinds={kinds}&mixed=false\
+                     &withTracks=false&richTracks=false",
+                    yandex_music::API_PATH
+                )),
+                &format!("liked_playlists_{uid}"),
+                dir,
+            )
+            .await;
+        }
+
+        // 5. The account's own playlists.
+        let body = capture(
+            http.get(format!(
+                "{}users/{uid}/playlists/list",
+                yandex_music::API_PATH
+            )),
+            "own_playlists",
+            dir,
+        )
+        .await;
+
+        if let Some(mut body) = body {
+            match serde_json::from_value::<Vec<yandex_music::model::playlist::Playlist>>(
+                body["result"].take(),
+            ) {
+                Ok(playlists) => println!(
+                    "own_playlists: vendor Vec<Playlist> -> ok, {} — kinds {:?}",
+                    playlists.len(),
+                    playlists.iter().map(|p| p.kind).collect::<Vec<_>>()
+                ),
+                Err(error) => println!("own_playlists: vendor Vec<Playlist> -> {error}"),
+            }
+        }
+    }
+
     #[test]
     fn an_anonymous_client_refuses_account_bound_requests() {
         let api = YMApi::anonymous().expect("a client with no token is always constructible");
@@ -905,6 +1399,32 @@ mod tests {
             api.recent_contexts().await,
             Err(ApiError::RequiresAccount)
         ));
+        assert!(matches!(
+            api.collection_snapshot().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.own_playlists().await,
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+
+    /// A uid-addressed endpoint is refused by a client that is authenticated but
+    /// has not read account status, because the uid it is addressed by is not
+    /// known yet. `collection/sync` is *not* uid-addressed, so the same client
+    /// may issue it — which is the whole reason the two guards are separate.
+    #[tokio::test]
+    async fn a_uid_addressed_request_needs_read_account_status() {
+        let api = YMApi::authenticated(&AccessToken::new("a-token")).expect("token accepted");
+
+        assert!(matches!(
+            api.own_playlists().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(
+            api.require_account().is_ok(),
+            "collection/sync is account-bound but not uid-addressed"
+        );
     }
 
     /// An empty batch is answered without touching the network.
@@ -913,6 +1433,16 @@ mod tests {
         let api = YMApi::anonymous().expect("built");
 
         assert_eq!(api.tracks(&[]).await.expect("no request"), Vec::new());
+        assert_eq!(api.artists(&[]).await.expect("no request"), Vec::new());
+        assert_eq!(api.albums(&[]).await.expect("no request"), Vec::new());
+        // Every id out of the batch endpoint's range is the same as no ids at
+        // all: they are skipped, not truncated, so nothing is asked about.
+        assert_eq!(
+            api.albums(&[u64::from(u32::MAX) + 1])
+                .await
+                .expect("no request"),
+            Vec::new()
+        );
     }
 
     fn summary(id: &str) -> TrackSummary {

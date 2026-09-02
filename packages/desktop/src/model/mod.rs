@@ -8,6 +8,12 @@ mod collection;
 mod duration;
 mod home;
 mod library;
+// The published interface of `collection-sync-library`, which ships no view: the
+// four tabs and two shelves that read it arrive in the sibling changes. Under
+// `test` every item below is exercised, so the allowance covers the shipped
+// binary only and a genuinely dead item still shows up in the suite's build.
+#[cfg_attr(not(test), allow(dead_code))]
+mod library_snapshot;
 mod likes;
 mod play_state;
 mod playback;
@@ -28,6 +34,8 @@ pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use library_snapshot::{HydrationState, LibrarySnapshotState};
 pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::{PlaybackFault, PlaybackNotice};
