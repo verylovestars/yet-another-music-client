@@ -879,9 +879,15 @@ async fn a_preview_row_plays_the_liked_queue_from_its_own_index(cx: &mut TestApp
 async fn a_preview_rows_heart_toggles_through_the_likes_viewmodel(cx: &mut TestAppContext) {
     let (_view, _player, likes, cx) = preview_page(cx, &["1", "2", "3"]);
 
+    let first_row = cx
+        .debug_bounds("collection-preview-1-trailing")
+        .expect("a preview row drew no trailing control, so it is not a real TrackRow");
     let second_row = cx
         .debug_bounds("collection-preview-2-trailing")
         .expect("a preview row drew no trailing control, so it is not a real TrackRow");
+    // The slot is measured from the first row, not from the window: the card
+    // centres its contents vertically, so losing a row moves every row a little.
+    let second_slot = second_row.origin.y - first_row.origin.y;
 
     click_selector(cx, "collection-preview-2-trailing");
 
@@ -902,11 +908,16 @@ async fn a_preview_rows_heart_toggles_through_the_likes_viewmodel(cx: &mut TestA
     });
     cx.run_until_parked();
 
+    let first_row = cx
+        .debug_bounds("collection-preview-1-trailing")
+        .expect("the first row left the preview");
     let promoted = cx
         .debug_bounds("collection-preview-3-trailing")
         .expect("the row below the unliked one left the preview too");
+    assert_eq!(promoted.origin.x, second_row.origin.x);
     assert_eq!(
-        promoted.origin, second_row.origin,
+        promoted.origin.y - first_row.origin.y,
+        second_slot,
         "the unliked row is still holding its place in the preview"
     );
 }

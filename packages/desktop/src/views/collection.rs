@@ -54,6 +54,8 @@ const SHUFFLE_SIZE: Pixels = px(32.);
 /// a trailing control, so a column pinned to the design's 205 px would squeeze
 /// it; each column takes an equal share of whatever the card has left instead.
 const PREVIEW_COLUMN_ROWS: usize = 3;
+/// `Liked Info` (`OkvHp`) is 349 wide on `WkRkf`.
+const CARD_INFO_WIDTH: Pixels = px(349.);
 
 /// The two shelves. The maxima are the design's, not the data's: the snapshot
 /// can name hundreds, and the tab each `Показать все` selects is where all of
@@ -622,14 +624,13 @@ fn liked_card(
                 .on_click(cx.listener(|this, _, _, cx| this.open_liked(cx))),
         )
         .child(
-            // Full card height, with the title block at the top and the actions
-            // pinned to the bottom — the info column keeps its designed shape
-            // while the preview beside it (six 54 px rows) sets the row height.
+            // `Liked Info` (`OkvHp`): a fixed 349 px column, vertically centred
+            // in the card with the cover, so the preview beside it takes every
+            // remaining pixel rather than the other way round.
             v_flex()
-                .flex_1()
+                .flex_none()
+                .w(CARD_INFO_WIDTH)
                 .min_w_0()
-                .h_full()
-                .justify_between()
                 .gap(theme::SPACE_M)
                 .child(
                     v_flex()
@@ -684,14 +685,12 @@ fn liked_card(
 /// The card's own surface: a flat `bg-sunken` fill, and — for the reason
 /// [`liked_card`] records — no click handler of its own.
 fn card_frame(tokens: &theme::Tokens) -> Div {
-    // A plain row, not `h_flex`: that helper pins `items_center`, and GPUI has
-    // no `items_stretch` to undo it. Taffy's default is stretch, which is what
-    // lets the info column take the card's whole height and pin its actions to
-    // the bottom beside a preview taller than the cover.
-    div()
-        .flex()
-        .flex_row()
+    // Everything on the card — cover, info column, preview — is vertically
+    // centred, as `Liked Card` (`sr4RS`) draws it: the preview's six rows set
+    // the height, and the shorter cover and text sit in the middle of it.
+    h_flex()
         .w_full()
+        .items_center()
         .p(theme::SPACE_L)
         .gap(theme::SPACE_L)
         .rounded(theme::RADIUS_XL)
