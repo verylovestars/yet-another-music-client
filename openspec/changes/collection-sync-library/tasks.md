@@ -1,0 +1,118 @@
+## 1. `ymapi` — the snapshot
+
+- [ ] 1.1 Probe the live service once, signed in, and record the answers: `POST collection/sync` with
+      the four sections (albums, artists, playlists, tracks) requested and
+      `allValuesRequired: true`; `GET artists/{id}`; the batch album `POST albums` with `album-ids`;
+      `GET users/{uid}/playlists/list`. Note each status, byte size and whether
+      `serde_json::from_value::<Collection>` succeeds. Redact and pin the bodies as
+      `packages/ymapi/fixtures/{collection_sync,artist,albums,own_playlists}.json`. Verify by a test
+      that deserialises each fixture through the path production uses.
+- [ ] 1.2 Add `packages/ymapi/src/library.rs` with `CollectionSnapshot { liked_artist_ids: Vec<u64>,
+      liked_album_ids: Vec<u64>, liked_playlists: Vec<PlaylistRef>, liked_tracks_updated_at:
+      Option<DateTime<Utc>> }`, `PlaylistRef { uid: u64, kind: u64 }` with `From<PlaylistRef> for
+      ContextRef`, and the reduction from the vendor's `Collection`. Ids sorted newest-first by their
+      entry timestamp; `liked_tracks_updated_at` = the maximum liked-track timestamp, `None` when
+      there is none. **If task 1.1 showed any section failing to deserialise**, write hand-written
+      fully-optional wire models here instead and read the endpoint through `self.http()`, as
+      `shelf.rs` and `detail.rs` do, reducing an unreadable section to an empty list. Verify by unit
+      tests over the fixture: expected counts, newest-first order, absent section → empty list,
+      no liked track ids reachable from the snapshot.
+- [ ] 1.3 Add `YMApi::collection_snapshot(&self) -> Result<CollectionSnapshot, ApiError>` with
+      `require_account()?` first. Verify by a test asserting an anonymous client returns
+      `ApiError::RequiresAccount` and issues no request.
+- [ ] 1.4 Export `CollectionSnapshot` and `PlaylistRef` from `lib.rs`. Verify `cargo check -p ymapi`.
+
+## 2. `ymapi` — the hydrations
+
+- [ ] 2.1 Add `ArtistSummary { id: u64, name: String, cover_uri: Option<String> }` and
+      `YMApi::artists(&self, ids: &[u64]) -> Result<Vec<ArtistSummary>, ApiError>`, issuing one
+      `get_artist` per id concurrently inside a single `run(..)` with `tokio::spawn` plus awaited
+      handles (no new dependency), dropping any id whose request failed or whose answer has no name,
+      and returning the survivors in the requested id order. Verify by unit tests over the fixture:
+      order preserved, a nameless artist skipped, an empty slice → no request and an empty `Vec`.
+- [ ] 2.2 Add `AlbumSummary { context: ContextRef, title: String, artists: String, cover_uri:
+      Option<String> }` and `YMApi::albums(&self, ids: &[u64])` through `get_albums`, converting each
+      `u64` to `u32` with a checked cast and skipping an id that does not fit, joining artist names
+      the way `TrackSummary::from` does (`packages/ymapi/src/track.rs:40-46`), and re-ordering the
+      answer to the requested id order as `YMApi::tracks` does (`client.rs:323-343`). Verify by unit
+      tests: out-of-order answer re-sorted, an unanswered id dropped, an out-of-range id skipped.
+- [ ] 2.3 Add `PlaylistSummary { context: ContextRef, title: String, cover_uri: Option<String>,
+      track_count: Option<u64> }` and `YMApi::own_playlists(&self)` through `get_all_playlists`, with
+      `require_account()?` and the `Auth::Account { uid: Some(uid) }` guard `liked_track_ids` uses
+      (`client.rs:294-300`), skipping a playlist with no title. Verify by a test asserting an
+      authenticated client that has not read account status returns `ApiError::RequiresAccount`
+      without issuing a request.
+- [ ] 2.4 Export the three summary types from `lib.rs`. Verify `cargo clippy -p ymapi --all-targets`
+      is clean.
+
+## 3. `packages/desktop` — the framework-free state
+
+- [ ] 3.1 Add `model/library_snapshot.rs` with `LibrarySnapshotState { Idle, Loading,
+      Loaded(CollectionSnapshot), Failed }` and `HydrationState<T> { Idle, Loading, Loaded { expected:
+      usize, items: Rc<[T]>, complete: bool }, Failed }`, plus the `Hydrated` key trait implemented
+      for the three summary types. **No `gpui` import in this file.** Verify by unit tests
+      constructed in a plain `cargo test` with no `App`.
+- [ ] 3.2 Implement `HydrationState::with_batch(answered) -> Option<Self>` merging by the snapshot's
+      id order — an id no longer expected dropped, an already-hydrated id not added twice, the rest
+      inserted at its position — mirroring `LibraryState::with_rows`
+      (`model/library.rs:269-300`), plus `completed()` setting `complete: true`. Verify by unit
+      tests: two batches interleaved out of order produce the requested order; a batch spliced into a
+      non-loaded part answers `None`; a duplicate answer is not added twice.
+- [ ] 3.3 Add the accessors the grids need — `expected()`, `items()`, `is_loading()`, `has_failed()`,
+      `is_complete()`, `is_empty_collection()` (loaded, complete, expects zero) — and register the
+      module in `model/mod.rs`. Verify `cargo test -p desktop` for the new module.
+
+## 4. `packages/desktop` — `LibraryVm`
+
+- [ ] 4.1 Add `viewmodel/library_vm.rs` with the `LibraryBackend` trait (four methods, token per
+      call, boxed local futures) and `LiveLibrary`, which builds `YMApi::authenticated(&token)` per
+      call and calls `api.account()` before `own_playlists`. Verify `cargo check -p desktop`.
+- [ ] 4.2 Add `LibraryVm` — no `Render` impl — holding `LibrarySnapshotState`, three
+      `HydrationState` fields, one retained `Task` per fetch and a retained session `Subscription`,
+      with the read accessors the tabs need. Verify by a test asserting the type does not implement
+      `Render` (a doc test or a trait-bound compile check) and that all four task fields are
+      retained, not detached.
+- [ ] 4.3 Implement `ensure_loaded`: no-op while loaded or loading; no request and no state claimed
+      while anonymous; `Loading` set and notified before the first await; on success it publishes the
+      snapshot, sets each part to `Loading` with its expected count and starts the three hydrations.
+      Verify by headless tests with a stub backend: a second call issues no second request; anonymous
+      issues none; the loading state is observable before the answer lands.
+- [ ] 4.4 Implement the hydrations: albums in chunks of `BATCH` (100) through `albums`, artists in
+      chunks of 8 through `artists`, own playlists in one call; each chunk spliced with `with_batch`,
+      stopping when it answers `None`; a chunk that failed ends *that part's* hydration by marking it
+      complete with what arrived, while a first-chunk failure with nothing published marks the part
+      `Failed`. Verify by tests: a mid-hydration failure keeps the arrived items and marks complete;
+      albums failing leaves artists loaded; a superseded load publishes nothing further.
+- [ ] 4.5 Implement `retry` (re-runs the load from the snapshot), `clear` (all four states to `Idle`,
+      all tasks dropped) and `watch_session` (observes `SessionVm`, loads on the transition into
+      authenticated, clears on the transition out, ignores every other notify), copying the shape of
+      `LikesVm::watch_session` (`viewmodel/likes_vm.rs:187-204`). Verify by tests: sign-out mid-flight
+      leaves nothing from the previous account readable; an unrelated `SessionVm` notify issues no
+      request.
+- [ ] 4.6 Add the `LibraryChanged` event and `EventEmitter` impl, emitted when the snapshot lands,
+      when a part completes, and on `clear`. Verify by a test subscribing to it and counting emissions
+      across one full load.
+- [ ] 4.7 Add `LibraryVm::set_global` / `LibraryVm::global` wrapping the entity in a private
+      `GlobalLibrary`, as `LikesVm` does (`likes_vm.rs:352-374`), and export the type from
+      `viewmodel/mod.rs`. Verify `cargo clippy -p desktop --all-targets` is clean.
+
+## 5. Wiring
+
+- [ ] 5.1 In `main.rs`, construct `LibraryVm` with `LiveLibrary` beside `LikesVm`, install the
+      global, and call `watch_session` once, after the session global is installed. Verify the app
+      starts signed in and signed out with no panic (`cargo run -p desktop`).
+- [ ] 5.2 Confirm nothing renders differently: no view, no `CollectionTab` change, no
+      `is_implemented` change. Verify by `git diff --stat` showing no file under `views/` or
+      `packages/ui/` changed, and by running the app and comparing Collection, Home and Search by eye.
+
+## 6. Verification
+
+- [ ] 6.1 `cargo clippy --workspace --all-targets` clean and `cargo test --workspace` green.
+- [ ] 6.2 Run the app signed in with a temporary one-shot log of the loaded counts (artists, albums,
+      own playlists, liked-tracks timestamp) from `LibraryVm`, confirm they match the account's real
+      collection in the official client, then remove the log. Verify the artist grid's data arrives
+      progressively by logging each chunk's arrival.
+- [ ] 6.3 Run the app with the network disabled: confirm the snapshot fails as a state, the app stays
+      usable, `retry` re-issues the request, and nothing panics.
+- [ ] 6.4 Sign out while the hydration is in flight: confirm no answer lands afterwards and every
+      part returns to `Idle`.
