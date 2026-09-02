@@ -596,6 +596,21 @@ fn genre_row(
 
     row.style().restrict_scroll_to_axis = Some(true);
     row.overflow_x_scroll()
+        // A trackpad swipe is never purely horizontal: a few px of vertical
+        // noise ride along, and GPUI's scroll listeners are bubble-phase with
+        // no stop of their own, so the list beneath applied that noise on every
+        // sideways swipe over the chips. Dispatch runs the row's own offset
+        // listener before this one (`div.rs` registers `on_scroll_wheel`
+        // listeners before `paint_scroll_listener`, and bubble iterates in
+        // reverse), so by the time this runs the row has scrolled and what is
+        // stopped is only the ancestors' turn. A vertical-dominant gesture
+        // still propagates, so a notch over the row scrolls the list.
+        .on_scroll_wheel(|event, window, cx| {
+            let delta = event.delta.pixel_delta(window.line_height());
+            if delta.x.abs() >= delta.y.abs() {
+                cx.stop_propagation();
+            }
+        })
 }
 
 /// The hero and the filter row, plus whatever else item 0 is carrying.
