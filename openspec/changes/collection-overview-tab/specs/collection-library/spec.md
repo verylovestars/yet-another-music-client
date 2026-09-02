@@ -279,8 +279,9 @@ the top.
 
 ### Requirement: The Overview is a fixed-length body in the scrolling column
 
-The `Обзор` body SHALL render inside the ordinary scrolling column (`route_page`) rather than a
-windowed list, because its length is fixed by the design — one card, at most six artists, at most
+The `Обзор` body SHALL render inside the ordinary scrolling column — `PageContent::new`, the form
+`route_page` builds, composed here directly because this route's header carries the tab row and
+`route_page` builds a bare title — rather than a windowed list, because its length is fixed by the design — one card, at most six artists, at most
 four playlists — and not by a service response. The Collection route SHALL contain exactly one
 scrolling surface in every state, and the body SHALL keep the `page-header` capability's body
 spacing: gap 19, padding [0,21,21,21].

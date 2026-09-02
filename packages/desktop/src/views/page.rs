@@ -37,7 +37,7 @@ pub fn crumb_page<V: 'static>(
         .child(PageContent::new(id, scroll_handle).children(body(cx)))
 }
 
-/// The same scaffold for a route whose body owns its own scrolling.
+/// The scaffold for a route whose body owns its own scrolling.
 ///
 /// A windowed list handles its own scroll wheel, and GPUI's scroll listeners are
 /// bubble-phase without `stop_propagation`, so nesting one inside a scrolling
@@ -48,8 +48,7 @@ pub fn crumb_page<V: 'static>(
 /// Search. It used to be chosen per frame because an active search query
 /// replaced *another* route's body with a design-length surface that wanted the
 /// scrolling column; with search on its own route there is nothing left to swap
-/// in, and Collection's windowed list stays windowed in every state that has
-/// rows.
+/// in.
 ///
 /// **Search chooses per state, and the reason is not the old one.** Its results
 /// list is paged, so its length is decided by a service response and
@@ -57,20 +56,15 @@ pub fn crumb_page<V: 'static>(
 /// empty, failure and provisional bodies are design-length, and the same
 /// capability requires those *not* to be. Forcing them through a windowed list
 /// to keep one form would break the rule in the other direction. It builds both
-/// forms in its own `render` rather than calling either function here, because
-/// its header carries the search field and these two build a bare title; what
-/// it does with `PageContent` is exactly what they do.
-pub fn windowed_route_page<V: 'static>(
-    id: &'static str,
-    title: &'static str,
-    cx: &mut Context<V>,
-    windowed: impl FnOnce(&mut Context<V>) -> AnyElement,
-) -> impl IntoElement {
-    windowed_crumb_page(PageHeader::new(title), id, cx, windowed)
-}
-
-/// [`windowed_route_page`] for a route whose header carries a back control, for
-/// the reason [`crumb_page`] records.
+/// forms in its own `render` rather than calling anything here, because its
+/// header carries the search field and this builds a bare title; what it does
+/// with `PageContent` is exactly what this does. **Collection is the second such
+/// route**, for the same reason: its header carries the tab row.
+///
+/// The title-only twin of this — `windowed_route_page` — was deleted with
+/// Collection's windowed track list, which was its last caller. The three
+/// unbuilt Collection tabs each bring a windowed grid of their own, and the one
+/// that lands first re-adds it in two lines.
 pub fn windowed_crumb_page<V: 'static>(
     header: PageHeader,
     id: &'static str,

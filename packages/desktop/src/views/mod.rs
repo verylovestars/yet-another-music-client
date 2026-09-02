@@ -6,7 +6,7 @@ pub(crate) fn track_menu_copy() -> &'static [&'static str] {
 }
 
 mod page;
-pub use page::{crumb_page, route_page, windowed_crumb_page, windowed_route_page};
+pub use page::{crumb_page, route_page, windowed_crumb_page};
 
 mod home;
 pub use home::Home;

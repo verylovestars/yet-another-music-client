@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use ymapi::TrackSummary;
 
-/// What the `Треки` tab has to show.
+/// What the Liked screen has to show.
 ///
 /// Four variants, because `Loaded { rows: [] }` and `Failed` mean different
 /// things and must never render alike. A `is_loading: bool` plus a `Vec<Row>`
@@ -59,6 +59,12 @@ impl LibraryState {
     /// per row, every frame: at 1370 liked tracks that was 1.88 million string
     /// allocations a frame. The state already stores an `Rc`, so the correct
     /// cost here is a refcount bump and nothing else.
+    /// No production caller today: the `Слушать всё` pill that queued the whole
+    /// liked library left with the `Треки` tab, and the Liked screen queues the
+    /// *visible* ids from its own memo. Kept rather than deleted because it is
+    /// the shape a queue is handed over in, and the tests that pin that cost
+    /// still read it.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub fn queue_ids(&self) -> Rc<[String]> {
         match self {
@@ -77,6 +83,11 @@ impl LibraryState {
 
     /// The number the count line states, or `None` when no count should be
     /// drawn at all.
+    ///
+    /// No production caller today, for the same reason [`Self::queue_ids`] has
+    /// none: the Collection Overview's card counts the liked *ids*
+    /// (`LikedTracks::count`), which is right a hydration earlier than this.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub fn count(&self) -> Option<usize> {
         match self {

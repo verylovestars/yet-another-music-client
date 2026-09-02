@@ -54,6 +54,9 @@ pub use shelf_card::ShelfCard;
 mod action_menu;
 pub use action_menu::{ActionMenu, MENU_WIDTH, MenuItem};
 
+mod artist_card;
+pub use artist_card::ArtistCard;
+
 mod track_row;
 pub use track_row::{
     DURATION_SLOT as TRACK_DURATION_SLOT, ROW_HEIGHT as TRACK_ROW_HEIGHT, TrackRow,

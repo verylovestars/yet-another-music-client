@@ -87,9 +87,9 @@ impl LikedTracks {
     /// How many tracks are liked, or `None` when nothing has loaded — which is
     /// not the same as zero and must not render as it.
     ///
-    /// Test-only: Collection counts its own rows, so nothing in production asks
-    /// the liked set for a total.
-    #[cfg(test)]
+    /// The id list's length, never the number of hydrated rows: the Collection
+    /// Overview's card states this the frame the ids land and it does not climb
+    /// as the preview's metadata arrives.
     #[must_use]
     pub fn count(&self) -> Option<usize> {
         match self {

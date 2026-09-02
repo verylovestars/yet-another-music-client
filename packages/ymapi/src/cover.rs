@@ -50,6 +50,15 @@ pub enum CoverSize {
     /// bytes are not worth economising.
     Bar,
 
+    /// The round portrait `ui::ArtistCard` draws — 88 px on the Collection
+    /// Overview's shelf, so 176 device px at 2×.
+    ///
+    /// `200x200` is the smallest named size that covers it. It shares that
+    /// string with [`Self::Bar`] and is still its own variant: the two name
+    /// different slots that happen to land in the same bucket today, and folding
+    /// them together would make a change to either one silently move the other.
+    Artist,
+
     /// The square `ui::ShelfCard` draws — 140 px on Home and 158 px by default,
     /// so 280–316 device px at 2×.
     ///
@@ -68,7 +77,7 @@ impl CoverSize {
     fn as_str(self) -> &'static str {
         match self {
             Self::Row => "100x100",
-            Self::Bar => "200x200",
+            Self::Bar | Self::Artist => "200x200",
             Self::Card => "400x400",
         }
     }
