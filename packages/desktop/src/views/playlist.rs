@@ -6,12 +6,12 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size,
     StatefulInteractiveElement, Styled, Window, div, img, px, size, svg,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, ContextMenu, EmptyState, PageContainer,
-    PageContent, PageHeader, PillButton, SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
-    TrailingControl, TypeScaleExt as _, theme,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, ContextMenu, EmptyState, FilterField,
+    PageContainer, PageContent, PageHeader, PillButton, SKELETON_ROWS, SkeletonList,
+    TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
@@ -63,10 +63,6 @@ pub(crate) const COPY: &[&str] = &[
 /// rather than a paragraph that wraps: a two-line description would silently
 /// overflow the size the list was promised.
 const HERO_SIZE: Pixels = px(152.);
-/// The filter field, `h 36` like every other field in the app, at the design's
-/// radius 18.
-const FILTER_HEIGHT: Pixels = px(36.);
-const FILTER_RADIUS: Pixels = px(18.);
 /// Action pill radius (design: 17, half of the 34 px pill).
 const PILL_RADIUS: Pixels = px(17.);
 
@@ -80,8 +76,10 @@ const HERO_MENU: &str = "playlist-hero";
 
 /// Item 0's height: the hero, the gap, the filter field, and the gap before the
 /// first row. Both children have declared heights, so this is exact rather than
-/// an estimate that would drift as copy changes.
-const HEADER_HEIGHT: Pixels = px(152. + 19. + 36. + 19.);
+/// an estimate that would drift as copy changes. The field is the shared
+/// [`FilterField`] (`Screen - Playlist`, node `HZovv`, the same 34 px box as
+/// Liked's), so its height comes from there.
+const HEADER_HEIGHT: Pixels = px(152. + 19. + 34. + 19.);
 
 pub struct Playlist {
     vm: Entity<PlaylistVm>,
@@ -835,24 +833,7 @@ impl Playlist {
                             ),
                     ),
             )
-            .child(
-                h_flex()
-                    .w_full()
-                    .h(FILTER_HEIGHT)
-                    .items_center()
-                    .gap(theme::SPACE_S)
-                    .px(px(14.))
-                    .rounded(FILTER_RADIUS)
-                    .bg(tokens.bg_sunken)
-                    .child(
-                        svg()
-                            .path(AppIcon::Search.path())
-                            .size(px(15.))
-                            .flex_none()
-                            .text_color(tokens.text_tertiary),
-                    )
-                    .child(Input::new(&self.input)),
-            )
+            .child(FilterField::new(&self.input))
             .into_any_element()
     }
 }
@@ -901,11 +882,23 @@ fn grouped(value: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ui::FILTER_HEIGHT;
 
     #[test]
     fn a_like_count_is_grouped_by_thousands() {
         assert_eq!(grouped(206_163), "206\u{202F}163");
         assert_eq!(grouped(422), "422");
         assert_eq!(grouped(1_000), "1\u{202F}000");
+    }
+
+    /// Item 0's declared height is what bounds the hero and the field, so it is
+    /// the sum of their own declared heights and nothing else — the field's
+    /// being the shared widget's, not a number restated here.
+    #[test]
+    fn the_header_item_declares_what_it_holds() {
+        assert_eq!(
+            HEADER_HEIGHT,
+            HERO_SIZE + BODY_GAP + FILTER_HEIGHT + BODY_GAP
+        );
     }
 }
