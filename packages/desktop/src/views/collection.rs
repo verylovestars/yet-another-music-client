@@ -11,14 +11,17 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
-    FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, SkeletonList,
-    TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField, PillButton, SKELETON_ROWS, ShelfCard,
+    SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
-use ymapi::{CoverSize, TrackSummary};
+use ymapi::{ContextRef, CoverSize, TrackSummary};
 
-use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
+use super::{
+    EntityMenuActions, MenuState, TrackMenuContext, entity_menu_items, route_page,
+    track_menu_items, windowed_route_page,
+};
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{CollectionTab, LibraryState, track_count};
+use crate::model::{self, CollectionTab, LibraryEntries, LibraryState, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
@@ -65,6 +68,29 @@ const NOTICE_HEIGHT: Pixels = px(17.);
 /// 16.2 → 17.
 const NO_MATCHES_HEIGHT: Pixels = px(39.);
 
+/// The design's card width in the Collection sections (`Screen - Collection`,
+/// `Board - Collection Hover States`: a 128 px cover).
+const CARD_WIDTH: Pixels = px(128.);
+
+/// The gap between cards in a row, and between rows.
+///
+/// The design draws 20 between cards, the same value Home's shelf uses. The row
+/// gap is larger because a row's own text column sits under it and needs to read
+/// as belonging to the card above rather than to the row below.
+const CARD_GAP: Pixels = px(20.);
+const CARD_ROW_GAP: Pixels = px(24.);
+
+/// How many cards a row holds.
+///
+/// Fixed rather than measured. Measuring it needs the content card's resolved
+/// width during `render`, and a `render` that reads a resolved size and then
+/// asks for a redraw is the mutation-in-render the layering forbids
+/// (`openspec/specs/app-state/spec.md`). Six 128 px cards at 20 px gaps is
+/// 868 px inside a content card that is ~959 px wide at the designed window
+/// size, so a row fits with room to spare and the slack collects at its end —
+/// the same disposition Home's shelf settled on.
+const CARDS_PER_ROW: usize = 6;
+
 pub struct Collection {
     vm: Entity<CollectionVm>,
     player: Entity<PlayerVm>,
@@ -85,7 +111,7 @@ pub struct Collection {
     /// `CollectionVm` because it is not part of the library: signing out or
     /// refetching does not have an opinion about an open menu, and a ViewModel
     /// that carried it would have to.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter field's buffer.
     ///
     /// Owned by the view rather than by an element, so it survives the header
@@ -236,7 +262,7 @@ impl Collection {
             vm,
             player,
             app,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll_handle: ScrollHandle::new(),
@@ -266,6 +292,16 @@ impl Collection {
     /// Command: close this row's menu, for a press outside it or an Escape.
     fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
             cx.notify();
         }
     }
@@ -339,9 +375,15 @@ impl Render for Collection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Both reads are subscriptions: a command's notify repaints this page,
         // and so does a session change.
-        let (tab, library, notice) = {
+        let (tab, library, entries, notice, playing) = {
             let vm = self.vm.read(cx);
-            (vm.tab(), vm.library().clone(), vm.notice())
+            (
+                vm.tab(),
+                vm.library().clone(),
+                vm.entries(vm.tab()).clone(),
+                vm.notice(),
+                vm.playing(),
+            )
         };
         let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
 
@@ -447,13 +489,23 @@ impl Render for Collection {
         let empty_ids: Rc<[String]> = Rc::from([]);
 
         // Cloned before the closure, which outlives the borrow on `self`. The
-        // empty branch draws no rows, so nothing here can open a menu — the
-        // entities are carried only because `Visible` is one shape for both
-        // branches.
+        // *rows* branch draws none here, so the row menus are handed a closed
+        // state — the entities are carried only because `Visible` is one shape
+        // for both branches. The card grid is a different matter: it is drawn on
+        // this branch, its cards open menus, and so it is handed the real state.
+        //
+        // Cloned rather than read back inside `render`: the view is borrowed for
+        // the whole of its own update, so `cx.entity().read(cx)` from anything
+        // `render` reaches aborts the process with "cannot read Collection while
+        // it is already being updated". That is not a lint — it is what the card
+        // grid did until `the_albums_tab_renders_its_grid_and_opens_a_cards_menu`
+        // opened a window on this branch.
         let player = self.player.clone();
         let app = self.app.clone();
-        let closed = TrackMenuState::default();
+        let closed = MenuState::default();
         let menu_focus = self.menu_focus.clone();
+        let card_menu = self.menu.clone();
+        let card_menu_focus = self.menu_focus.clone();
 
         route_page(
             "collection-body",
@@ -473,7 +525,17 @@ impl Render for Collection {
 
                 vec![
                     toolbar(tab, &library, &view, cx).into_any_element(),
-                    body(tab, &library, notice, signed_in, cx),
+                    body(
+                        tab,
+                        &library,
+                        &entries,
+                        notice,
+                        playing,
+                        signed_in,
+                        &card_menu,
+                        &card_menu_focus,
+                        cx,
+                    ),
                 ]
             },
         )
@@ -497,7 +559,7 @@ struct Visible<'a> {
     player: &'a Entity<PlayerVm>,
     app: &'a Entity<AppVm>,
     /// Which row's menu is open, so the row that owns it draws its open form.
-    menu: &'a TrackMenuState,
+    menu: &'a MenuState,
     /// The focus an open menu takes.
     menu_focus: &'a FocusHandle,
 }
@@ -640,6 +702,14 @@ fn item(
                 view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
             }
         })
+        // Choosing an action ends the menu, which is what every popup does and
+        // what a user who has just acted expects to see.
+        .on_menu_activated({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
+            }
+        })
         .into_any_element()
 }
 
@@ -690,6 +760,9 @@ fn toolbar(
 
                 h_flex()
                     .id(ElementId::Name(SharedString::from(candidate.label())))
+                    // Latin, unlike the id: a selector is a test's handle on a
+                    // painted control, and the labels are Russian.
+                    .debug_selector(move || format!("collection-tab-{}", candidate.key()))
                     .items_center()
                     .px(px(12.))
                     .py(theme::SPACE_XS)
@@ -776,11 +849,16 @@ fn toolbar(
 }
 
 /// The visible tab's body.
+#[allow(clippy::too_many_arguments)]
 fn body(
     tab: CollectionTab,
     library: &LibraryState,
-    _notice: Option<&'static str>,
+    entries: &LibraryEntries,
+    notice: Option<&'static str>,
+    playing: Option<ymapi::ContextRef>,
     signed_in: bool,
+    menu: &MenuState,
+    menu_focus: &FocusHandle,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
     let tokens = theme::tokens(cx);
@@ -796,27 +874,14 @@ fn body(
         .into_any_element();
     }
 
+    if tab.draws_cards() {
+        return cards_body(
+            tab, entries, notice, playing, signed_in, menu, menu_focus, cx,
+        );
+    }
+
     if tab.requires_account() && !signed_in {
-        // Removal, not a disabled list: the account-bound content is absent and
-        // an invitation with a route into sign-in takes its place.
-        return v_flex()
-            .w_full()
-            .items_start()
-            .gap(theme::SPACE_S)
-            .child(
-                div()
-                    .type_scale(theme::TEXT_BODY_MEDIUM)
-                    .text_color(tokens.text_primary)
-                    .child(ANONYMOUS_TITLE),
-            )
-            .child(
-                BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
-                    |_, _, _, cx| {
-                        SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
-                    },
-                )),
-            )
-            .into_any_element();
+        return sign_in_invitation(cx);
     }
 
     if library.is_loading() {
@@ -869,6 +934,257 @@ fn body(
 
 /// A title line over a supporting line — the shape the empty, unimplemented and
 /// invitation bodies share.
+/// A card tab's body: the four states, then a grid.
+///
+/// Not windowed, and `design.md` decision 7 says why: a wrapped or virtualised
+/// grid would have to predict its own reflow to tell a windowed list its height,
+/// while a liked-album library is tens of entries rather than the 1370 that
+/// justified windowing `Треки`. The path out is written down there — window by
+/// *row*, because a row of cards has a fixed height — so the next person does
+/// not have to rediscover it.
+#[allow(clippy::too_many_arguments)]
+fn cards_body(
+    tab: CollectionTab,
+    entries: &LibraryEntries,
+    notice: Option<&'static str>,
+    playing: Option<ymapi::ContextRef>,
+    signed_in: bool,
+    menu: &MenuState,
+    menu_focus: &FocusHandle,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
+    if tab.requires_account() && !signed_in {
+        return sign_in_invitation(cx);
+    }
+
+    if entries.is_loading() {
+        return SkeletonList::new("collection-cards-skeleton", SKELETON_ROWS).into_any_element();
+    }
+
+    if entries.has_failed() {
+        return EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
+            .detail(CONNECTION_HINT)
+            .action(
+                PillButton::primary("collection-cards-retry", RETRY).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.vm.update(cx, |vm, cx| vm.retry_entries(tab, cx));
+                        this.reset_scroll();
+                    },
+                )),
+            )
+            .into_any_element();
+    }
+
+    if entries.is_empty_library() {
+        // No action: nothing failed, so there is nothing to retry, and the
+        // detail line already says what fills the tab. The wording is the tab's
+        // own — neither the not-implemented line nor the tracks tab's.
+        return EmptyState::new(AppIcon::Heart, tab.empty_title())
+            .detail(tab.empty_detail())
+            .into_any_element();
+    }
+
+    if entries.is_idle() {
+        // Signed in and nothing asked for yet: the command runs on tab select,
+        // so this is at most one frame. Drawing the skeleton rather than nothing
+        // keeps that frame from being a blank body.
+        return SkeletonList::new("collection-cards-skeleton", SKELETON_ROWS).into_any_element();
+    }
+
+    let entries = entries.entries();
+    let tokens = theme::tokens(cx);
+
+    v_flex()
+        .w_full()
+        .gap(CARD_ROW_GAP)
+        // A play that failed is said out loud rather than swallowed. It sits
+        // above the grid, in the same channel an unlike failure uses, because
+        // the tab is still loaded and still usable — the failure is about one
+        // action, not about the library.
+        .when_some(notice, |this, notice| {
+            this.child(
+                div()
+                    .w_full()
+                    .type_scale(theme::TEXT_SMALL)
+                    .text_color(tokens.text_secondary)
+                    .child(notice),
+            )
+        })
+        .children(
+            model::rows(&entries, CARDS_PER_ROW)
+                .into_iter()
+                .enumerate()
+                .map(|(row, chunk)| {
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .justify_start()
+                        .gap(CARD_GAP)
+                        .children(chunk.iter().map(|entry| {
+                            card(entry, playing == Some(entry.context), menu, menu_focus, cx)
+                        }))
+                        // A stable id per row, so hover state does not migrate
+                        // between rows when the library changes underneath.
+                        .id(SharedString::from(format!("collection-card-row-{row}")))
+                }),
+        )
+        .into_any_element()
+}
+
+/// One entity's card.
+///
+/// The card's anatomy, its states and its two intents are `entity-card`'s and
+/// are not restated here; this decides only which entity it draws and what its
+/// two intents do.
+fn card(
+    entry: &ymapi::LibraryEntry,
+    pending: bool,
+    menu_state: &MenuState,
+    menu_focus: &FocusHandle,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
+    let context = entry.context;
+    // Keyed by the identity, never by the title: two playlists may share a
+    // title, and with hover now carrying visible controls a collision shows one
+    // card's play button over another card's artwork. The same key names this
+    // card's menu, so the popup and the card cannot disagree about which entity
+    // is open.
+    let key = SharedString::from(format!("collection-{}", context.element_key()));
+    let menu_open = menu_state.is_open(&key);
+    let menu_key = key.clone();
+    let dismiss_key = key.clone();
+
+    // The heart and «Убрать из любимых» are for entities the account *liked*.
+    // A liked album is one, and so is a saved playlist — but the `Плейлисты` tab
+    // is the account's own playlists merged with its saved ones, and an own
+    // playlist is in the tab because the account created it, not because it
+    // liked it. Asking the likes endpoint to remove one succeeds and changes
+    // nothing: the reload finds it again, and the user is left with a heart that
+    // did nothing. `LibraryEntry::owned` is what separates the two, and this is
+    // the reason it is carried.
+    //
+    // An own playlist therefore keeps play, «Слушать далее», «Перемешать» and
+    // «Поделиться», and offers no library action at all — which is the honest
+    // menu until «Удалить плейлист» arrives with something to confirm it.
+    let removable = !entry.owned;
+    let view = cx.entity();
+    let entity_action = |run: fn(&mut Collection, ContextRef, &mut Context<Collection>)| {
+        let view = view.clone();
+        Rc::new(move |cx: &mut gpui::App| {
+            view.update(cx, |this, cx| run(this, context, cx));
+        }) as Rc<dyn Fn(&mut gpui::App)>
+    };
+
+    let menu = entity_menu_items(
+        &key,
+        EntityMenuActions {
+            play_next: entity_action(|this, context, cx| {
+                let player = this.player.clone();
+                this.vm
+                    .update(cx, |vm, cx| vm.play_next_entity(context, &player, cx));
+            }),
+            shuffle: entity_action(|this, context, cx| {
+                let player = this.player.clone();
+                this.vm
+                    .update(cx, |vm, cx| vm.shuffle_entity(context, &player, cx));
+            }),
+            share: entity_action(|this, context, cx| {
+                this.vm.update(cx, |vm, cx| vm.share_entity(context, cx));
+            }),
+            unlike: removable.then(|| {
+                entity_action(|this, context, cx| {
+                    this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+                })
+            }),
+        },
+    );
+
+    ShelfCard::new(key, entry.title.clone())
+        .subtitle(entry.subtitle.clone())
+        .width(CARD_WIDTH)
+        // The size is the slot's, not the entity's. `ymapi::cover_url` is the one
+        // resolver and the path is passed through unmodified.
+        .cover(
+            entry
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+        )
+        .on_activate(cx.listener(move |this, _, _, cx| {
+            this.app.update(cx, |app, cx| {
+                app.navigate(Route::Context(context), cx);
+            });
+        }))
+        // Play, not open: the route stays where it is, and what plays is what the
+        // entity's own screen would play.
+        .on_play(cx.listener(move |this, _, _, cx| {
+            let player = this.player.clone();
+            this.vm
+                .update(cx, |vm, cx| vm.play_entity(context, &player, cx));
+        }))
+        .pending(pending)
+        // The heart, and the menu item it duplicates. Both act on the library and
+        // both go through the one command, so a card unliked from the heart and
+        // one unliked from the menu are the same operation — and both are absent
+        // on an own playlist, for the reason given above.
+        .when(removable, |card| {
+            card.on_like(
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+                }),
+            )
+        })
+        .menu(menu)
+        .menu_open(menu_open)
+        .menu_focus(menu_focus.clone())
+        .on_menu(cx.listener(move |this, _, window, cx| {
+            this.toggle_menu(menu_key.clone(), window, cx);
+        }))
+        // Not `cx.listener`: a dismissal carries no click event, so the handler
+        // takes the window and the app rather than a listener's four arguments.
+        .on_menu_dismiss({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_key, window, cx));
+            }
+        })
+        .on_menu_activated({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
+            }
+        })
+        .into_any_element()
+}
+
+/// The sign-in invitation, shared by every account-bound tab.
+///
+/// Removal, not a disabled list: the account-bound content is absent and an
+/// invitation with a route into sign-in takes its place.
+fn sign_in_invitation(cx: &mut Context<Collection>) -> AnyElement {
+    let tokens = theme::tokens(cx);
+
+    v_flex()
+        .w_full()
+        .items_start()
+        .gap(theme::SPACE_S)
+        .child(
+            div()
+                .type_scale(theme::TEXT_BODY_MEDIUM)
+                .text_color(tokens.text_primary)
+                .child(ANONYMOUS_TITLE),
+        )
+        .child(
+            BorderedButton::new("collection-sign-in", SIGN_IN).on_click(cx.listener(
+                |_, _, _, cx| {
+                    SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
+                },
+            )),
+        )
+        .into_any_element()
+}
+
 fn two_lines(
     title: &'static str,
     detail: &'static str,
@@ -904,7 +1220,15 @@ pub(crate) const COPY: &[&str] = &[
     SIGN_IN,
     UNIMPLEMENTED_TITLE,
     crate::viewmodel::UNLIKE_FAILED,
+    crate::viewmodel::PLAY_FAILED,
     PLAY_ALL,
+    // The card tabs' own empty lines. Listed per tab rather than as one string,
+    // because the audit's point is that every line the page can paint is
+    // findable here, and the two tabs deliberately do not share one.
+    CollectionTab::Albums.empty_title(),
+    CollectionTab::Albums.empty_detail(),
+    CollectionTab::Playlists.empty_title(),
+    CollectionTab::Playlists.empty_detail(),
 ];
 
 #[cfg(test)]

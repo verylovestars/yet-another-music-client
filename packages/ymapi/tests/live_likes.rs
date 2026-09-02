@@ -12,11 +12,15 @@
 //! library changed. See `packages/ymapi/tests/live_stream.rs` for the
 //! precedent this follows.
 
-use ymapi::{TokenStore, YMApi};
+use ymapi::{ContextRef, TokenStore, YMApi};
 
 /// "Ветер" — the same stable catalogue id `live_stream.rs` uses. Any
 /// well-known id works; what matters is that it is not already liked.
 const TRACK: &str = "20599729";
+
+/// "Пыль" — a stable catalogue album. As with the track, what matters is only
+/// that the account does not already like it.
+const ALBUM: u64 = 9_018_708;
 
 async fn authenticated() -> Option<YMApi> {
     let token = TokenStore::load().ok().flatten()?;
@@ -93,4 +97,72 @@ async fn liking_then_unliking_a_track_restores_the_library() {
     result.expect("the track appeared in liked_track_ids while liked");
 
     println!("round trip confirmed: {TRACK} liked, seen, unliked, and gone");
+}
+
+/// The album like/unlike round trip, and the only check there is that
+/// `add-multiple` and `remove-multiple` are the addresses the service actually
+/// answers on.
+///
+/// The unit tests pin the paths this crate *builds*; nothing offline can say
+/// whether the service agrees, and these two paths were chosen over the singular
+/// forms the vendored crate models because those type the album id as `u32` and
+/// would truncate a real id. That reasoning is only as good as this probe, which
+/// is why the probe is kept in the tree rather than run once and deleted.
+///
+/// Same safety discipline as the track round trip: it skips rather than touch an
+/// album the user already likes, and it unlikes on every exit path.
+#[tokio::test]
+#[ignore = "mutates the real account's library — run deliberately"]
+async fn liking_then_unliking_an_album_restores_the_library() {
+    let Some(mut api) = authenticated().await else {
+        println!("skipped: no token in the keychain — sign in through the app first");
+        return;
+    };
+
+    let before = match api.liked_albums().await {
+        Ok(entries) => entries,
+        Err(error) => {
+            println!("skipped: could not read liked albums: {error}");
+            return;
+        }
+    };
+
+    let is_present = |entries: &[ymapi::LibraryEntry]| {
+        entries
+            .iter()
+            .any(|entry| entry.context == ContextRef::Album { id: ALBUM })
+    };
+
+    if is_present(&before) {
+        println!(
+            "skipped: album {ALBUM} is already liked on this account — unliking one \
+             the user actually likes would corrupt their library"
+        );
+        return;
+    }
+
+    api.set_album_liked(ALBUM, true)
+        .await
+        .expect("set_album_liked(true) succeeds");
+
+    let seen = api.liked_albums().await;
+
+    // Unconditionally, whatever the read above found.
+    let unlike = api.set_album_liked(ALBUM, false).await;
+    let after = api.liked_albums().await;
+
+    println!("liked albums before: {}", before.len());
+    println!("unlike result: {unlike:?}");
+
+    unlike.expect("set_album_liked(false) succeeds");
+    let after = after.expect("liked_albums after unlike succeeds");
+    assert!(!is_present(&after), "album {ALBUM} survived the unlike");
+
+    let seen = seen.expect("liked_albums while liked succeeds");
+    assert!(
+        is_present(&seen),
+        "album {ALBUM} did not appear while liked"
+    );
+
+    println!("round trip confirmed: album {ALBUM} liked, seen, unliked, and gone");
 }

@@ -307,6 +307,7 @@ impl SearchVm {
 
         self.state = SearchState::Results {
             tracks: self.state.rows().into(),
+            entities: self.state.entities().into(),
             more: MoreState::Loading,
         };
         cx.notify();

@@ -1,7 +1,10 @@
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use yandex_music::model::search::{SearchType, search_result::SearchResult};
-use yandex_music::model::track::Track;
+use serde::Deserialize;
 
+use crate::detail::WireTrack;
+use crate::envelope::Envelope;
+use crate::error::ApiError;
+use crate::library::{LibraryEntry, WireSearchAlbum, WireSearchPlaylist};
 use crate::track::TrackSummary;
 
 /// The search scopes this wrapper can answer for.
@@ -11,21 +14,42 @@ use crate::track::TrackSummary;
 /// — no `Debug`, `Clone`, `Copy` or `PartialEq` — so it can be neither held in
 /// caller state nor compared against a selection.
 ///
-/// It is also deliberately smaller than the vendored enum. These two variants
-/// are the whole set this wrapper projects a result for, so a scope it cannot
-/// answer has no value to pass at the call site.
+/// It is also deliberately smaller than the vendored enum: these variants are
+/// the whole set this wrapper projects a result for, so a scope it cannot answer
+/// has no value to pass at the call site. That is what keeps the chip row
+/// honest — an unwired chip is not expressible at this boundary.
+///
+/// `Playlists` has no counterpart in the vendored enum at all, which was the
+/// recorded reason `"Плейлисты"` could never be wired. That reason described the
+/// *crate*: the service answers `type=playlist` with a full
+/// `result.playlists.results` array, verified by
+/// `client::tests::probe_what_the_library_endpoints_answer`. Since this wrapper
+/// now builds and decodes the request itself, the vendored enum no longer
+/// bounds what can be asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchScope {
     All,
     Tracks,
+    Albums,
+    Playlists,
 }
 
 impl SearchScope {
-    pub(crate) fn item_type(self) -> SearchType {
+    /// The value the service's `type` parameter takes. Singular, which is the
+    /// service's spelling and not this enum's.
+    pub(crate) fn item_type(self) -> &'static str {
         match self {
-            Self::All => SearchType::All,
-            Self::Tracks => SearchType::Tracks,
+            Self::All => "all",
+            Self::Tracks => "track",
+            Self::Albums => "album",
+            Self::Playlists => "playlist",
         }
+    }
+
+    /// Whether this scope answers entities rather than tracks.
+    #[must_use]
+    pub fn is_entities(self) -> bool {
+        matches!(self, Self::Albums | Self::Playlists)
     }
 }
 
@@ -53,6 +77,11 @@ impl SearchScope {
 #[derive(Debug, Clone)]
 pub struct SearchPage {
     pub tracks: Vec<TrackSummary>,
+    /// Albums or playlists, for the scopes that answer them. A scope answers one
+    /// or the other and never both, so exactly one of these is ever non-empty —
+    /// which is a property the caller may rely on and this type does not need a
+    /// third variant to state.
+    pub entities: Vec<LibraryEntry>,
     /// The page that was asked for, echoed back so a caller that issued several
     /// knows which one this is.
     pub page: u32,
@@ -105,28 +134,136 @@ pub const LAST_SEARCH_PAGE: u32 = 99;
 /// section reported.
 const ASSUMED_PER_PAGE: u32 = 20;
 
-impl SearchPage {
-    /// Project the response's `tracks` section, present or absent.
-    ///
-    /// Takes the section rather than the whole `Search` so that
-    /// `Search::per_page` is not merely unread but unreachable, and so the
-    /// absent-section case is testable without a network or a fixture.
-    pub(crate) fn from_section(section: Option<SearchResult<Track>>, page: u32) -> Self {
-        match section {
-            Some(section) => Self {
-                tracks: section.results.iter().map(TrackSummary::from).collect(),
-                page,
-                per_page: section.per_page,
-            },
+/// The search response, modelled here rather than taken from `yandex_music`.
+///
+/// The vendored client cannot be asked for the album or playlist sections
+/// safely: its `BestResult` has a hand-written `Deserialize` that hard-errors on
+/// an unrecognised `type`, and its `Playlist` has ten non-`Option` fields, so
+/// either can fail the *whole* response and turn a working track search into a
+/// failed one (`client.rs`'s note on the same subject). Every field here is
+/// optional and every unreadable item is skipped, which is what makes widening
+/// the wrapper safe rather than merely possible.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct SearchResponse(Envelope<SearchResult>);
 
-            // Not an error. This is the ordinary ending, and the caller reads
-            // the empty page as terminal by the same rule it reads a short one.
-            None => Self {
-                tracks: Vec::new(),
-                page,
-                per_page: ASSUMED_PER_PAGE,
-            },
-        }
+#[derive(Debug, Deserialize)]
+struct SearchResult {
+    #[serde(default)]
+    tracks: Option<Section<WireTrack>>,
+    #[serde(default)]
+    albums: Option<Section<WireSearchAlbum>>,
+    #[serde(default)]
+    playlists: Option<Section<WireSearchPlaylist>>,
+}
+
+/// One typed section of a search response.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Section<T> {
+    #[serde(default)]
+    per_page: Option<u32>,
+    // `default` on a `Vec<T>` would require `T: Default` through the derive's
+    // bound inference, and a wire type has no meaningful default. The whole
+    // section is already `Option`, so an absent `results` is the same case as an
+    // absent section and does not need a second escape hatch.
+    results: Vec<T>,
+}
+
+impl SearchResponse {
+    /// Project the section the asked-for scope answers.
+    ///
+    /// `All` reads the tracks section, because that is the only section the app
+    /// renders for it — widening `Всё` into a mixed result list is a design
+    /// question this change does not answer.
+    pub fn into_page(self, scope: SearchScope, page: u32) -> Result<SearchPage, ApiError> {
+        let result = self.0.into_result("the search")?;
+
+        let (tracks, entities, per_page) = match scope {
+            SearchScope::All | SearchScope::Tracks => {
+                let section = result.tracks;
+                let per_page = section.as_ref().and_then(|section| section.per_page);
+
+                (
+                    section
+                        .map(|section| {
+                            section
+                                .results
+                                .iter()
+                                .filter_map(WireTrack::reduce)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    Vec::new(),
+                    per_page,
+                )
+            }
+            SearchScope::Albums => {
+                let section = result.albums;
+                let per_page = section.as_ref().and_then(|section| section.per_page);
+
+                (
+                    Vec::new(),
+                    section
+                        .map(|section| {
+                            section
+                                .results
+                                .iter()
+                                .filter_map(WireSearchAlbum::reduce)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    per_page,
+                )
+            }
+            SearchScope::Playlists => {
+                let section = result.playlists;
+                let per_page = section.as_ref().and_then(|section| section.per_page);
+
+                (
+                    Vec::new(),
+                    section
+                        .map(|section| {
+                            section
+                                .results
+                                .iter()
+                                .filter_map(WireSearchPlaylist::reduce)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    per_page,
+                )
+            }
+        };
+
+        Ok(SearchPage {
+            tracks,
+            entities,
+            page,
+            // An absent section carries no `perPage` to read, and it is the
+            // shape the service produces for a query that matched nothing and
+            // for every page past its cap. Any positive value does the same work
+            // here, because the page it describes is empty and `0 < per_page` is
+            // what makes it terminal.
+            per_page: per_page.unwrap_or(ASSUMED_PER_PAGE),
+        })
+    }
+}
+
+impl SearchPage {
+    /// How many results this page carried, whichever kind it holds.
+    ///
+    /// The termination rule is "a page carrying fewer than `per_page` results is
+    /// the last one", and it is the same rule for tracks and for entities — so
+    /// it is asked once here rather than branched on at the call site.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.tracks.len() + self.entities.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -149,19 +286,37 @@ pub(crate) fn encoded_query(text: &str) -> String {
     utf8_percent_encode(text, &QUERY).to_string()
 }
 
+/// The request path, built here rather than by the vendored `SearchOptions`.
+///
+/// `nocorrect=false` keeps the service's spelling correction on, which is what
+/// the vendored builder defaulted to and what a search field is expected to do.
+///
+/// Built as a function so the whole request is assertable offline — no client,
+/// no network, no fixture — which is how the escaping requirement
+/// (`openspec/specs/search/spec.md`) is proved.
+pub(crate) fn search_path(text: &str, scope: SearchScope, page: u32) -> String {
+    format!(
+        "search/?text={}&page={page}&type={}&nocorrect=false",
+        encoded_query(text),
+        scope.item_type()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use yandex_music::api::Endpoint;
-    use yandex_music::api::search::get_search::SearchOptions;
-
+    /// The request the wrapper builds, readable offline — no client, no network,
+    /// no fixture.
+    ///
+    /// These four tests previously read the path out of the vendored
+    /// `SearchOptions` through the public `Endpoint` trait. The wrapper now
+    /// builds the path itself (`design.md` decision 8b), so the *mechanism* they
+    /// assert through has changed while every property they assert is
+    /// unchanged: the same escaping, the same separator count, the same scope
+    /// and the same page.
     fn path_for(text: &str, scope: SearchScope) -> String {
-        let options = SearchOptions::new(encoded_query(text)).item_type(scope.item_type());
-
-        // The trait is public, so the built request is readable offline — no
-        // client, no network, no fixture.
-        Endpoint::path(&options).into_owned()
+        search_path(text, scope, 0)
     }
 
     #[test]
@@ -184,44 +339,41 @@ mod tests {
     fn the_scope_reaches_the_request() {
         assert!(path_for("кино", SearchScope::All).contains("&type=all&"));
         assert!(path_for("кино", SearchScope::Tracks).contains("&type=track&"));
+        assert!(path_for("кино", SearchScope::Albums).contains("&type=album&"));
+        assert!(path_for("кино", SearchScope::Playlists).contains("&type=playlist&"));
     }
 
     /// The page the caller asks for is the page the request carries.
     ///
-    /// The whole defect this change closes was that `SearchOptions::new`
-    /// defaults `page` to `0` and nothing ever moved it, so the parameter was
-    /// built, formatted and sent on every request as a constant. Offline: the
-    /// `Endpoint` trait is public, so the built path is readable without a
-    /// client.
+    /// The defect this originally closed was that `SearchOptions::new` defaults
+    /// `page` to `0` and nothing ever moved it, so the parameter was built,
+    /// formatted and sent on every request as a constant.
     #[test]
     fn the_page_reaches_the_request() {
-        let options = SearchOptions::new(encoded_query("кино"))
-            .page(7)
-            .item_type(SearchScope::All.item_type());
-
-        let path = Endpoint::path(&options).into_owned();
-
+        let path = search_path("кино", SearchScope::All, 7);
         assert!(path.contains("&page=7&"), "{path}");
 
-        // And the default is still the first page, so a caller asking for
-        // page 0 asks for what the wrapper always used to send.
-        let first = SearchOptions::new(encoded_query("кино"))
-            .page(0)
-            .item_type(SearchScope::All.item_type());
-        assert!(Endpoint::path(&first).contains("&page=0&"));
+        let first = search_path("кино", SearchScope::All, 0);
+        assert!(first.contains("&page=0&"), "{first}");
     }
 
-    /// A response with no `tracks` section is an empty page, not an error.
-    ///
-    /// This is the behaviour `unwrap_or_default()` gave before the projection
-    /// grew a type, and it must survive: it is the shape the service returns
-    /// for a query that matched nothing and for every page past its cap, and
-    /// the caller's termination rule reads it as the end rather than a failure.
+    fn response(body: &str) -> SearchResponse {
+        serde_json::from_str(body).expect("the wire model must accept this body")
+    }
+
+    /// A response with no section for the asked-for scope is an empty page, not
+    /// an error. It is the shape the service returns for a query that matched
+    /// nothing and for every page past its cap, and the caller's termination
+    /// rule reads it as the end rather than a failure.
     #[test]
     fn an_absent_section_is_an_empty_page_not_an_error() {
-        let page = SearchPage::from_section(None, 4);
+        let page = response(r#"{"result":{}}"#)
+            .into_page(SearchScope::Tracks, 4)
+            .expect("an absent section is not an error");
 
         assert!(page.tracks.is_empty());
+        assert!(page.entities.is_empty());
+        assert!(page.is_empty());
         assert_eq!(page.page, 4, "the page asked for is echoed back");
 
         // Positive, so the short-page rule reads the empty page as terminal.
@@ -230,11 +382,108 @@ mod tests {
         assert_eq!(page.per_page, ASSUMED_PER_PAGE);
     }
 
-    /// The declared last page is the one the service still answers for, and the
-    /// arithmetic the caller does on it cannot overflow or skip a page.
-    ///
-    /// Pages are zero-based, so `LAST_SEARCH_PAGE` pages *exist* above page 0
-    /// and the reachable depth is one more page than that, times the page size.
+    /// A present section reports its own `perPage`, never the envelope's, which
+    /// the original measurement found `null` for `type=all`.
+    #[test]
+    fn a_present_section_reports_its_own_page_size() {
+        let page = response(
+            r#"{"result":{"perPage":99,"tracks":{"perPage":20,"total":43588,"results":[
+                {"id":"364729","title":"Хмурый","durationMs":180000,
+                 "artists":[{"name":"Aigel"}],"albums":[{"id":9018708}]}
+            ]}}}"#,
+        )
+        .into_page(SearchScope::Tracks, 1)
+        .expect("a present section is not an error");
+
+        assert_eq!(page.per_page, 20, "the envelope's page size was read");
+        assert_eq!(page.page, 1);
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.tracks[0].id, "364729");
+        assert_eq!(page.tracks[0].artists, "Aigel");
+    }
+
+    /// One unreadable row is one row fewer, never a failed search. This is the
+    /// property that makes issuing our own request safer than asking the
+    /// vendored client, whose `BestResult` fails the whole response instead.
+    #[test]
+    fn one_unreadable_row_does_not_fail_the_page() {
+        let page = response(
+            r#"{"result":{"tracks":{"perPage":20,"results":[
+                {"title":"Без id"},
+                {"id":"1","title":"Читается","artists":[{"name":"Aigel"}]}
+            ]}}}"#,
+        )
+        .into_page(SearchScope::Tracks, 0)
+        .expect("an unreadable row is not an error");
+
+        assert_eq!(page.tracks.len(), 1);
+        assert_eq!(page.tracks[0].title, "Читается");
+    }
+
+    /// Albums and playlists reduce to the same `LibraryEntry` the Collection
+    /// tabs draw, so a search result card and a library card are the same card.
+    #[test]
+    fn an_album_scope_answers_entities_and_no_tracks() {
+        let page = response(
+            r#"{"result":{"albums":{"perPage":10,"results":[
+                {"id":12747464,"title":"Пыль","coverUri":"avatars.yandex.net/a/%%",
+                 "artists":[{"name":"Aigel"}]}
+            ]}}}"#,
+        )
+        .into_page(SearchScope::Albums, 0)
+        .expect("not an error");
+
+        assert!(page.tracks.is_empty(), "an album scope answered tracks");
+        assert_eq!(page.entities.len(), 1);
+        assert_eq!(
+            page.entities[0].context,
+            crate::ContextRef::Album { id: 12_747_464 }
+        );
+        assert_eq!(page.entities[0].subtitle.as_deref(), Some("Aigel"));
+        assert_eq!(page.per_page, 10);
+    }
+
+    #[test]
+    fn a_playlist_scope_answers_entities_and_no_tracks() {
+        let page = response(
+            r#"{"result":{"playlists":{"perPage":10,"results":[
+                {"uid":457553308,"kind":5097198,"title":"Аигел и другие","trackCount":20,
+                 "cover":{"uri":"avatars.yandex.net/p/%%"}}
+            ]}}}"#,
+        )
+        .into_page(SearchScope::Playlists, 0)
+        .expect("not an error");
+
+        assert!(page.tracks.is_empty());
+        assert_eq!(
+            page.entities[0].context,
+            crate::ContextRef::Playlist {
+                uid: 457_553_308,
+                kind: 5_097_198,
+            }
+        );
+        assert_eq!(page.entities[0].subtitle.as_deref(), Some("20 треков"));
+    }
+
+    /// A scope reads only its own section, so a response carrying more than one
+    /// cannot leak the wrong kind into a page.
+    #[test]
+    fn a_scope_reads_only_its_own_section() {
+        let body = r#"{"result":{
+            "tracks":{"perPage":20,"results":[{"id":"1","title":"Трек"}]},
+            "albums":{"perPage":10,"results":[{"id":2,"title":"Альбом"}]}
+        }}"#;
+
+        let tracks = response(body).into_page(SearchScope::Tracks, 0).unwrap();
+        assert_eq!(tracks.tracks.len(), 1);
+        assert!(tracks.entities.is_empty());
+
+        let albums = response(body).into_page(SearchScope::Albums, 0).unwrap();
+        assert!(albums.tracks.is_empty());
+        assert_eq!(albums.entities.len(), 1);
+    }
+
+    /// The declared last page is the one the service still answers for.
     #[test]
     fn the_declared_last_page_is_the_measured_reachable_depth() {
         assert_eq!(LAST_SEARCH_PAGE, 99);
@@ -243,28 +492,25 @@ mod tests {
         assert_eq!((LAST_SEARCH_PAGE + 1) * ASSUMED_PER_PAGE, 2000);
 
         // The page after the last one is the one that answers 400, and it is
-        // never requested — `page + 1` on the last page is out of range by
-        // exactly one, which is what the caller's guard tests against.
+        // never requested.
         assert_eq!(LAST_SEARCH_PAGE + 1, 100);
     }
 
-    /// A present section is projected, and its own `perPage` is what comes
-    /// back — never `Search::per_page`, which the measurement found `null` for
-    /// `type=all`. `from_section` takes the section alone, so the envelope's
-    /// field is not merely unread but unreachable.
+    /// The envelope's error wins over its result, so a session that expired
+    /// mid-search is a failure rather than an empty result set.
     #[test]
-    fn a_present_section_reports_its_own_page_size() {
-        let section = SearchResult::<Track> {
-            item_type: Some("track".to_string()),
-            total: 43_588,
-            per_page: 20,
-            order: 0,
-            results: Vec::new(),
-        };
+    fn a_reported_error_is_not_an_empty_result_set() {
+        let response = SearchResponse(Envelope::for_test(
+            None,
+            Some(yandex_music::error::YandexMusicError {
+                name: "session-expired".to_string(),
+                message: None,
+            }),
+        ));
 
-        let page = SearchPage::from_section(Some(section), 1);
-
-        assert_eq!(page.per_page, 20);
-        assert_eq!(page.page, 1);
+        assert!(matches!(
+            response.into_page(SearchScope::Tracks, 0),
+            Err(ApiError::Expired)
+        ));
     }
 }

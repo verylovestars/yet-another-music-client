@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
-use gpui::{Context, Entity, Task};
+use gpui::{ClipboardItem, Context, Entity, Task};
 #[cfg(test)]
 use ymapi::ContextDetail;
 use ymapi::{ContextRef, YMApi};
 
-use crate::model::DetailState;
-use crate::viewmodel::{PlayerVm, SessionVm};
+use crate::model::{DetailState, seed_from_clock, shuffled};
+use crate::viewmodel::{LINK_COPIED, PlayerVm, SessionVm};
 
 /// The playlist screen's fetch state.
 ///
@@ -26,6 +26,13 @@ pub struct PlaylistVm {
     /// Retained: dropping a `Task` cancels the work mid-flight, which is exactly
     /// what a second arrival needs.
     task: Option<Task<()>>,
+    /// What the last menu action left to say, if anything.
+    ///
+    /// One line beside the hero's controls rather than a surface of its own, for
+    /// the reason Collection's `notice` is one line above its list: «Поделиться»
+    /// changes nothing the user can see, so the only thing that distinguishes it
+    /// from a control that does nothing is saying it happened.
+    notice: Option<&'static str>,
 }
 
 impl PlaylistVm {
@@ -36,6 +43,7 @@ impl PlaylistVm {
             query: String::new(),
             player,
             task: None,
+            notice: None,
         }
     }
 
@@ -55,6 +63,10 @@ impl PlaylistVm {
 
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    pub fn notice(&self) -> Option<&'static str> {
+        self.notice
     }
 
     // --- Commands ---------------------------------------------------------
@@ -78,6 +90,9 @@ impl PlaylistVm {
         self.context = Some(context);
         self.detail = DetailState::Loading;
         self.query.clear();
+        // A notice is about the entity that was showing, and this is another
+        // one.
+        self.notice = None;
         cx.notify();
 
         let token = SessionVm::global(cx).read(cx).account_token();
@@ -134,6 +149,8 @@ impl PlaylistVm {
             return;
         };
 
+        self.notice = None;
+
         let ids: Rc<[String]> = detail
             .tracks
             .iter()
@@ -152,6 +169,69 @@ impl PlaylistVm {
     /// Command: play the entity from its first track.
     pub fn play_all(&mut self, cx: &mut Context<Self>) {
         self.play_from(0, cx);
+    }
+
+    /// Command: «Перемешать» — the same full track list, in an order the user
+    /// did not choose.
+    ///
+    /// The full list for [`PlaylistVm::play_from`]'s reason: the filter narrows
+    /// what is visible, not what is queued. Shuffling what happens to be typed
+    /// into a filter field would be a different feature.
+    pub fn shuffle_all(&mut self, cx: &mut Context<Self>) {
+        let ids = self.queue_ids();
+
+        if ids.is_empty() {
+            return;
+        }
+
+        // A notice describes the action that raised it, and this is another one.
+        // Left standing, «Ссылка скопирована» would sit beside the controls
+        // through every later action as though it were about that one.
+        self.notice = None;
+
+        self.player.update(cx, |player, cx| {
+            player.play_queue(shuffled(&ids, seed_from_clock()).into(), 0, cx)
+        });
+    }
+
+    /// Command: «Слушать далее» — this entity queued after the current track,
+    /// in its own order, starting nothing.
+    pub fn play_next_all(&mut self, cx: &mut Context<Self>) {
+        let Some(detail) = self.detail.detail() else {
+            return;
+        };
+
+        let tracks = detail.tracks.clone();
+        self.notice = None;
+
+        self.player
+            .update(cx, |player, cx| player.play_next_all(tracks, cx));
+    }
+
+    /// Command: «Поделиться» — this entity's public address on the clipboard.
+    ///
+    /// Answers whether there was an entity to share, so the view can raise its
+    /// notice on the one path where something happened. A screen with nothing
+    /// loaded draws no «⋯» at all, so the `false` arm is unreachable from the
+    /// interface and exists so this is a total function rather than a panic
+    /// waiting for a fifth caller.
+    pub fn share(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(context) = self.context else {
+            return false;
+        };
+
+        cx.write_to_clipboard(ClipboardItem::new_string(ymapi::share_url(context)));
+        self.notice = Some(LINK_COPIED);
+        cx.notify();
+        true
+    }
+
+    /// The entity's full ordered id list, empty when nothing is loaded.
+    fn queue_ids(&self) -> Vec<String> {
+        self.detail
+            .detail()
+            .map(|detail| detail.tracks.iter().map(|track| track.id.clone()).collect())
+            .unwrap_or_default()
     }
 }
 

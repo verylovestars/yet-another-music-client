@@ -16,8 +16,8 @@ use cover::{CoverCache, LiveCoverSource};
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
-    AppVm, CollectionVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm, RouteChanged,
-    SessionVm, ThemeVm,
+    AppVm, CollectionVm, LikesVm, LiveBackend, LiveLibrary, LiveLikes, PlayerVm, PreferencesVm,
+    RouteChanged, SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Playlist, Search, Settings};
 
@@ -127,7 +127,7 @@ struct AppLayout {
 impl AppLayout {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let app_vm = cx.new(|_| AppVm::new());
-        let collection_vm = cx.new(|_| CollectionVm::new());
+        let collection_vm = cx.new(|_| CollectionVm::new(Rc::new(LiveLibrary)));
         // One engine per run, injected rather than global: it is not observable
         // state, and a global would be reachable from surfaces that have no
         // business making sound. The output device is not opened here — the
@@ -242,7 +242,7 @@ impl AppLayout {
             collection: cx.new(|cx| {
                 Collection::new(collection_vm, player_vm.clone(), app_vm.clone(), window, cx)
             }),
-            search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
+            search: cx.new(|cx| Search::new(app_vm.clone(), player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
             app: app_vm,

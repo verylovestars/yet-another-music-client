@@ -2,20 +2,20 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Point, Render, SharedString, Size, StatefulInteractiveElement, Styled,
-    Window, div, img, px, size, svg,
+    AnyElement, AppContext as _, Context, Corner, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Size,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, img, px, size, svg,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, EmptyState, PageContainer, PageContent,
-    PageHeader, PillButton, SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, ContextMenu, EmptyState, PageContainer,
+    PageContent, PageHeader, PillButton, SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
     TrailingControl, TypeScaleExt as _, theme,
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
-use super::{TrackMenuContext, TrackMenuState, track_menu_items};
+use super::{EntityMenuActions, MenuState, TrackMenuContext, entity_menu_items, track_menu_items};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{LikedTracks, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
@@ -67,6 +67,14 @@ const FILTER_RADIUS: Pixels = px(18.);
 /// Action pill radius (design: 17, half of the 34 px pill).
 const PILL_RADIUS: Pixels = px(17.);
 
+/// The hero's «⋯», 34 px (`Board - Collection Hover States`, state 3).
+const HERO_MORE: Pixels = px(34.);
+
+/// The key the hero's own menu is open under. A constant rather than a formatted
+/// id because there is exactly one hero on the screen; a row's key is its track,
+/// and this is not a row.
+const HERO_MENU: &str = "playlist-hero";
+
 /// Item 0's height: the hero, the gap, the filter field, and the gap before the
 /// first row. Both children have declared heights, so this is exact rather than
 /// an estimate that would drift as copy changes.
@@ -83,7 +91,7 @@ pub struct Playlist {
     /// The focus an open row menu takes, so Escape reaches it.
     menu_focus: FocusHandle,
     /// Which row's context menu is open.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter's editing buffer. A `gpui_component` entity, not a ViewModel:
     /// the query it produces is forwarded to a command, which is what the rest of
     /// the screen renders from.
@@ -161,7 +169,7 @@ impl Playlist {
             vm,
             app,
             player,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll: VirtualListScrollHandle::new(),
@@ -176,6 +184,12 @@ impl Playlist {
         // the previous entity would hide most of this one on arrival.
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
+        // And the menu. An arrival that came from a press elsewhere has already
+        // dismissed it — the press landed outside the popup — but an arrival is
+        // not always a press: `back`, and any route change made from a keystroke,
+        // reach here with the menu still open, pointing at the entity that just
+        // left and holding focus in a popup the new hero never drew.
+        self.menu.close_after_action(window, cx);
         self.scroll.set_offset(Point::default());
         self.vm.update(cx, |vm, cx| vm.open(context, cx));
     }
@@ -419,8 +433,14 @@ impl Playlist {
             .on_menu(cx.listener(move |this, _, window, cx| {
                 this.toggle_menu(menu_row.clone(), window, cx);
             }))
-            .on_menu_dismiss(move |window, cx| {
-                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            .on_menu_dismiss({
+                let view = view.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+                }
+            })
+            .on_menu_activated(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
             })
             .menu_focus(menu_focus);
 
@@ -490,6 +510,134 @@ impl Playlist {
     /// Takes the window because opening moves focus to the popup: Escape is
     /// dispatched from the focused element outwards, and a row inside a
     /// windowed list is not on that path otherwise.
+    /// The hero's «⋯» and the menu it opens (design: `Board - Collection Hover
+    /// States` state 3, `Board - Context Menus` state 3).
+    ///
+    /// Three actions, not the design's seven: «Скачать» has no offline
+    /// subsystem behind it, «Добавить в плейлист» has no picker, «Не
+    /// рекомендовать» has no model for a container, and this screen never learns
+    /// whether the account likes the entity — `ContextDetail` does not say — so
+    /// it offers no library item either. The rest of the boards' items are
+    /// absent rather than inert.
+    fn hero_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = theme::tokens(cx);
+        let key = SharedString::from(HERO_MENU);
+        let open = self.menu.is_open(&key);
+        let toggle_key = key.clone();
+        let dismiss_key = key.clone();
+        let view = cx.entity();
+
+        let action = |run: fn(&mut PlaylistVm, &mut Context<PlaylistVm>)| {
+            let vm = self.vm.clone();
+            Rc::new(move |cx: &mut gpui::App| {
+                vm.update(cx, run);
+            }) as Rc<dyn Fn(&mut gpui::App)>
+        };
+
+        let items = entity_menu_items(
+            HERO_MENU,
+            EntityMenuActions {
+                play_next: action(PlaylistVm::play_next_all),
+                shuffle: action(PlaylistVm::shuffle_all),
+                share: action(|vm, cx| {
+                    vm.share(cx);
+                }),
+                unlike: None,
+            },
+        );
+
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .id("playlist-hero-more")
+                    .debug_selector(|| "playlist-hero-more".to_string())
+                    .flex_none()
+                    .size(HERO_MORE)
+                    .rounded(HERO_MORE / 2.)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // Raised while the menu is open, and raised on hover: the
+                    // control has to stay visibly *the* control the popup came
+                    // from once the pointer has left it for the items.
+                    .bg(if open {
+                        tokens.surface_raise
+                    } else {
+                        tokens.bg_sunken
+                    })
+                    .hover(|this| this.bg(tokens.surface_raise))
+                    .cursor_pointer()
+                    .child(
+                        svg()
+                            .path(AppIcon::Ellipsis.path())
+                            .size(px(16.))
+                            .flex_none()
+                            .text_color(if open {
+                                tokens.text_primary
+                            } else {
+                                tokens.text_secondary
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_menu(toggle_key.clone(), window, cx);
+                    })),
+            )
+            .when(open && !items.is_empty(), |this| {
+                let menu_focus = self.menu_focus.clone();
+
+                this.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .w(px(0.))
+                        .h(px(0.))
+                        .child(
+                            deferred(
+                                anchored()
+                                    .anchor(Corner::TopRight)
+                                    .snap_to_window_with_margin(theme::SPACE_S)
+                                    .child(
+                                        div()
+                                            .track_focus(&menu_focus)
+                                            .on_mouse_down_out({
+                                                let view = view.clone();
+                                                let key = dismiss_key.clone();
+                                                move |_, window, cx| {
+                                                    view.update(cx, |this, cx| {
+                                                        this.close_menu(&key, window, cx);
+                                                    });
+                                                }
+                                            })
+                                            .on_key_down(move |event, window, cx| {
+                                                if event.keystroke.key == "escape" {
+                                                    view.update(cx, |this, cx| {
+                                                        this.close_menu(&dismiss_key, window, cx);
+                                                    });
+                                                }
+                                            })
+                                            .debug_selector(|| "playlist-hero-menu".to_string())
+                                            .child(ContextMenu::new(items).on_activate({
+                                                let view = cx.entity();
+                                                Rc::new(
+                                                move |window: &mut Window, cx: &mut gpui::App| {
+                                                    view.update(cx, |this, cx| {
+                                                        this.close_menu_after_action(window, cx);
+                                                    });
+                                                },
+                                            )
+                                            })),
+                                    ),
+                            )
+                            .with_priority(1),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
     fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.menu_focus.clone();
         if self.menu.toggle_focused(row, &focus, window, cx) {
@@ -502,6 +650,27 @@ impl Playlist {
         if self.menu.close_row(row, window, cx) {
             cx.notify();
         }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Whether the hero's own menu is open.
+    ///
+    /// Test-only. The painted popup is not a reliable witness here: a toggle
+    /// that answers "nothing changed" — which is exactly what a press on an open
+    /// menu's own trigger does, having already been dismissed by that press —
+    /// schedules no frame, so the last drawn frame still holds the popup.
+    #[cfg(test)]
+    pub(crate) fn hero_menu_is_open(&self) -> bool {
+        self.menu.is_open(&SharedString::from(HERO_MENU))
     }
 
     /// The hero and the filter field: item 0 of the list, so both scroll away
@@ -630,11 +799,15 @@ impl Playlist {
                                                 play_vm.update(cx, |vm, cx| vm.play_all(cx));
                                             })),
                                     )
-                                    // The like count is *data*, not a control:
-                                    // no playlist-like endpoint is wrapped, so
-                                    // there is no cursor and no hover — a
-                                    // control is clickable exactly when it does
-                                    // something.
+                                    // The like count is *data*, not a control.
+                                    // The endpoint behind it is wrapped now, but
+                                    // `ContextDetail` never says whether *this*
+                                    // account likes the entity, so a heart here
+                                    // would be drawing a state nobody knows —
+                                    // the same rule that keeps the card's heart
+                                    // off Home and Search. No cursor and no
+                                    // hover: a control is clickable exactly when
+                                    // it does something.
                                     .when_some(detail.likes, |this, likes| {
                                         this.child(
                                             h_flex()
@@ -658,6 +831,20 @@ impl Playlist {
                                                         .text_color(tokens.text_secondary)
                                                         .child(SharedString::from(grouped(likes))),
                                                 ),
+                                        )
+                                    })
+                                    .child(self.hero_menu(cx))
+                                    // What «Поделиться» left to say, beside the
+                                    // controls rather than under them: the
+                                    // hero's height is declared as item 0 of a
+                                    // windowed list, and a line that appeared
+                                    // below would have to be declared with it.
+                                    .when_some(self.vm.read(cx).notice(), |this, notice| {
+                                        this.child(
+                                            div()
+                                                .type_scale(theme::TEXT_SMALL)
+                                                .text_color(tokens.text_tertiary)
+                                                .child(notice),
                                         )
                                     }),
                             ),

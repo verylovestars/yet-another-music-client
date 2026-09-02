@@ -1,5 +1,8 @@
 mod track_menu;
-pub use track_menu::{TrackMenuContext, TrackMenuState, track_menu_items};
+pub use track_menu::{MenuState, TrackMenuContext, track_menu_items};
+
+mod entity_menu;
+pub use entity_menu::{EntityMenuActions, entity_menu_items};
 #[cfg(test)]
 pub(crate) fn track_menu_copy() -> &'static [&'static str] {
     track_menu::COPY

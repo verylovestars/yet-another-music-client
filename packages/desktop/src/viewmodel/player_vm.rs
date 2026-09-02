@@ -211,6 +211,23 @@ impl PlayerVm {
         Rc::clone(&self.queue_tracks)
     }
 
+    /// The queue's ids, current one first — what is playing followed by what is
+    /// coming.
+    ///
+    /// Test-only, and named so. The app draws `queue()`, which is metadata
+    /// fetched in pages; the ids are what an insertion actually rearranged, and
+    /// asserting on order is the only way to catch a queue that came out
+    /// backwards.
+    #[cfg(test)]
+    pub fn queue_ids_for_test(&self) -> Vec<String> {
+        self.queue
+            .current_id()
+            .into_iter()
+            .map(str::to_string)
+            .chain(self.queue.upcoming().iter().cloned())
+            .collect()
+    }
+
     /// How many ids are queued after the current one, known metadata or not.
     pub fn upcoming_count(&self) -> usize {
         self.queue.upcoming().len()
@@ -435,6 +452,37 @@ impl PlayerVm {
             return;
         }
 
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+    }
+
+    /// Command: queue a whole entity immediately after the track playing.
+    ///
+    /// A card's «Слушать далее». The plural of [`PlayerVm::play_next`] rather
+    /// than a loop over it, because each singular insertion lands directly
+    /// after the current entry and a loop would queue the album backwards —
+    /// `Queue::insert_all_next` says the same thing from the other side.
+    ///
+    /// The empty-queue case falls back to *starting* the entity, exactly as the
+    /// singular form does: nothing is playing, so there is no current entry for
+    /// these to be next after, and a menu item that reports success while
+    /// changing nothing is the defect this codebase keeps removing.
+    pub fn play_next_all(&mut self, tracks: Vec<TrackSummary>, cx: &mut Context<Self>) {
+        if tracks.is_empty() {
+            return;
+        }
+
+        let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+
+        if !self.queue.insert_all_next(&ids) {
+            self.play_queue(Rc::from(ids), 0, cx);
+            return;
+        }
+
+        // Dropped rather than patched, for the reason `play_next` gives: the
+        // panel's metadata is a cache of `upcoming()` fetched in pages, and an
+        // insertion in the middle invalidates every entry after it.
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
         cx.notify();

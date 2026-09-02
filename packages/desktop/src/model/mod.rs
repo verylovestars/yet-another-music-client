@@ -5,6 +5,8 @@
 //! `App`, `Window` or `Context` — see the tests beside each type.
 
 mod collection;
+mod entity_play;
+mod entries;
 mod home;
 mod library;
 mod likes;
@@ -20,10 +22,13 @@ mod search;
 mod search_history;
 mod search_scope;
 mod session;
+mod shuffle;
 mod theme;
 mod track_count;
 
 pub use collection::CollectionTab;
+pub use entity_play::EntityPlay;
+pub use entries::{LibraryEntries, rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 pub use likes::{LikedTracks, RemovedLike};
@@ -43,5 +48,6 @@ pub use search_history::{QUERY_SUBTITLE, TRACK_SUBTITLE};
 pub use search_history::{SearchHistory, SearchHistoryEntry, SearchHistoryStore};
 pub use search_scope::SearchScope;
 pub use session::{Account, Identity, Session, SignIn};
+pub use shuffle::{seed_from_clock, shuffled};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;

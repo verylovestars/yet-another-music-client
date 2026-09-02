@@ -121,6 +121,29 @@ impl Queue {
         true
     }
 
+    /// Put `ids` immediately after the current entry, in the order given.
+    ///
+    /// The plural form of [`Queue::insert_next`], and not a loop over it: each
+    /// single insertion lands directly after the current entry, so a loop would
+    /// queue an album backwards. A card's «Слушать далее» hands over a whole
+    /// entity, and the order it was handed over in is the order the entity is
+    /// meant to be heard in.
+    ///
+    /// Refused for an empty queue for the same reason the singular form is, and
+    /// for an empty `ids` because there is nothing to insert and reporting a
+    /// change that did not happen would make the caller drop its queue cache.
+    pub fn insert_all_next(&mut self, ids: &[String]) -> bool {
+        if self.is_empty() || ids.is_empty() {
+            return false;
+        }
+
+        let at = self.index + 1;
+        let mut queued = self.ids.to_vec();
+        queued.splice(at..at, ids.iter().cloned());
+        self.ids = Rc::from(queued);
+        true
+    }
+
     /// Move to `index` and hand back the id there.
     pub fn go_to(&mut self, index: usize) -> Option<&str> {
         if index >= self.len() {
@@ -148,6 +171,29 @@ mod tests {
         assert_eq!(queue.index(), 0);
         assert_eq!(queue.upcoming(), ["x", "b", "c"]);
         assert_eq!(queue.len(), 4);
+    }
+
+    /// The reason the plural form exists at all: a loop over the singular form
+    /// puts each track directly after the current one, which plays the entity
+    /// back to front.
+    #[test]
+    fn a_whole_entity_is_inserted_in_the_order_it_was_given() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into()]), 0).expect("a queue of two");
+
+        assert!(queue.insert_all_next(&["x".into(), "y".into(), "z".into()]));
+
+        assert_eq!(queue.current_id(), Some("a"));
+        assert_eq!(queue.upcoming(), ["x", "y", "z", "b"]);
+    }
+
+    /// Nothing to insert is not a change, and a caller told otherwise drops a
+    /// queue cache it did not need to drop.
+    #[test]
+    fn inserting_nothing_reports_no_change() {
+        let mut queue = Queue::new(Rc::from(["a".into()]), 0).expect("a queue of one");
+
+        assert!(!queue.insert_all_next(&[]));
+        assert_eq!(queue.len(), 1);
     }
 
     /// Inserting behind a later entry inserts behind *that* entry, not at the

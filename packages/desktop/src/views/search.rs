@@ -17,10 +17,12 @@ use ymapi::{CoverSize, TrackSummary};
 
 // The failure detail is shared: the remedy is the same on every surface that
 // can fail, so `copy.rs` owns the sentence and this view names it locally.
-use super::{TrackMenuContext, TrackMenuState, track_menu_items};
+use super::{MenuState, TrackMenuContext, track_menu_items};
 use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
-use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
-use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
+use crate::model::{self, MoreState, Route, SearchHistoryEntry, SearchHistoryStore, SearchState};
+use crate::viewmodel::{
+    AppVm, LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm,
+};
 use crate::windowed::{ItemSizes, reached_end};
 
 /// Copy the design draws.
@@ -76,6 +78,14 @@ const POPULAR_CARD_WIDTH: gpui::Pixels = px(140.);
 
 /// Gap between the six cards (design §11).
 const POPULAR_GAP: gpui::Pixels = px(19.);
+
+/// Album and playlist results are laid out as the same six-across grid the
+/// discovery cards use, at the same width and gap: a result card and a
+/// `"Часто ищут"` card are the same card, and a user's eye should not have to
+/// re-learn the row when the chip changes.
+const ENTITIES_PER_ROW: usize = 6;
+const ENTITY_GAP: gpui::Pixels = POPULAR_GAP;
+const ENTITY_ROW_GAP: gpui::Pixels = px(24.);
 
 /// Gap between the type chips (design §11).
 ///
@@ -144,10 +154,14 @@ type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
 /// the ViewModel.
 pub struct Search {
     vm: Entity<SearchVm>,
+    /// Where an activated album or playlist result goes. Held rather than
+    /// reached for, exactly as `Collection` holds it: "what does opening an
+    /// entity mean" is one answer, and two navigators would be two.
+    app: Entity<AppVm>,
     /// The focus an open row menu takes, so Escape reaches it.
     menu_focus: FocusHandle,
     /// Which result row's context menu is open.
-    menu: TrackMenuState,
+    menu: MenuState,
     history: Entity<SearchHistoryVm>,
     input: Entity<InputState>,
     /// Where an activated result goes. Search does not decide what playing
@@ -185,8 +199,14 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn new(player: Entity<PlayerVm>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        app: Entity<AppVm>,
+        player: Entity<PlayerVm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::build(
+            app,
             player,
             SearchBackend::live(),
             SearchHistoryStore::new(),
@@ -202,16 +222,18 @@ impl Search {
     /// `search-history.json`.
     #[cfg(test)]
     pub(crate) fn with_parts(
+        app: Entity<AppVm>,
         player: Entity<PlayerVm>,
         backend: SearchBackend,
         store: SearchHistoryStore,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(player, backend, store, window, cx)
+        Self::build(app, player, backend, store, window, cx)
     }
 
     fn build(
+        app: Entity<AppVm>,
         player: Entity<PlayerVm>,
         backend: SearchBackend,
         store: SearchHistoryStore,
@@ -267,9 +289,10 @@ impl Search {
         });
 
         Self {
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             vm,
+            app,
             history,
             input,
             player,
@@ -392,11 +415,20 @@ impl Search {
                     .push(SkeletonList::new("search-skeleton", SKELETON_ROWS).into_any_element());
             }
 
-            // Unreachable in practice: `render` routes the results state to the
-            // windowed body before this is called, because a list whose length
-            // a service response decides may not be built in full. Stated as an
-            // empty arm rather than `unreachable!()` — a panic in `render` takes
-            // the window down, and an empty body is a screen someone can report.
+            // Entity results are drawn here rather than in the windowed body:
+            // that list is told a track row's height per item, and cards are
+            // not track rows. `body_form` sends this state to the column form
+            // for exactly that reason, so the two agree.
+            SearchState::Results { ref entities, .. } if !entities.is_empty() => {
+                children.push(entity_results(entities, cx));
+            }
+
+            // Track results are unreachable here in practice: `render` routes
+            // them to the windowed body before this is called, because a list
+            // whose length a service response decides may not be built in full.
+            // Stated as an empty arm rather than `unreachable!()` — a panic in
+            // `render` takes the window down, and an empty body is a screen
+            // someone can report.
             SearchState::Results { .. } => {}
 
             // Nothing matched, which is not a failure: the `search-x` icon and
@@ -765,8 +797,14 @@ impl Search {
                 let row = menu_row.clone();
                 toggle_view.update(cx, |this, cx| this.toggle_menu(row, window, cx));
             })
-            .on_menu_dismiss(move |window, cx| {
-                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            .on_menu_dismiss({
+                let view = view.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+                }
+            })
+            .on_menu_activated(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
             })
             .menu_focus(menu_focus)
             .artist(track.artists.clone())
@@ -838,6 +876,16 @@ impl Search {
     fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.menu_focus.clone();
         if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
             cx.notify();
         }
     }
@@ -1037,8 +1085,67 @@ pub(crate) enum BodyForm {
     Framed,
 }
 
+/// Album or playlist results, as rows of cards.
+///
+/// The card's anatomy, its states and its intents are `entity-card`'s and are
+/// not restated here. These carry **no** provisional treatment: they are the
+/// user's real results, not the designed placeholder content `"Часто ищут"`
+/// draws — and they carry no play intent either, because search has no queue of
+/// its own to hand the player and opening the entity is where playing one is
+/// decided.
+fn entity_results(entities: &[ymapi::LibraryEntry], cx: &mut Context<Search>) -> AnyElement {
+    v_flex()
+        .w_full()
+        .gap(ENTITY_ROW_GAP)
+        .children(
+            entities
+                .chunks(ENTITIES_PER_ROW)
+                .enumerate()
+                .map(|(row, chunk)| {
+                    h_flex()
+                        .id(SharedString::from(format!("search-entity-row-{row}")))
+                        .w_full()
+                        .items_start()
+                        .justify_start()
+                        .gap(ENTITY_GAP)
+                        .children(chunk.iter().map(|entry| entity_card(entry, cx)))
+                }),
+        )
+        .into_any_element()
+}
+
+fn entity_card(entry: &ymapi::LibraryEntry, cx: &mut Context<Search>) -> AnyElement {
+    let context = entry.context;
+
+    ShelfCard::new(
+        // Keyed by identity with a Search-specific prefix, so the same playlist
+        // drawn here and in Collection does not share hover state with itself.
+        SharedString::from(format!("search-{}", context.element_key())),
+        entry.title.clone(),
+    )
+    .subtitle(entry.subtitle.clone())
+    .width(POPULAR_CARD_WIDTH)
+    .cover(
+        entry
+            .cover_uri
+            .as_deref()
+            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+    )
+    .on_activate(cx.listener(move |this, _, _, cx| {
+        this.app
+            .update(cx, |app, cx| app.navigate(Route::Context(context), cx));
+    }))
+    .into_any_element()
+}
+
 pub(crate) fn body_form(state: &SearchState) -> BodyForm {
     match state {
+        // Entity results are cards, and the windowed list is a *track* list: it
+        // is told `TRACK_ROW_HEIGHT` per item, so handing it rows of cards would
+        // corrupt the scroll extent with no panic and no warning. A page of
+        // cards is at most a page of results, which is the same bound the track
+        // list is un-windowed against on the other surfaces.
+        SearchState::Results { entities, .. } if !entities.is_empty() => BodyForm::Column,
         SearchState::Results { .. } => BodyForm::Framed,
         SearchState::Idle
         | SearchState::Pending
