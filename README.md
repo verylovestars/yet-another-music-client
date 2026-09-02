@@ -22,6 +22,43 @@ your_project/
 cargo run -p desktop
 ```
 
+## Running a downloaded build
+
+CI publishes one artifact per platform:
+
+- macOS: `YaMusic.app` inside `yet-another-music-client-macOS-ARM64.zip`
+- Windows: `yet-another-music-client-Windows-X64.exe`
+- Linux: `yet-another-music-client-Linux-X64`
+
+### macOS
+
+The bundle carries only an ad-hoc signature, not a Developer ID, and is not
+notarized. macOS quarantines anything downloaded from a browser, so the first
+launch is refused with "cannot be opened because the developer cannot be
+verified". Unzip, then strip the quarantine flag:
+
+```bash
+xattr -cr YaMusic.app
+```
+
+If you would rather re-sign it yourself, an ad-hoc signature is enough:
+
+```bash
+codesign --force --deep --sign - YaMusic.app
+```
+
+The first sign-in stores the session token in the login keychain. macOS then
+asks whether the app may read that item the next time it starts. Choose
+**Always Allow**: the keychain remembers the choice for this signature, so the
+prompt does not come back until you replace the bundle with a new build, which
+carries a new signature.
+
+### Windows
+
+The executable is unsigned, so SmartScreen shows "Windows protected your PC" on
+first launch. Choose **More info**, then **Run anyway**. Release builds open no
+console window.
+
 ## Crates
 
 ### `desktop`

@@ -1691,8 +1691,15 @@ mod tests {
     fn the_real_bundled_asset_bytes_decode_and_pin_and_survive_cover_pressure(
         cx: &mut TestAppContext,
     ) {
-        // Both names `ui::Avatar` draws, from `avatar.rs:17-18`.
-        const BUNDLED: [&str; 2] = ["images/default-avatar.webp", "images/plus.svg"];
+        // Both names `ui::Avatar` draws, from `avatar.rs:17-18`, plus the
+        // gradient app mark `ui::Navbar` draws through `img()` — an svg with
+        // `<linearGradient>` is the one shape the alpha-mask `svg()` path never
+        // exercised, so it needs its own proof that the image loader decodes it.
+        const BUNDLED: [&str; 3] = [
+            "images/default-avatar.webp",
+            "images/plus.svg",
+            "images/app-icon.svg",
+        ];
 
         // Written out and read back as files because `Resource::Path` is the only
         // arm a headless app can resolve. The extension is left off deliberately:

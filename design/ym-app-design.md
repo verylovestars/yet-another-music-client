@@ -86,7 +86,7 @@ Screen  1100×720, fill bg-shell, v_flex gap 10, padding [10,10,10,7], clip
 ├─ Body  h_flex gap 10, fill both axes
 │  ├─ NavRail  w 72, v_flex, padding [42,0,14,0], items center, justify space_between
 │  │  ├─ Rail Top  v_flex gap 26, items center
-│  │  │  ├─ Logo  icon audio-waveform 28×28, fill logo
+│  │  │  ├─ Logo  image images/app-icon.svg 28×28 (full-colour mark, not tinted)
 │  │  │  └─ Links  v_flex gap 6  → NavRailItem ×4
 │  │  └─ Avatar  32×32, radius 16, fill logo, centred initials "АК" 12/600
 │  └─ Content Card  fills, radius-xl 14, fill bg-surface, 1px border-hairline, clip

@@ -2,13 +2,22 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, RenderOnce, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
+    px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, theme};
 
+/// The app icon mark drawn at the top of the rail (design §2).
+///
+/// A full-colour SVG with gradients, so it goes through `img()` rather than
+/// `svg()`: the latter is an alpha mask tinted by `text_color`, which would
+/// flatten the mark to a single colour.
+const APP_ICON: &str = "images/app-icon.svg";
+/// Logo size (design §2).
+const LOGO_SIZE: gpui::Pixels = px(28.);
 /// Gap between the logo and the destination list (design §2).
 const LOGO_GAP: gpui::Pixels = px(26.);
 /// Gap between destinations (design §2).
@@ -59,9 +68,7 @@ impl ParentElement for Navbar {
 }
 
 impl RenderOnce for Navbar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let tokens = theme::tokens(cx);
-
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         v_flex()
             .flex_none()
             .w(theme::NAVBAR_WIDTH)
@@ -76,13 +83,9 @@ impl RenderOnce for Navbar {
                     .items_center()
                     .gap(LOGO_GAP)
                     .child(
-                        // `svg()` is an alpha mask tinted by the element's own
-                        // computed text colour, so the tint goes here; an svg
-                        // that inherits nothing paints nothing.
-                        svg()
-                            .path(AppIcon::AudioWaveform.path())
-                            .size(px(28.))
-                            .text_color(tokens.logo),
+                        img(APP_ICON)
+                            .size(LOGO_SIZE)
+                            .object_fit(ObjectFit::Contain),
                     )
                     .child(
                         v_flex()

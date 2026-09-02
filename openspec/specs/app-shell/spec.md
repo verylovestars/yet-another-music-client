@@ -64,14 +64,14 @@ The shell SHALL place the player bar in a full-width row of exactly `70` px belo
 
 ### Requirement: Nav rail composition and metrics
 
-The nav rail SHALL be `72` px wide with padding `[42,0,14,0]`, its children centred horizontally and distributed so that the destination group sits at the top and the account avatar at the bottom. The top group SHALL hold the `audio-waveform` logo at 28×28 in `logo`, then the destination items in a vertical stack with gap `6`, separated from the logo by `26`.
+The nav rail SHALL be `72` px wide with padding `[42,0,14,0]`, its children centred horizontally and distributed so that the destination group sits at the top and the account avatar at the bottom. The top group SHALL hold the app icon mark (`images/app-icon.svg`, drawn as a full-colour image rather than a tinted icon) at 28×28, then the destination items in a vertical stack with gap `6`, separated from the logo by `26`.
 
 #### Scenario: Rail renders the designed layout
 
 - **WHEN** the shell renders
 - **THEN** the rail is `72` px wide
 - **AND** it insets its children by `42` at the top and `14` at the bottom
-- **AND** the `audio-waveform` logo is drawn at 28×28 in `logo` at the top of the rail
+- **AND** the app icon mark is drawn as a full-colour image at 28×28 at the top of the rail
 - **AND** the destination items follow the logo after `26`, separated from each other by `6`
 - **AND** the account avatar is pinned to the bottom of the rail
 

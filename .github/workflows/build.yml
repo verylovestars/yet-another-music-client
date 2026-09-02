@@ -44,19 +44,58 @@ jobs:
       - name: Build desktop application
         run: cargo build --locked --release --package desktop
 
-      - name: Package binary
-        if: runner.os != 'Windows'
-        shell: bash
+      - name: Package Linux binary
+        if: runner.os == 'Linux'
         run: |
           mkdir dist
           cp target/release/desktop dist/yet-another-music-client-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Package Windows binary
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Package macOS application bundle
+        if: runner.os == 'macOS'
+        env:
+          APP: YaMusic.app
         run: |
-          New-Item -ItemType Directory -Path dist
-          Copy-Item target/release/desktop.exe dist/yet-another-music-client-${{ runner.os }}-${{ runner.arch }}.exe
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/release/desktop "$APP/Contents/MacOS/YaMusic"
+          cp packages/desktop/assets/YaMusic.icns "$APP/Contents/Resources/YaMusic.icns"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>YaMusic</string>
+            <key>CFBundleDisplayName</key>
+            <string>YaMusic</string>
+            <key>CFBundleIdentifier</key>
+            <string>dev.lovestars.music</string>
+            <key>CFBundleVersion</key>
+            <string>0.1.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>0.1.0</string>
+            <key>CFBundleExecutable</key>
+            <string>YaMusic</string>
+            <key>CFBundleIconFile</key>
+            <string>YaMusic</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSSupportsAutomaticGraphicsSwitching</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          # Ad-hoc signature: unsigned bundles are killed on launch on Apple
+          # silicon. Users still strip quarantine themselves, see README.
+          codesign --force --deep --sign - "$APP"
+          mkdir dist
+          # ditto keeps bundle structure and resource forks; plain zip does not.
+          ditto -c -k --keepParent "$APP" dist/yet-another-music-client-${{ runner.os }}-${{ runner.arch }}.zip
 
       - name: Upload build
         uses: actions/upload-artifact@v4
