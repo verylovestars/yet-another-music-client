@@ -6,7 +6,7 @@
 //! five chances for the menus to disagree about what a track offers.
 
 use gpui::{Entity, FocusHandle, SharedString, Window};
-use ui::{AppIcon, TrackMenuItem};
+use ui::{AppIcon, MenuItem};
 use ymapi::{ContextRef, TrackSummary};
 
 use crate::model::Route;
@@ -227,7 +227,7 @@ pub fn track_menu_items(
     row_id: &str,
     track: &TrackSummary,
     context: TrackMenuContext<'_>,
-) -> Vec<TrackMenuItem> {
+) -> Vec<MenuItem> {
     let mut items = Vec::new();
 
     // Group 1. Offered under exactly the condition the row's own heart is, so a
@@ -238,7 +238,7 @@ pub fn track_menu_items(
             ("dislike", DISLIKE, AppIcon::Dislike, false),
         ] {
             let id = track.id.clone();
-            items.push(TrackMenuItem::new(
+            items.push(MenuItem::new(
                 SharedString::from(format!("{row_id}-menu-{suffix}")),
                 icon,
                 label,
@@ -256,7 +256,7 @@ pub fn track_menu_items(
     // Group 2.
     let player = context.player.clone();
     let queued = track.clone();
-    items.push(TrackMenuItem::new(
+    items.push(MenuItem::new(
         SharedString::from(format!("{row_id}-menu-play-next")),
         AppIcon::PlayNext,
         PLAY_NEXT,
@@ -271,7 +271,7 @@ pub fn track_menu_items(
     // go anywhere, and a track the service named no album for has nowhere to go.
     if let (Some(app), Some(album)) = (context.app, track.album_id) {
         let app = app.clone();
-        items.push(TrackMenuItem::new(
+        items.push(MenuItem::new(
             SharedString::from(format!("{row_id}-menu-album")),
             AppIcon::Album,
             GO_TO_ALBUM,

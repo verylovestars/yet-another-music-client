@@ -1,18 +1,28 @@
-//! The per-track context menu a [`crate::TrackRow`]'s ellipsis opens
+//! The app's anchored action menu: the popup every `⋯` in the app opens
 //! (design: `Board - TrackRow States`, `MENU OPEN`, and
 //! `Board - Context Menus` note 7).
+//!
+//! [`ActionMenu`] owns the whole popup — its chrome, its items, the deferred
+//! painting that puts it above the list it opens over, and the outside-click
+//! and Escape dismissal. A caller supplies the actions it can actually perform,
+//! the corner to hang from and what a dismissal does; nothing about that is
+//! about tracks, which is why [`crate::TrackRow`] is a consumer of this widget
+//! rather than the owner of its scaffolding.
 
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
+    App, ClickEvent, Corner, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
+    deferred, div, px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, TypeScaleExt as _, theme};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The popup's width, 240 (design).
 ///
@@ -42,7 +52,7 @@ const DIVIDER_PAD_Y: gpui::Pixels = px(3.);
 /// group behind, which is exactly the bookkeeping this design moves off the
 /// call site.
 #[derive(Clone)]
-pub struct TrackMenuItem {
+pub struct MenuItem {
     id: ElementId,
     icon: AppIcon,
     label: SharedString,
@@ -50,7 +60,7 @@ pub struct TrackMenuItem {
     on_click: ClickHandler,
 }
 
-impl TrackMenuItem {
+impl MenuItem {
     pub fn new(
         id: impl Into<ElementId>,
         icon: AppIcon,
@@ -67,41 +77,86 @@ impl TrackMenuItem {
         }
     }
 
-    /// The group this item belongs to. Read by [`TrackRowMenu`] to place the
+    /// The group this item belongs to. Read by [`ActionMenu`] to place the
     /// dividers, and by the tests that assert an absent group leaves no rule.
     pub fn group(&self) -> u8 {
         self.group
     }
 }
 
-/// The popup itself: a surface, and the items the caller could wire.
+/// The popup itself: an anchored, deferred surface and the items the caller
+/// could wire.
 ///
 /// Stateless, like every widget in this crate. Whether it is drawn at all is
-/// the caller's `menu_open`, and it is the caller that closes it — this type
-/// knows only how to draw a list of actions.
+/// the caller's own open state, and it is the caller that closes it — but the
+/// *how* of closing is here: the widget tracks the focus it is given, dismisses
+/// on a press outside itself and on Escape, and reports both through
+/// [`ActionMenu::on_dismiss`].
+///
+/// The caller renders it where the trigger is. A zero-sized absolutely
+/// positioned box at the corner the popup should hang from is the whole of what
+/// a call site has to provide, because `anchored()` with no explicit position
+/// anchors at the element's own rendered location — so nothing is measured and
+/// nothing goes stale when the surface under it scrolls.
 #[derive(IntoElement)]
-pub struct TrackRowMenu {
-    items: Vec<TrackMenuItem>,
+pub struct ActionMenu {
+    id: ElementId,
+    items: Vec<MenuItem>,
+    corner: Corner,
+    focus: Option<FocusHandle>,
+    on_dismiss: Option<DismissHandler>,
 }
 
-impl TrackRowMenu {
-    pub fn new(items: Vec<TrackMenuItem>) -> Self {
-        Self { items }
+impl ActionMenu {
+    /// `id` names the popup for the debug selector — `{id}-popup` — which is
+    /// how the headless tests find an open menu.
+    pub fn new(id: impl Into<ElementId>, items: Vec<MenuItem>) -> Self {
+        Self {
+            id: id.into(),
+            items,
+            // Both surfaces hang the popup from the trigger's right edge, so
+            // the common case costs the caller nothing.
+            corner: Corner::TopRight,
+            focus: None,
+            on_dismiss: None,
+        }
+    }
+
+    /// Which of the popup's own corners lands on the anchor point.
+    pub fn corner(mut self, corner: Corner) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// The focus the open menu takes, so Escape reaches it.
+    pub fn focus(mut self, handle: FocusHandle) -> Self {
+        self.focus = Some(handle);
+        self
+    }
+
+    /// What a press outside the open menu, or an Escape, does.
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
     }
 
     /// Whether the menu has anything to draw.
     ///
     /// A menu whose every action was left unwired is not an empty popup, it is
-    /// no popup: the row that would open it draws no ellipsis either, which is
-    /// the same rule the trailing control follows.
+    /// no popup: the trigger that would open it is not drawn either, which is
+    /// the rule both consumers follow.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 }
 
-impl RenderOnce for TrackRowMenu {
+impl RenderOnce for ActionMenu {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
+        let corner = self.corner;
+        let focus = self.focus;
+        let on_dismiss = self.on_dismiss;
+        let selector = self.id;
 
         let mut menu = v_flex()
             .w(MENU_WIDTH)
@@ -177,7 +232,38 @@ impl RenderOnce for TrackRowMenu {
             );
         }
 
-        menu
+        // `deferred` is what makes drawing the popup at the trigger legal at
+        // all. Paint order is tree order with no z-index, so a popup painted in
+        // place goes under every sibling declared after it; and a
+        // `v_virtual_list` clips its items, so it would also be cut off at the
+        // viewport edge. A deferred child is prepainted and painted at the top
+        // level, after every ancestor and outside their content masks
+        // (`gpui-0.2.2/src/window.rs:2157-2190`), which answers both at once.
+        //
+        // `snap_to_window_with_margin` is what keeps a menu opened near an edge
+        // — the last visible row, a hero pushed to the right — fully on screen,
+        // rather than each call site computing flip-up geometry itself.
+        deferred(
+            anchored()
+                .anchor(corner)
+                .snap_to_window_with_margin(theme::SPACE_S)
+                .child(
+                    div()
+                        .when_some(focus, |this, handle| this.track_focus(&handle))
+                        .when_some(on_dismiss, |this, dismiss| {
+                            let on_escape = Rc::clone(&dismiss);
+                            this.on_mouse_down_out(move |_, window, cx| dismiss(window, cx))
+                                .on_key_down(move |event, window, cx| {
+                                    if event.keystroke.key == "escape" {
+                                        on_escape(window, cx);
+                                    }
+                                })
+                        })
+                        .debug_selector(move || format!("{selector}-popup"))
+                        .child(menu),
+                ),
+        )
+        .with_priority(1)
     }
 }
 
@@ -185,8 +271,8 @@ impl RenderOnce for TrackRowMenu {
 mod tests {
     use super::*;
 
-    fn item(group: u8) -> TrackMenuItem {
-        TrackMenuItem::new("i", AppIcon::Heart, "Нравится", group, |_, _, _| {})
+    fn item(group: u8) -> MenuItem {
+        MenuItem::new("i", AppIcon::Heart, "Нравится", group, |_, _, _| {})
     }
 
     /// The rule count is what the caller never has to think about: it hands
@@ -216,8 +302,8 @@ mod tests {
     /// the row that would have opened it draws no ellipsis either.
     #[test]
     fn a_menu_with_no_wired_actions_is_empty() {
-        assert!(TrackRowMenu::new(Vec::new()).is_empty());
-        assert!(!TrackRowMenu::new(vec![item(1)]).is_empty());
+        assert!(ActionMenu::new("t", Vec::new()).is_empty());
+        assert!(!ActionMenu::new("t", vec![item(1)]).is_empty());
     }
 
     /// The group is carried on the item rather than inferred from its position,

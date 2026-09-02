@@ -5,11 +5,11 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, ClickEvent, Corner, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, anchored, deferred, div, img, px, svg, white,
+    StyledImage, Window, div, img, px, svg, white,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{AppIcon, TrackMenuItem, TrackRowMenu, TypeScaleExt as _, theme};
+use crate::{ActionMenu, AppIcon, MenuItem, TypeScaleExt as _, theme};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -172,7 +172,7 @@ pub struct TrackRow {
     /// caller can perform. An action the caller left out is absent from the
     /// menu rather than drawn inert, and an empty list means the row offers no
     /// menu at all.
-    menu: Vec<TrackMenuItem>,
+    menu: Vec<MenuItem>,
     /// Closing the menu because the user pressed somewhere else, or pressed
     /// Escape.
     ///
@@ -308,7 +308,7 @@ impl TrackRow {
     }
 
     /// The actions the menu draws while it is open.
-    pub fn menu(mut self, items: Vec<TrackMenuItem>) -> Self {
+    pub fn menu(mut self, items: Vec<MenuItem>) -> Self {
         self.menu = items;
         self
     }
@@ -411,9 +411,6 @@ impl RenderOnce for TrackRow {
         let activatable = self.on_activate.is_some();
         let menu_open = self.menu_open;
         let on_menu = self.on_menu;
-        let menu = self.menu;
-        let on_menu_dismiss = self.on_menu_dismiss;
-        let menu_focus = self.menu_focus;
         // Derived from the row's own id so two rows in one window do not collide.
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
@@ -422,8 +419,22 @@ impl RenderOnce for TrackRow {
         // this widget makes -- a row with no menu paints no trigger at all --
         // and only a test with a window can observe a box that is not there.
         let trigger_selector = self.id.clone();
-        let popup_selector = self.id.clone();
         let on_trailing_click = self.on_trailing_click;
+
+        // The row is a plain consumer of the shared widget: it hands over the
+        // actions it could wire, the corner the popup hangs from, the focus the
+        // open menu takes and what a dismissal does. Built here, before the
+        // tree, because whether it is empty decides whether the popup is
+        // declared at all -- and the answer has to be read before the value is
+        // moved into the child.
+        let mut popup = ActionMenu::new(self.id.clone(), self.menu).corner(Corner::TopRight);
+        if let Some(handle) = self.menu_focus {
+            popup = popup.focus(handle);
+        }
+        if let Some(dismiss) = self.on_menu_dismiss {
+            popup = popup.on_dismiss(move |window, cx| dismiss(window, cx));
+        }
+        let menu_empty = popup.is_empty();
 
         h_flex()
             .id(self.id)
@@ -753,27 +764,14 @@ impl RenderOnce for TrackRow {
                     })
                     // The popup, drawn from inside the cell the trigger is in.
                     //
-                    // `anchored()` with no explicit position anchors at the
-                    // element's own rendered location, and this one is placed
-                    // at the cell's bottom-right corner, so the popup's
-                    // top-right lands exactly on the trigger's right edge just
-                    // below the row -- with no measured bounds to record and
-                    // nothing to go stale when the list scrolls.
-                    //
-                    // `deferred` is what makes drawing it here legal at all.
-                    // Paint order is tree order with no z-index, so a popup
-                    // painted in place would go under every row after this one;
-                    // and `v_virtual_list` clips its items, so it would also be
-                    // cut off at the viewport edge. A deferred child is
-                    // prepainted and painted at the top level, after every
-                    // ancestor and outside their content masks
-                    // (`gpui-0.2.2/src/window.rs:2157-2190`), which answers
-                    // both at once.
-                    //
-                    // `snap_to_window_with_margin` is what keeps a menu opened
-                    // on the last visible row fully on screen, rather than the
-                    // view computing flip-up geometry itself.
-                    .when(menu_open && !menu.is_empty(), |this| {
+                    // The row declares no chrome, no deferral and no key
+                    // handling of its own: it supplies the items, the corner to
+                    // hang from, the focus handle and what a dismissal does,
+                    // and `ActionMenu` owns the rest. All this element is is
+                    // the anchor point -- a zero-sized box at the cell's
+                    // bottom-right corner, so the popup's top-right lands
+                    // exactly on the trigger's right edge just below the row.
+                    .when(menu_open && !menu_empty, |this| {
                         this.child(
                             div()
                                 .absolute()
@@ -781,37 +779,7 @@ impl RenderOnce for TrackRow {
                                 .bottom_0()
                                 .w(px(0.))
                                 .h(px(0.))
-                                .child(
-                                    deferred(
-                                        anchored()
-                                            .anchor(Corner::TopRight)
-                                            .snap_to_window_with_margin(theme::SPACE_S)
-                                            .child(
-                                                div()
-                                                    .when_some(menu_focus, |this, handle| {
-                                                        this.track_focus(&handle)
-                                                    })
-                                                    .when_some(on_menu_dismiss, |this, dismiss| {
-                                                        let on_escape = Rc::clone(&dismiss);
-                                                        this.on_mouse_down_out(
-                                                            move |_, window, cx| {
-                                                                dismiss(window, cx)
-                                                            },
-                                                        )
-                                                        .on_key_down(move |event, window, cx| {
-                                                            if event.keystroke.key == "escape" {
-                                                                on_escape(window, cx);
-                                                            }
-                                                        })
-                                                    })
-                                                    .debug_selector(move || {
-                                                        format!("{popup_selector}-popup")
-                                                    })
-                                                    .child(TrackRowMenu::new(menu)),
-                                            ),
-                                    )
-                                    .with_priority(1),
-                                ),
+                                .child(popup),
                         )
                     }),
             )

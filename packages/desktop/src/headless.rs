@@ -8160,7 +8160,7 @@ async fn a_row_paints_a_menu_trigger_only_where_a_menu_was_wired(cx: &mut TestAp
 /// inside a 54 px row and be clipped to it.
 #[gpui::test]
 async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8212,7 +8212,7 @@ async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
 /// carries for it.
 #[gpui::test]
 async fn a_closed_menu_paints_no_popup(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8259,14 +8259,14 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
         let liked = liked.clone();
         let queued = queued.clone();
         vec![
-            ui::TrackMenuItem::new(
+            ui::MenuItem::new(
                 "row-menu-like",
                 ui::AppIcon::Heart,
                 "Нравится",
                 1,
                 move |_, _, _| liked.set(liked.get() + 1),
             ),
-            ui::TrackMenuItem::new(
+            ui::MenuItem::new(
                 "row-menu-play-next",
                 ui::AppIcon::PlayNext,
                 "Слушать далее",
@@ -8318,7 +8318,7 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
 /// rule that separated it rather than leaving one at the edge.
 #[gpui::test]
 async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
-    let single = vec![ui::TrackMenuItem::new(
+    let single = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8326,14 +8326,14 @@ async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
         |_, _, _| {},
     )];
     let two_groups = vec![
-        ui::TrackMenuItem::new(
+        ui::MenuItem::new(
             "other-menu-like",
             ui::AppIcon::Heart,
             "Нравится",
             1,
             |_, _, _| {},
         ),
-        ui::TrackMenuItem::new(
+        ui::MenuItem::new(
             "other-menu-play-next",
             ui::AppIcon::PlayNext,
             "Слушать далее",

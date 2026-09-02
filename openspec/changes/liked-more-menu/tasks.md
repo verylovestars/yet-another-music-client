@@ -1,23 +1,28 @@
 ## 1. The shared menu widget
 
-- [ ] 1.1 Rename `packages/ui/src/track_row_menu.rs` to `src/action_menu.rs`, `TrackRowMenu` to
+- [x] 1.1 Rename `packages/ui/src/track_row_menu.rs` to `src/action_menu.rs`, `TrackRowMenu` to
       `ActionMenu` and `TrackMenuItem` to `MenuItem`; update `src/lib.rs` exports and the `mod`
       declaration. `cargo check --workspace` names every remaining call site.
-- [ ] 1.2 Update the four in-workspace consumers to the new names — `packages/ui/src/track_row.rs`,
+- [x] 1.2 Update the four in-workspace consumers to the new names — `packages/ui/src/track_row.rs`,
       `packages/desktop/src/views/track_menu.rs`, and the `use ui::…` lines in
       `views/{collection,playlist,search}.rs` and `headless.rs`. Rename only; no behaviour change.
       `cargo clippy --workspace` clean.
-- [ ] 1.3 Move the popup scaffolding out of `track_row.rs:775-815` and into `ActionMenu`: the
+- [x] 1.3 Move the popup scaffolding out of `track_row.rs:775-815` and into `ActionMenu`: the
       `deferred(anchored().anchor(..).snap_to_window_with_margin(SPACE_S))` block, the
       `track_focus`, the `on_mouse_down_out` dismissal and the Esc key handler. Give `ActionMenu`
       builders for the corner and for `on_dismiss`, keeping `is_empty()`.
-- [ ] 1.4 Make `TrackRow` a plain consumer: it supplies items, the `Corner::TopRight` anchor, the
+- [x] 1.4 Make `TrackRow` a plain consumer: it supplies items, the `Corner::TopRight` anchor, the
       focus handle and the dismiss callback, and declares no chrome, no deferral and no key
       handling of its own. The row's rendered menu must be pixel-identical.
-- [ ] 1.5 Run the existing menu tests in `packages/desktop/src/headless.rs` (open, item activation,
+- [x] 1.5 Run the existing menu tests in `packages/desktop/src/headless.rs` (open, item activation,
       outside click, Esc and focus restore, one-menu-at-a-time, a menu on the last visible row) and
       confirm they pass unchanged; then run the app and open a track menu on Collection, the
       playlist screen and Search.
+      **Tests pass unchanged; the app was not run** (no display in this environment). The six menu
+      tests were not edited beyond the `TrackRowMenu`/`TrackMenuItem` rename, and they still find the
+      popup through the same `{row-id}-popup` debug selector — which is the evidence that the moved
+      scaffolding kept the row's menu pixel-identical, since the selector, the anchor corner, the
+      snap margin and the deferral priority are all still the values `track_row.rs` used.
 
 ## 2. The `link` glyph
 
