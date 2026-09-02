@@ -27,6 +27,7 @@ use crate::genre::{GenreTitle, GenresResponse};
 use crate::library::{
     AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary,
 };
+use crate::playlists::CreatedPlaylistResponse;
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
 use crate::search::{SearchPage, SearchScope};
@@ -660,6 +661,59 @@ impl YMApi {
         .await?
     }
 
+    /// Create a playlist for the signed-in account, and answer with the card it
+    /// becomes.
+    ///
+    /// **One request, and no second one to read the result back**: the creation
+    /// response already carries the owner, kind, title and cover that a card
+    /// draws, so re-listing the account's playlists afterwards would be a round
+    /// trip for data already in hand.
+    ///
+    /// `visibility=public` is fixed here because the app draws no control for it
+    /// and a value it sends is a promise it makes. Public is the service's own
+    /// default, so a playlist created here behaves like a playlist created in any
+    /// other client on the same account — and the share link this app copies for
+    /// a playlist would 404 for its recipient if it quietly made private ones.
+    ///
+    /// Addressed by the account's own uid, which the client learns only from
+    /// account status, so a client that has not asked is refused before a request
+    /// goes out rather than after.
+    ///
+    /// Written against `self.post_form` rather than
+    /// [`YandexMusicClient::create_playlist`] for the reason `playlists.rs`
+    /// records: the vendor's `Playlist` requires seven fields a playlist created
+    /// a moment ago does not have. The path and the form the vendor's
+    /// `CreatePlaylistOptions` builds (`api/playlist/create_playlist.rs:35-42`)
+    /// are reproduced exactly; only the *reading* of the answer differs.
+    pub async fn create_playlist(&self, title: &str) -> Result<PlaylistSummary, ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid this endpoint is addressed by is unknown. No request reaches
+            // the network.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let title = title.trim();
+        if title.is_empty() {
+            // A title the caller has not finished typing is not a request to
+            // make. Refused here as well as in the dialog, so the rule holds for
+            // every caller.
+            return Err(ApiError::Service("a playlist needs a title".to_string()));
+        }
+
+        let url = format!("{}users/{uid}/playlists/create", yandex_music::API_PATH);
+        let form = [
+            ("title", title.to_string()),
+            ("visibility", "public".to_string()),
+        ];
+
+        self.post_form::<CreatedPlaylistResponse>(url, form)
+            .await?
+            .into_summary()
+    }
+
     /// The personal-playlist entities behind the landing feed, reduced to what a
     /// shelf card renders.
     ///
@@ -796,6 +850,41 @@ impl YMApi {
 
         run(async move {
             let response = http.get(url).send().await?;
+            let status = response.status();
+
+            match response.json::<T>().await {
+                Ok(body) => Ok(body),
+                Err(_) if !status.is_success() => Err(ApiError::Service(status.to_string())),
+                Err(error) => Err(ApiError::from(error)),
+            }
+        })
+        .await?
+    }
+
+    /// `POST` one URL with a form body and decode the `{ result, error }`
+    /// envelope in its answer.
+    ///
+    /// The form sibling of [`Self::fetch`], with the same status-after-body rule
+    /// and for the same reason: the service reports an unusable token in the
+    /// envelope rather than as an HTTP status, so a 4xx whose body says
+    /// `session-expired` must reach the caller as `Expired`. A failing status is
+    /// the best thing left to report only when the body will not parse at all.
+    ///
+    /// A form rather than JSON because that is what the endpoints this serves
+    /// take — the vendor's own options build `with_form_data`
+    /// (`api/playlist/create_playlist.rs:38-42`).
+    async fn post_form<T>(
+        &self,
+        url: String,
+        form: [(&'static str, String); 2],
+    ) -> Result<T, ApiError>
+    where
+        T: serde::de::DeserializeOwned + Send + 'static,
+    {
+        let http = self.http();
+
+        run(async move {
+            let response = http.post(url).form(&form).send().await?;
             let status = response.status();
 
             match response.json::<T>().await {
@@ -1433,6 +1522,26 @@ mod tests {
         ));
         assert!(matches!(
             api.own_playlists().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        // The one write that is not a like. Refused before the network for the
+        // same reason as every read above, and one step earlier than they are:
+        // creating something on the wrong account is not recoverable by a retry.
+        assert!(matches!(
+            api.create_playlist("Вечер").await,
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+
+    /// Creation is addressed by the account's own uid, so a client that has not
+    /// read account status is refused before a request goes out — never after
+    /// one has already made a playlist somewhere.
+    #[tokio::test]
+    async fn creating_a_playlist_needs_read_account_status() {
+        let api = YMApi::authenticated(&AccessToken::new("a-token")).expect("token accepted");
+
+        assert!(matches!(
+            api.create_playlist("Вечер").await,
             Err(ApiError::RequiresAccount)
         ));
     }

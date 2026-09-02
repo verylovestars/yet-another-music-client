@@ -31,6 +31,7 @@ mod envelope;
 mod error;
 mod genre;
 mod library;
+mod playlists;
 mod recent;
 mod runtime;
 mod search;
