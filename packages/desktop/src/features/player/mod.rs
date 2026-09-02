@@ -3,5 +3,5 @@ pub use player_view::Player;
 #[cfg(test)]
 pub(crate) use player_view::{
     EMPTY_ARTIST, EMPTY_TITLE, LikeControl, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE, like_control,
-    secondary_line,
+    secondary_line, seek_preview,
 };

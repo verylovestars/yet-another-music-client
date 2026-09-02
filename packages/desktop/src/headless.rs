@@ -395,6 +395,17 @@ fn probe_window(
 /// with one wired to the wrong command, fails the caller's assertion. Fetching
 /// the callback from the view instead re-derives it, and re-derived callbacks
 /// keep passing after the line that attaches them is deleted.
+/// Move the pointer to a point, through the window's real hit testing.
+///
+/// The same reasoning as [`click_selector`]: the handlers that run are the ones
+/// the rendered elements actually carry, so a hover listener attached to the
+/// wrong element — or deleted — fails the caller's assertion instead of being
+/// re-derived by the test.
+fn move_pointer(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
 fn click_selector(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
@@ -11171,6 +11182,260 @@ async fn seeking_still_clamps_to_the_preview_window(cx: &mut TestAppContext) {
         // The rendered width still represents the whole track, so the clamp
         // rewrote nothing about the track's length.
         assert_eq!(vm.duration(), Some(Duration::from_secs(240)));
+    });
+}
+
+// --- The seek-hover state ---------------------------------------------------
+
+/// A bar with a four-minute track loaded, mounted in a window, plus the
+/// ViewModel and the fake engine behind it.
+///
+/// Every seek-hover test needs the same three things and the same two globals
+/// the bar reads while rendering, so the setup is written once.
+fn hoverable_player(
+    cx: &mut TestAppContext,
+    limit: PlaybackLimit,
+) -> (
+    Entity<PlayerVm>,
+    Arc<FakeEngine>,
+    Entity<Player>,
+    &mut VisualTestContext,
+) {
+    let (player, engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(limit), cx)
+        });
+    });
+
+    let vm = player.clone();
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    (vm, engine, view, cx)
+}
+
+/// The progress row's painted box, which is the 12 px hit area and not the
+/// 3 px track: the whole point of the change is that the two differ.
+fn progress_row_bounds(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    cx.debug_bounds("player-progress")
+        .expect("the progress row painted no bounds to hover")
+}
+
+/// The state the design draws: the pointer on the row, both pills up.
+#[gpui::test]
+async fn hovering_the_progress_row_shows_the_seek_popups(cx: &mut TestAppContext) {
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+
+    let row = progress_row_bounds(cx);
+    assert!(
+        cx.debug_bounds("player-seek-time").is_none(),
+        "a popup painted before the pointer ever reached the row"
+    );
+
+    move_pointer(cx, row.center());
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.seek_hover_for_test(),
+            Some(row.center().x),
+            "the row's centre did not put the pointer's x on the view"
+        );
+    });
+    assert!(
+        cx.debug_bounds("player-seek-time").is_some(),
+        "the current-time popup did not paint under the pointer"
+    );
+    assert!(
+        cx.debug_bounds("player-seek-total").is_some(),
+        "the end-time popup did not paint beside it"
+    );
+}
+
+/// Leaving takes the state with it — asserted on the view rather than on
+/// `debug_bounds`, which keeps answering for anything ever painted.
+#[gpui::test]
+async fn leaving_the_progress_row_clears_the_seek_state(cx: &mut TestAppContext) {
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+
+    let row = progress_row_bounds(cx);
+    move_pointer(cx, row.center());
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.seek_hover_for_test().is_some(),
+            "the hover never started, so leaving proves nothing"
+        );
+    });
+
+    // Far above the bar: out of the row through its top edge.
+    move_pointer(cx, gpui::point(row.center().x, gpui::px(0.)));
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.seek_hover_for_test(),
+            None,
+            "the pointer left the row and the hover state stayed behind"
+        );
+    });
+}
+
+/// The hover is feedback and nothing else: no seek, no play-state change, and
+/// nothing reaching the audio layer.
+#[gpui::test]
+async fn hovering_the_progress_row_seeks_nothing(cx: &mut TestAppContext) {
+    let (vm, engine, _view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+
+    let (position, state) = vm.read_with(cx, |vm, _| (vm.position(), vm.play_state()));
+    let calls = engine.calls();
+
+    let row = progress_row_bounds(cx);
+    for fraction in [0.1, 0.35, 0.5, 0.9] {
+        move_pointer(
+            cx,
+            gpui::point(row.origin.x + row.size.width * fraction, row.center().y),
+        );
+    }
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.position(),
+            position,
+            "a hover moved the elapsed position"
+        );
+        assert_eq!(vm.play_state(), state, "a hover changed the play state");
+    });
+    assert_eq!(
+        engine.calls(),
+        calls,
+        "a hover reached the audio layer, which it must never do"
+    );
+    assert!(
+        !engine
+            .calls()
+            .iter()
+            .any(|call| matches!(call, audio::Call::Seek(_))),
+        "a hover asked the engine to seek"
+    );
+}
+
+/// The pill and the click cannot drift apart: both go through `seek_preview`'s
+/// own mapping of the same x.
+#[gpui::test]
+async fn a_click_on_the_hovered_row_seeks_to_the_pointed_time(cx: &mut TestAppContext) {
+    use crate::features::seek_preview;
+
+    let (vm, _engine, _view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+
+    let row = progress_row_bounds(cx);
+    let at = gpui::point(row.origin.x + row.size.width * 0.25, row.center().y);
+
+    move_pointer(cx, at);
+    let named = seek_preview(row, gpui::Bounds::default(), at.x, Duration::from_secs(240)).time;
+
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.position(),
+            named,
+            "the click landed somewhere other than the time the popup was naming"
+        );
+    });
+}
+
+/// The popup labels the track; the limit still bounds the seek. Both remain
+/// true at once, and the difference is not an error.
+#[gpui::test]
+async fn a_preview_limit_still_clamps_a_click_from_the_hovered_row(cx: &mut TestAppContext) {
+    use crate::features::seek_preview;
+
+    let limit = PlaybackLimit::Preview {
+        duration: Duration::from_secs(30),
+    };
+    let (vm, _engine, _view, cx) = hoverable_player(cx, limit);
+
+    let row = progress_row_bounds(cx);
+    let at = gpui::point(row.origin.x + row.size.width * 0.75, row.center().y);
+
+    move_pointer(cx, at);
+    let named = seek_preview(row, gpui::Bounds::default(), at.x, Duration::from_secs(240)).time;
+    assert!(
+        named > Duration::from_secs(30),
+        "the pointer was inside the preview window, so there is no clamp to observe"
+    );
+
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.position(),
+            Duration::from_secs(30),
+            "a click past the preview window was not clamped to its end"
+        );
+        assert!(
+            vm.fault().is_none(),
+            "the gap between the named time and the clamped one was reported as a fault"
+        );
+        // The rendered width still represents the whole track, which is what
+        // lets the pill name a position the seek will not reach.
+        assert_eq!(vm.duration(), Some(Duration::from_secs(240)));
+    });
+}
+
+/// With no track there is no time to name — but the affordance still describes
+/// the control, so the row's own hover state lives.
+#[gpui::test]
+async fn no_duration_draws_no_seek_popups(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    let vm = player.clone();
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.duration(),
+            None,
+            "the empty bar had a duration after all"
+        );
+    });
+
+    let row = progress_row_bounds(cx);
+    let at = row.center();
+    move_pointer(cx, at);
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.seek_hover_for_test(),
+            Some(at.x),
+            "the row stopped being hoverable with no track loaded"
+        );
+    });
+    assert!(
+        cx.debug_bounds("player-seek-time").is_none(),
+        "a popup named a time on a bar with no track loaded"
+    );
+    assert!(
+        cx.debug_bounds("player-seek-total").is_none(),
+        "the end-time popup named a duration that does not exist"
+    );
+
+    // And the click that produced no popup produces no seek either.
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.position(), Duration::ZERO);
     });
 }
 

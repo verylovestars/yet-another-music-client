@@ -1,15 +1,19 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Bounds, ClickEvent, Context, Corner, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement, Styled,
-    StyledImage, Window, canvas, div, img, px, relative, rgba, svg,
+    Bounds, BoxShadow, ClickEvent, Context, Corner, ElementId, Entity, FocusHandle,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement,
+    Styled, StyledImage, Window, canvas, div, img, point, px, relative, rgba, svg,
 };
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
-use ui::{AppIcon, ContextMenu, ContextMenuItem, TRACK_ROW_HEIGHT, TypeScaleExt as _, theme};
+use ui::{
+    AppIcon, ContextMenu, ContextMenuItem, TRACK_ROW_HEIGHT, TypeScaleExt as _, format_duration,
+    theme,
+};
 use ymapi::CoverSize;
 
 use crate::model::{LikedTracks, PlayState, PlaybackFault, RepeatMode};
@@ -62,6 +66,29 @@ const VOLUME_TRACK_HEIGHT: Pixels = px(4.);
 const TRACK_RADIUS: Pixels = px(2.);
 const VOLUME_WIDTH: Pixels = px(60.);
 
+/// The seek-hover overrides the design draws on the progress row (board
+/// `Board - Player States`, state «Наведение на шкалу · точное перемещение»).
+///
+/// The track grows 3 → 8 and the thumb is 12 across — exactly the progress
+/// row's height, so the ring fits the hit area without changing the layout.
+/// The design names an 8 px `accent` ellipse with a 2 px `bg-player` *stroke*,
+/// and GPUI's `border_2()` insets rather than grows, which would leave a 4 px
+/// core; the ring is drawn outward instead, as a 12 px box holding an 8 px one.
+const PROGRESS_TRACK_HOVER_HEIGHT: Pixels = px(8.);
+const SEEK_THUMB: Pixels = px(12.);
+const SEEK_THUMB_CORE: Pixels = px(8.);
+
+/// The two popups the hovered row draws: 50×20 each.
+const POPUP_WIDTH: Pixels = px(50.);
+const POPUP_HEIGHT: Pixels = px(20.);
+/// How far above the bar's bottom the popups' bottom edge sits.
+///
+/// Derived, not measured: the root's bottom is the bar's bottom, the bar's
+/// bottom padding is 2, the progress row is 12, and an 8 px track centred in
+/// that row starts 10 px above the row's bottom — so 13 puts the popups 1 px
+/// above the track, overlapping the main row exactly as the export draws.
+const POPUP_BOTTOM: Pixels = px(13.);
+
 /// The transport's play circle, and the hit frame every other control in that
 /// row is centred inside.
 const PLAY_BUTTON: Pixels = px(44.);
@@ -95,7 +122,25 @@ pub struct Player {
     /// mapped to a position. GPUI hands a mouse handler a window coordinate and
     /// not the element it hit, so the bounds have to be captured.
     progress_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The bar's own painted bounds, recorded the same way.
+    ///
+    /// An absolutely positioned child's `left` is measured from its parent's
+    /// origin, while the pointer and the recorded track are window coordinates;
+    /// recording the root's origin is what keeps "the bar is mounted at the
+    /// window's full width" a fact about the mount rather than an assumption
+    /// inside the popups' arithmetic.
+    root_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The pointer's **window** x while it is inside the progress row, `None`
+    /// otherwise.
+    ///
+    /// A plain field and not an `Rc<Cell<..>>` like the two above: its whole
+    /// purpose is to change what is painted, so every write has to be paired
+    /// with a `cx.notify()` of this view's own — the ViewModel knows nothing
+    /// about a hover and will not notify on our behalf. It is render-local
+    /// interaction state, the same class as `dragging_volume`, and the
+    /// ViewModel must not learn about it.
+    seek_hover: Option<Pixels>,
     /// Whether a volume drag is in progress. Render-local interaction state.
     dragging_volume: Rc<Cell<bool>>,
     /// The queue panel's scroll position. Render-local, like every other scroll
@@ -134,7 +179,9 @@ impl Player {
             menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             progress_bounds: Rc::new(Cell::new(Bounds::default())),
+            root_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
+            seek_hover: None,
             dragging_volume: Rc::new(Cell::new(false)),
             queue_scroll: VirtualListScrollHandle::new(),
             queue_sizes: ItemSizes::default(),
@@ -148,6 +195,16 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn queue_built_rows(&self) -> usize {
         self.queue_built_rows.get()
+    }
+
+    /// Test-only: the pointer x the seek-hover state is holding.
+    ///
+    /// Absence is asserted through this rather than through `debug_bounds`,
+    /// which accumulates across frames and so keeps answering for anything that
+    /// has ever painted in the window.
+    #[cfg(test)]
+    pub(crate) fn seek_hover_for_test(&self) -> Option<Pixels> {
+        self.seek_hover
     }
 
     fn toggle_play(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -255,6 +312,52 @@ fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
     }
 
     ((f32::from(x) - f32::from(bounds.origin.x)) / width).clamp(0., 1.)
+}
+
+/// What the seek-hover state names, for one pointer position.
+pub(crate) struct SeekPreview {
+    /// The time under the pointer, for the Current Time popup's text.
+    pub(crate) time: Duration,
+    /// The popup's left edge, relative to the container's origin.
+    pub(crate) left: Pixels,
+}
+
+/// The time under `pointer_x` and where the Current Time popup goes.
+///
+/// Pure, and the one piece of this state a rendered test cannot pin cheaply: a
+/// headless test can see *that* a popup painted, not that its left edge stopped
+/// exactly at the track's end.
+///
+/// `time` is derived through [`fraction_at`] — the very function the click
+/// handler uses — so the label and a click at the same x cannot drift apart.
+/// `left` centres the popup on the pointer and then clamps it into the track,
+/// low bound applied *last* so a track narrower than the popup pins the popup to
+/// the track's left edge instead of inverting the range.
+pub(crate) fn seek_preview(
+    track: Bounds<Pixels>,
+    container: Bounds<Pixels>,
+    pointer_x: Pixels,
+    duration: Duration,
+) -> SeekPreview {
+    let centred = f32::from(pointer_x) - f32::from(POPUP_WIDTH) / 2.;
+    let high = f32::from(track.right()) - f32::from(POPUP_WIDTH);
+    let low = f32::from(track.left());
+
+    SeekPreview {
+        time: duration.mul_f32(fraction_at(track, pointer_x)),
+        // The pointer and the track are window coordinates; an absolute `left`
+        // is measured from the parent's origin, so the container's origin comes
+        // off at the end.
+        left: px(centred.min(high).max(low) - f32::from(container.origin.x)),
+    }
+}
+
+/// The End Time popup's left edge, relative to the container's origin.
+///
+/// Right-aligned to the track's right end and nothing else: this popup names the
+/// whole track, so the pointer does not move it.
+fn end_popup_left(track: Bounds<Pixels>, container: Bounds<Pixels>) -> Pixels {
+    px(f32::from(track.right()) - f32::from(POPUP_WIDTH) - f32::from(container.origin.x))
 }
 
 /// A track with a fractional fill: `h_flex` of a sized fill plus a `flex_1`
@@ -467,6 +570,11 @@ impl Render for Player {
         let volume = vm.volume();
         let repeat = vm.repeat();
         let queue_visible = vm.queue_visible();
+        // The loaded track's whole length: what the End Time popup names, and
+        // what the Current Time popup's fraction is taken of. `None` is the
+        // state with no track loaded, in which the hover treatment still draws
+        // and neither popup does.
+        let duration = vm.duration();
         // A refcount bump, not a copy of every summary. This ends the borrow on
         // the context just as `to_vec()` did, but a play-all over a large
         // library makes this list thousands of entries and it was being deep
@@ -476,6 +584,14 @@ impl Render for Player {
         let fault = vm.fault();
 
         let tokens = theme::tokens(cx);
+
+        // The hover is advisory. `on_hover(false)` can be missed when the
+        // pointer leaves the window fast, so a stored x is honoured only while
+        // the row it belongs to actually painted; the next enter overwrites it
+        // either way. Read, not written: `render` may not mutate state, because
+        // a redraw requested during the draw phase is discarded.
+        let track_bounds = self.progress_bounds.get();
+        let seek_hover = self.seek_hover.filter(|_| track_bounds.size.width > px(0.));
 
         // Asked for here rather than in a constructor, because the bar outlives
         // every session the app has and the set has to follow the account.
@@ -537,9 +653,23 @@ impl Render for Player {
         let queue_scroll = self.queue_scroll.clone();
         let vm_handle = self.vm.clone();
 
+        let root_bounds = self.root_bounds.clone();
+
         v_flex()
             .relative()
             .size_full()
+            // Records where the bar sits, so an absolutely positioned popup's
+            // `left` can be made relative to this origin. Zero height and full
+            // width, exactly as `filled_track`'s recorder is: it takes no
+            // vertical space and changes no layout.
+            .child(
+                canvas(
+                    move |painted, _, _| root_bounds.set(painted),
+                    |_, _, _, _| {},
+                )
+                .w_full()
+                .h(px(0.)),
+            )
             .child(
                 // The frame is *vertical*: a 50 px row of three zones over a
                 // full-bleed progress row. The arithmetic closes exactly on
@@ -575,8 +705,41 @@ impl Render for Player {
                                 cx,
                             )),
                     )
-                    .child(progress_row(progress, &self.progress_bounds, &tokens, cx)),
+                    .child(progress_row(
+                        progress,
+                        seek_hover.is_some(),
+                        &self.progress_bounds,
+                        &tokens,
+                        cx,
+                    )),
             )
+            // The two seek popups, drawn only while the pointer is on the row
+            // *and* a duration is known — with no track loaded there is no time
+            // to name, so the row keeps its hover treatment and draws neither
+            // pill. Later siblings of the bar and absolutely positioned inside
+            // this `relative()` root: GPUI has no z-index, so paint order is the
+            // whole mechanism. Neither carries an id, an `occlude` or a handler
+            // — they are inert paint that cannot steal the hover that made them.
+            .when_some(seek_hover.zip(duration), |this, (pointer_x, total)| {
+                let container = self.root_bounds.get();
+                let preview = seek_preview(track_bounds, container, pointer_x, total);
+
+                // End Time first, Current Time second, so where the two overlap
+                // near the track's right end the pointer's own time paints on
+                // top.
+                this.child(seek_popup(
+                    end_popup_left(track_bounds, container),
+                    format_duration(total),
+                    tokens.text_on_dark,
+                    "player-seek-total",
+                ))
+                .child(seek_popup(
+                    preview.left,
+                    format_duration(preview.time),
+                    tokens.accent,
+                    "player-seek-time",
+                ))
+            })
             // Last child of this view, and the bar's own overlay: GPUI has no
             // z-index, so paint order is the only mechanism.
             .when(queue_visible, |this| {
@@ -939,31 +1102,46 @@ fn transport(
 /// The bar's second row: one full-bleed track, and no label.
 ///
 /// The design disables the inline elapsed and total labels in every state, so
-/// this row has exactly one child. `ui::format_duration` is untouched where it
-/// lives — it is `TrackRow`'s function, and `player-seek-hover` will call it for
-/// the two popups this change does not draw.
+/// this row has exactly one child. `ui::format_duration` is called for the two
+/// seek popups instead, which `Player::render` draws over the bar.
+///
+/// `hovered` is the seek-hover state's only input here: it swaps the 3 px
+/// resting track for the design's 8 px one and adds the thumb. It is a
+/// parameter rather than a `.hover(..)` style, because the popups need the
+/// pointer's x anyway and one state with two sources of truth could draw a
+/// thick row with no pill, or the reverse, for a frame.
 fn progress_row(
     progress: f32,
+    hovered: bool,
     bounds: &Rc<Cell<Bounds<Pixels>>>,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> gpui::Div {
     let bounds_for_click = bounds.clone();
 
-    let track = div()
+    let track = h_flex()
         .id("progress")
         .w_full()
+        // The whole 12 px row is the hit area, not the 3 px track: a click that
+        // must land within 3 px is a control the user cannot aim.
+        .h(PROGRESS_ROW_HEIGHT)
+        .items_center()
         .cursor_pointer()
-        .child(filled_track(
-            progress,
-            PROGRESS_TRACK_HEIGHT,
-            tokens.accent,
-            // The design records this as a deliberate literal rather than a
-            // token: this surface is dark in both themes and a themed token
-            // would move under it.
-            rgba(0xFFFFFF2E).into(),
-            bounds,
-        ))
+        .child(if hovered {
+            hovered_track(progress, tokens, bounds).into_any_element()
+        } else {
+            filled_track(
+                progress,
+                PROGRESS_TRACK_HEIGHT,
+                tokens.accent,
+                // The design records this as a deliberate literal rather than a
+                // token: this surface is dark in both themes and a themed token
+                // would move under it.
+                rgba(0xFFFFFF2E).into(),
+                bounds,
+            )
+            .into_any_element()
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -975,7 +1153,23 @@ fn progress_row(
                 let target = total.mul_f32(fraction);
                 this.vm.update(cx, |vm, cx| vm.seek_to(target, cx));
             }),
-        );
+        )
+        // The pointer's x, for the popups. Guarded, so a mouse resting still on
+        // the row notifies once and then not again: a notify repaints the whole
+        // window.
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if this.seek_hover != Some(event.position.x) {
+                this.seek_hover = Some(event.position.x);
+                cx.notify();
+            }
+        }))
+        // The leave edge. `take().is_some()` so a leave that was never an enter
+        // repaints nothing.
+        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            if !*hovered && this.seek_hover.take().is_some() {
+                cx.notify();
+            }
+        }));
 
     // Test-only handle on the track's painted bounds, so a seek can be driven by
     // clicking the row the bar really paints rather than by calling the command.
@@ -988,6 +1182,108 @@ fn progress_row(
         .flex_none()
         .items_center()
         .child(track)
+}
+
+/// The progress track while the pointer is on the row: 8 px, with a thumb.
+///
+/// Built here rather than through [`filled_track`] because the thumb has to sit
+/// *between* the fill and the remainder — inside the flex row, so there is no
+/// stacking, which is what *The progress and volume tracks need no stacking*
+/// requires of this row. The thumb is pulled back half its width so its centre
+/// lands on the fill's end; at fraction 0 that lets it hang into the bar's own
+/// 12 px padding rather than pushing the fill along.
+fn hovered_track(
+    filled: f32,
+    tokens: &theme::Tokens,
+    bounds: &Rc<Cell<Bounds<Pixels>>>,
+) -> impl IntoElement + use<> {
+    let bounds = bounds.clone();
+
+    v_flex()
+        .w_full()
+        .child(
+            canvas(move |painted, _, _| bounds.set(painted), |_, _, _, _| {})
+                .w_full()
+                .h(px(0.)),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .h(PROGRESS_TRACK_HOVER_HEIGHT)
+                .items_center()
+                // The hovered fill the design names, written here as a literal
+                // for the same reason the resting `#FFFFFF2E` above is: the bar
+                // is dark in both themes, so a themed token would move under it
+                // (`Board - Player States`, «Наведение на шкалу»).
+                .bg(rgba(0xFFFFFF52))
+                .rounded(TRACK_RADIUS)
+                .child(
+                    div()
+                        .h(PROGRESS_TRACK_HOVER_HEIGHT)
+                        .w(relative(filled))
+                        .rounded(TRACK_RADIUS)
+                        .bg(tokens.accent),
+                )
+                .child(
+                    // The ring, drawn outward: a `bg-player` box with the
+                    // `accent` core centred inside it.
+                    h_flex()
+                        .flex_none()
+                        .size(SEEK_THUMB)
+                        .ml(-(SEEK_THUMB / 2.))
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(tokens.bg_player)
+                        .child(div().size(SEEK_THUMB_CORE).rounded_full().bg(tokens.accent)),
+                )
+                .child(div().h(PROGRESS_TRACK_HOVER_HEIGHT).flex_1()),
+        )
+}
+
+/// One of the two seek popups: a 50×20 pill at `radius-s` with a centred label.
+///
+/// Inert paint — no id, no `occlude`, no handler — sitting 1 px above the track
+/// and therefore over the main row, never over the row's own 12 px hit area, so
+/// it cannot steal the hover that produced it.
+fn seek_popup(
+    left: Pixels,
+    label: String,
+    fill: gpui::Hsla,
+    _selector: &'static str,
+) -> impl IntoElement + use<> {
+    let popup = h_flex()
+        .absolute()
+        .bottom(POPUP_BOTTOM)
+        .left(left)
+        .w(POPUP_WIDTH)
+        .h(POPUP_HEIGHT)
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS_S)
+        .bg(fill)
+        // The board's own drop shadow, and not the menu's: `theme` splits that
+        // one into constants that mean *the menu*, and this is a second,
+        // different shadow. The construction is `ui::ContextMenu`'s.
+        .shadow(vec![BoxShadow {
+            color: rgba(0x00000052).into(),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+        }])
+        .type_scale(theme::TEXT_MICRO_STRONG)
+        // Pinned, not themed, exactly as the play glyph is: both pills sit on a
+        // theme-independent fill, so their foreground must be too.
+        .text_color(theme::Tokens::light().text_primary)
+        .child(label);
+
+    // Test-only handle on each pill's painted bounds: whether a popup drew at
+    // all is otherwise only observable by eye.
+    #[cfg(test)]
+    let popup = popup.debug_selector(move || _selector.to_string());
+
+    popup
 }
 
 /// Lyrics, the queue, sound settings and volume — in every session state.
@@ -1335,4 +1631,161 @@ fn queue_row(track: &ymapi::TrackSummary, liked: &LikedTracks, likeable: bool) -
             let id = id.clone();
             LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
         })
+}
+
+/// The seek-hover state's pure arithmetic.
+///
+/// Plain `#[test]`s and no `App`: the two functions under test speak only
+/// `Bounds<Pixels>`, a pointer x and a `Duration`, which is exactly why they are
+/// separate from the elements that draw their results. A rendered test can see
+/// *that* a pill painted; only this can see that its left edge stopped at the
+/// track's end.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Point, Size, size};
+
+    /// A track `width` wide starting at `origin_x`, on the row the bar draws.
+    fn track(origin_x: f32, width: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: Point {
+                x: px(origin_x),
+                y: px(56.),
+            },
+            size: size(px(width), PROGRESS_TRACK_HOVER_HEIGHT),
+        }
+    }
+
+    /// The bar's own box, at `origin_x`.
+    fn container(origin_x: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: Point {
+                x: px(origin_x),
+                y: px(0.),
+            },
+            size: Size {
+                width: px(1000.),
+                height: px(70.),
+            },
+        }
+    }
+
+    /// The whole point of deriving the label through `fraction_at`: the pill and
+    /// a click at the same x ask for the same time.
+    #[test]
+    fn seek_preview_names_the_time_under_the_pointer() {
+        let total = Duration::from_secs(240);
+        let previewed = seek_preview(track(0., 200.), container(0.), px(100.), total);
+
+        assert_eq!(
+            previewed.time,
+            Duration::from_secs(120),
+            "the midpoint of a four-minute track was not 2:00"
+        );
+    }
+
+    /// The clamp is `fraction_at`'s, so the ends are the ends.
+    #[test]
+    fn seek_preview_clamps_the_time_to_the_track() {
+        let total = Duration::from_secs(240);
+        let bar = container(0.);
+
+        assert_eq!(
+            seek_preview(track(100., 200.), bar, px(20.), total).time,
+            Duration::ZERO,
+            "a pointer left of the track named a time inside it"
+        );
+        assert_eq!(
+            seek_preview(track(100., 200.), bar, px(900.), total).time,
+            total,
+            "a pointer right of the track did not name the whole track"
+        );
+    }
+
+    /// The first frame records a zero-width track, and a division by it would
+    /// be a panic on the way in.
+    #[test]
+    fn seek_preview_survives_a_track_of_no_width() {
+        let previewed = seek_preview(
+            track(100., 0.),
+            container(0.),
+            px(140.),
+            Duration::from_secs(240),
+        );
+
+        assert_eq!(previewed.time, Duration::ZERO);
+        assert_eq!(
+            previewed.left,
+            px(100.),
+            "a zero-width track did not pin the popup to its own left edge"
+        );
+    }
+
+    /// Centred on the pointer, which is what makes the pill read as a label of
+    /// the position it is over.
+    #[test]
+    fn seek_preview_centres_the_popup_on_the_pointer() {
+        let previewed = seek_preview(
+            track(0., 600.),
+            container(0.),
+            px(300.),
+            Duration::from_secs(240),
+        );
+
+        assert_eq!(previewed.left, px(300.) - POPUP_WIDTH / 2.);
+    }
+
+    /// Neither end may push the pill past the track — which, on this bar, is
+    /// also past the frame's 12 px padding.
+    #[test]
+    fn seek_preview_pins_the_popup_inside_the_track() {
+        let total = Duration::from_secs(240);
+        let bar = container(0.);
+        let row = track(100., 600.);
+
+        assert_eq!(
+            seek_preview(row, bar, px(100.), total).left,
+            px(100.),
+            "a pointer at the left end let the popup out of the track"
+        );
+        assert_eq!(
+            seek_preview(row, bar, px(700.), total).left,
+            px(700.) - POPUP_WIDTH,
+            "a pointer at the right end let the popup out of the track"
+        );
+    }
+
+    /// The pointer and the track are window coordinates; an absolute `left` is
+    /// not. The container's origin is the whole difference.
+    #[test]
+    fn seek_preview_is_relative_to_the_container() {
+        let total = Duration::from_secs(240);
+        let row = track(0., 600.);
+        let at_origin = seek_preview(row, container(0.), px(300.), total);
+        let shifted = seek_preview(row, container(40.), px(300.), total);
+
+        assert_eq!(
+            shifted.left,
+            at_origin.left - px(40.),
+            "a container away from the window's edge did not shift the popup"
+        );
+        assert_eq!(
+            shifted.time, at_origin.time,
+            "the container's origin changed the time under the pointer"
+        );
+    }
+
+    /// The End Time pill names the whole track, so the pointer does not move it:
+    /// it is the track's right end minus its own width, and nothing else.
+    #[test]
+    fn end_popup_left_is_right_aligned_to_the_track() {
+        assert_eq!(
+            end_popup_left(track(100., 600.), container(0.)),
+            px(700.) - POPUP_WIDTH
+        );
+        assert_eq!(
+            end_popup_left(track(100., 600.), container(40.)),
+            px(700.) - POPUP_WIDTH - px(40.)
+        );
+    }
 }

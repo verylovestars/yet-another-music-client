@@ -117,6 +117,11 @@ pub const TEXT_SMALL_STRONG: TypeScale = TypeScale::new(12., FontWeight::SEMIBOL
 pub const TEXT_SMALL: TypeScale = TypeScale::new(12., FontWeight::NORMAL, 1.35);
 /// Player elapsed/total and the popover login line (§7, §8).
 pub const TEXT_MICRO: TypeScale = TypeScale::new(11., FontWeight::NORMAL, 1.3);
+/// The seek popups' label (§7, `Board - Player States`, state «Наведение на
+/// шкалу»). Line-height 1 because the pill is a fixed 20 px box that centres
+/// its own text: a 1.3 line box would be 14 px tall inside it and centre
+/// nothing.
+pub const TEXT_MICRO_STRONG: TypeScale = TypeScale::new(11., FontWeight::BOLD, 1.);
 /// Rail avatar initials (§2). Line-height 1: the box is the avatar.
 pub const TEXT_INITIALS_S: TypeScale = TypeScale::new(12., FontWeight::SEMIBOLD, 1.);
 /// Popover and Settings avatar initials (§6, §7).
