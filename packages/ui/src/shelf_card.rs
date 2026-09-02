@@ -16,6 +16,12 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// 140.
 const DEFAULT_WIDTH: Pixels = px(158.);
 
+/// The gap between the title and the subtitle. Not on the design's spacing
+/// scale (`SPACE_XS` is 7), so it is this widget's own value — named here
+/// because [`ShelfCard::height`] and the text column below must not disagree
+/// about it.
+const SUBTITLE_GAP: Pixels = px(2.);
+
 /// One card in a shelf: a square cover over a title and an optional subtitle
 /// (design §4.2).
 #[derive(IntoElement)]
@@ -42,6 +48,18 @@ pub struct ShelfCard {
     /// Whether this card stands in for content that does not exist yet. Drawn as
     /// information, never as a fault.
     provisional: bool,
+    /// Whether both text lines are clipped to one line each.
+    ///
+    /// Opt-in, and deliberately so. A windowed grid has to declare each row's
+    /// height before it builds a single card ([`ShelfCard::height`]), and a
+    /// height is only true if no title can wrap into a second line. Home's
+    /// shelves declare nothing and are left exactly as they were; making this
+    /// the default would change their rendering from a change whose spec says
+    /// nothing about Home.
+    ///
+    /// One `truncate()` per line, which is what `ui::TrackRow` already does for
+    /// the same reason (`track_row.rs:595-603`).
+    single_line: bool,
     on_activate: Option<ClickHandler>,
 }
 
@@ -55,6 +73,7 @@ impl ShelfCard {
             cover: None,
             tint: None,
             provisional: false,
+            single_line: false,
             on_activate: None,
         }
     }
@@ -93,6 +112,37 @@ impl ShelfCard {
         self
     }
 
+    /// Clip both text lines to one line each, so this card's height is the one
+    /// [`Self::height`] states.
+    pub fn single_line(mut self) -> Self {
+        self.single_line = true;
+        self
+    }
+
+    /// The height a card of this width occupies, as a function of the geometry
+    /// [`RenderOnce::render`] below lays out — never a measured total.
+    ///
+    /// The cover square is the card's own width; under it sit [`theme::SPACE_S`],
+    /// the title's line box at [`theme::TEXT_BODY_STRONG`], and — when there is a
+    /// subtitle — the 2 px inter-line gap and the subtitle's line box at
+    /// [`theme::TEXT_SMALL`]. Every term is a value this widget already uses, so
+    /// a change to `SPACE_S` or to either type scale fails the test that ties
+    /// this to that geometry rather than silently corrupting the scroll extent
+    /// of a windowed grid that declared it.
+    ///
+    /// Only true for a card built with [`Self::single_line`]: a wrapped title
+    /// adds a line box this arithmetic does not know about.
+    #[must_use]
+    pub fn height(width: Pixels, has_subtitle: bool) -> Pixels {
+        let mut height = width + theme::SPACE_S + theme::TEXT_BODY_STRONG.leading();
+
+        if has_subtitle {
+            height += SUBTITLE_GAP + theme::TEXT_SMALL.leading();
+        }
+
+        height
+    }
+
     pub fn on_activate(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -113,6 +163,7 @@ impl RenderOnce for ShelfCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
         let has_activation = self.on_activate.is_some();
+        let single_line = self.single_line;
 
         v_flex()
             .id(self.id)
@@ -244,12 +295,13 @@ impl RenderOnce for ShelfCard {
                     // taffy's automatic minimum; with an absolute width above,
                     // that minimum has nothing left to override.
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(SUBTITLE_GAP)
                     .overflow_hidden()
                     .child(
                         div()
                             .type_scale(theme::TEXT_BODY_STRONG)
                             .text_color(tokens.text_primary)
+                            .when(single_line, Styled::truncate)
                             .child(self.title),
                     )
                     .when_some(self.subtitle, |this, subtitle| {
@@ -257,6 +309,7 @@ impl RenderOnce for ShelfCard {
                             div()
                                 .type_scale(theme::TEXT_SMALL)
                                 .text_color(tokens.text_tertiary)
+                                .when(single_line, Styled::truncate)
                                 .child(subtitle),
                         )
                     }),
@@ -279,6 +332,10 @@ mod tests {
         assert!(card.tint.is_none());
         assert!(card.cover.is_none());
         assert!(!card.provisional);
+        assert!(
+            !card.single_line,
+            "a plain card clips its text, which would change Home's shelves"
+        );
         assert_eq!(card.width, DEFAULT_WIDTH);
     }
 
@@ -324,6 +381,63 @@ mod tests {
                 .cover
                 .is_none()
         );
+    }
+
+    /// The mode is opt-in and nothing but the builder turns it on, because Home
+    /// draws its cards without it and must be unchanged.
+    #[test]
+    fn clipping_is_opt_in() {
+        assert!(!ShelfCard::new("c", "Плейлист дня").single_line);
+        assert!(
+            ShelfCard::new("c", "Плейлист дня")
+                .single_line()
+                .single_line
+        );
+        assert!(
+            !ShelfCard::new("c", "Плейлист дня")
+                .width(px(128.))
+                .subtitle(Some("Артист"))
+                .single_line,
+            "a builder call other than `single_line` turned clipping on"
+        );
+    }
+
+    /// The declared height is the geometry `render` lays out, term by term: the
+    /// square, `SPACE_S`, the title's line box, and — with a subtitle — the
+    /// inter-line gap and the subtitle's line box. Written out rather than
+    /// compared against a total, so a change to a token or a type scale fails
+    /// here instead of silently corrupting a windowed grid's scroll extent.
+    #[test]
+    fn the_declared_height_is_the_geometry_the_card_lays_out() {
+        let width = px(128.);
+
+        assert_eq!(
+            ShelfCard::height(width, false),
+            width + theme::SPACE_S + theme::TEXT_BODY_STRONG.leading()
+        );
+        assert_eq!(
+            ShelfCard::height(width, true),
+            width
+                + theme::SPACE_S
+                + theme::TEXT_BODY_STRONG.leading()
+                + SUBTITLE_GAP
+                + theme::TEXT_SMALL.leading()
+        );
+
+        // A subtitle is a taller card, which is why a grid declares its rows at
+        // the subtitled height and lets a card with no artists leave the second
+        // line blank rather than shrink out of its row.
+        assert!(ShelfCard::height(width, true) > ShelfCard::height(width, false));
+
+        // The square is the width, so a wider card is taller by exactly that
+        // much and by nothing else.
+        assert_eq!(
+            ShelfCard::height(px(158.), true) - ShelfCard::height(px(128.), true),
+            px(30.)
+        );
+
+        // The gap the text column actually lays out.
+        assert_eq!(SUBTITLE_GAP, px(2.), "the inter-line gap moved");
     }
 
     #[test]

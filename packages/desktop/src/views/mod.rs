@@ -22,6 +22,16 @@ pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
 }
 
+/// The `Альбомы` tab's body. Its own file so the three tab changes that fill
+/// Collection's placeholders do not all edit one.
+mod collection_albums;
+#[cfg(test)]
+pub(crate) use collection_albums::columns_at as albums_columns_at;
+#[cfg(test)]
+pub(crate) fn collection_albums_copy() -> &'static [&'static str] {
+    collection_albums::COPY
+}
+
 mod liked;
 pub use liked::Liked;
 #[cfg(test)]

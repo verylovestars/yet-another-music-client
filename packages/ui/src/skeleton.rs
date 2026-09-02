@@ -247,6 +247,84 @@ impl RenderOnce for SkeletonArtistRow {
     }
 }
 
+/// §12.3's shelf skeleton: one row of square cover blocks, each over a title
+/// bar and a subtitle bar.
+///
+/// This was deliberately left unbuilt until now, and the reason it existed then
+/// is the reason it exists now. Home was the app's only card shelf, and Home's
+/// own spec forbids exactly this rendering — "Home SHALL NOT render an empty,
+/// blank or skeleton-only screen while it waits for data"
+/// (`openspec/specs/home-feed/spec.md:8`) — because Home has six designed cards
+/// to draw meanwhile and drawing them beats drawing their outline. So the
+/// component would have had no caller and would have rotted.
+///
+/// Collection's `Альбомы` grid is the caller that was missing: it has nothing
+/// designed to stand in for a collection it has not fetched, so the outline is
+/// the honest rendering.
+///
+/// **One row, whatever is coming.** The count is the grid's column count, not a
+/// guess at the collection's length: a skeleton as tall as the viewport would
+/// claim a length nobody knows yet, which is the same rule [`SKELETON_ROWS`]
+/// records for a list.
+#[derive(IntoElement)]
+pub struct SkeletonCards {
+    id: ElementId,
+    cards: usize,
+    width: Pixels,
+    gap: Pixels,
+}
+
+impl SkeletonCards {
+    /// `cards` blocks of `width`, separated by `gap`.
+    pub fn new(id: impl Into<ElementId>, cards: usize, width: Pixels, gap: Pixels) -> Self {
+        Self {
+            id: id.into(),
+            cards,
+            width,
+            gap,
+        }
+    }
+}
+
+impl RenderOnce for SkeletonCards {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let width = self.width;
+
+        let cards = (0..self.cards).map(move |index| {
+            // The bars are a fraction of the card rather than the list's
+            // absolute widths: a 128-wide card cannot hold a 180 px bar, and the
+            // cycle is here for the same reason it is there — a row of identical
+            // bars reads as a stripe, and what they stand in for is text.
+            let (title, sub) = CARD_BAR_WIDTHS[index % CARD_BAR_WIDTHS.len()];
+
+            v_flex()
+                .flex_none()
+                .w(width)
+                .gap(theme::SPACE_S)
+                .child(Skeleton::block(width, width, theme::RADIUS_L))
+                .child(
+                    v_flex()
+                        .gap(CARD_BAR_GAP)
+                        .child(Skeleton::bar(width * title, BAR_TITLE))
+                        .child(Skeleton::bar(width * sub, BAR_SUB)),
+                )
+        });
+
+        pulse(
+            self.id,
+            h_flex().items_start().gap(self.gap).children(cards),
+        )
+    }
+}
+
+/// The card bars' widths, as fractions of the card. Cycled for the reason
+/// [`BAR_WIDTHS`] is.
+const CARD_BAR_WIDTHS: [(f32, f32); 4] = [(0.8, 0.5), (0.65, 0.45), (0.9, 0.55), (0.7, 0.4)];
+
+/// The gap between a card skeleton's two bars — `ShelfCard`'s own inter-line
+/// gap, so the outline stands where the text will land.
+const CARD_BAR_GAP: Pixels = px(2.);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +370,37 @@ mod tests {
         assert_eq!(SkeletonArtistRow::new("a", 6).columns, 6);
         assert_eq!(SkeletonArtistRow::new("a", 1).columns, 1);
         assert_eq!(SkeletonArtistRow::new("a", 0).columns, 0);
+    }
+    /// The card skeleton's bars are fractions of the card, so a narrow card
+    /// cannot be given a bar wider than itself — which is what the list's
+    /// absolute widths would do at 128.
+    #[test]
+    fn a_card_skeletons_bars_fit_inside_the_card() {
+        for (title, sub) in CARD_BAR_WIDTHS {
+            assert!(title > 0. && title <= 1., "a title bar overflows its card");
+            assert!(sub > 0. && sub <= 1., "a subtitle bar overflows its card");
+            assert!(title > sub, "the subtitle bar is not the shorter line");
+        }
+
+        assert_ne!(
+            CARD_BAR_WIDTHS[0], CARD_BAR_WIDTHS[1],
+            "two adjacent cards share a bar width"
+        );
+        assert_eq!(
+            CARD_BAR_GAP,
+            px(2.),
+            "the card skeleton's inter-line gap left `ShelfCard`'s"
+        );
+    }
+
+    /// The shelf skeleton is a *row*: it takes the column count its caller
+    /// computed and never decides a length of its own.
+    #[test]
+    fn a_card_skeleton_is_one_row_at_the_count_it_was_given() {
+        let cards = SkeletonCards::new("albums-skeleton", 6, px(128.), theme::SPACE_L);
+
+        assert_eq!(cards.cards, 6);
+        assert_eq!(cards.width, px(128.));
+        assert_eq!(cards.gap, theme::SPACE_L);
     }
 }

@@ -210,3 +210,13 @@ is `74d6472`, which is `collection-overview-tab` merged into
   — the four states, the retry, the session transitions, the bounded row count,
   the offset surviving hydration, the column count at 1100 and at 760 — but the
   manual passes those tasks name remain outstanding.
+
+- **Merge note (`collection-albums-tab` reconciliation).** The two changes each added
+  `model/grid.rs`, `SHELL_CHROME_WIDTH` and a card skeleton. `collection-albums-tab`'s grid shape
+  won — `f32` in place of `Pixels`, which keeps `model/` free of `gpui` without a single exception,
+  and a `row` slice in place of a `Vec<Vec<T>>` partition, which a windowed list must not
+  materialise — and `Артисты`'s `columns`/`rows` are now thin adapters over it, converting at the
+  view boundary. This change's `SHELL_CHROME_WIDTH` won: 99, recomputed from the four shell tokens
+  and pinned by the design's 1001 px Content Card. The content card's border and the body's
+  horizontal inset that the other change had folded into its own 143 are subtracted on top of it by
+  `body_content_width`, which both tabs call, so both derive 957 at 1100 and 617 at 760.

@@ -367,6 +367,12 @@ fn navbar_icon(route: Route) -> AppIcon {
     }
 }
 
+/// The content card's hairline border, one pixel on each side.
+///
+/// `border_1()` is stated in [`AppLayout::route_outlet`] as a call rather than
+/// as a number, so the number lives here beside the width that sums it.
+const OUTLET_BORDER: gpui::Pixels = px(1.);
+
 /// Everything the shell puts to the left and the right of a route's content
 /// card, added up: the left inset, the nav rail, the gap after it and the right
 /// inset.
@@ -374,10 +380,11 @@ fn navbar_icon(route: Route) -> AppIcon {
 /// **Declared, not measured.** A grid that windows its rows must know its
 /// column count *before* the element tree exists, and GPUI resolves layout only
 /// after `render` returns — so a windowed body derives the width available to
-/// it as the viewport's width minus this, minus the scroll area's own inset. A
-/// `canvas` or a deferred measurement would give the true width one frame late,
-/// and the first frame after every resize would lay out at the previous column
-/// count and visibly reflow.
+/// it as the viewport's width minus this, minus the content card's border and
+/// the scroll area's own inset ([`body_content_width`]). A `canvas` or a
+/// deferred measurement would give the true width one frame late, and the first
+/// frame after every resize would lay out at the previous column count and
+/// visibly reflow.
 ///
 /// The risk a declared constant carries is drifting out of step with the layout
 /// it describes, so [`the_declared_chrome_is_the_shell_it_describes`] recomputes
@@ -387,6 +394,29 @@ fn navbar_icon(route: Route) -> AppIcon {
 ///
 /// [`the_declared_chrome_is_the_shell_it_describes`]: tests::the_declared_chrome_is_the_shell_it_describes
 pub const SHELL_CHROME_WIDTH: gpui::Pixels = px(99.);
+
+/// The width a route body's *content box* has inside a window `viewport` wide:
+/// the shell's chrome, and then the content card's own hairline border and the
+/// body's horizontal inset on top of it.
+///
+/// One function rather than a second constant, and one function rather than a
+/// subtraction per tab: every Collection grid derives its column count from
+/// this, and two tabs computing a different width for the same window would
+/// draw two different grids side by side. Every term is drawn by an element in
+/// this file or in `packages/ui/src/page.rs`, and the test below sums the same
+/// constants, so moving one fails the build rather than clipping a card.
+///
+/// | value | drawn by |
+/// | ----- | -------- |
+/// |  99 | [`SHELL_CHROME_WIDTH`] — the shell's insets, the rail and its gap |
+/// |   1 | the content card's `border_1()`, left |
+/// |  21 | `PageContent`'s `px(BODY_PADDING_X)`, left |
+/// |  21 | `PageContent`'s `px(BODY_PADDING_X)`, right |
+/// |   1 | the content card's `border_1()`, right |
+#[must_use]
+pub fn body_content_width(viewport: gpui::Pixels) -> gpui::Pixels {
+    viewport - SHELL_CHROME_WIDTH - OUTLET_BORDER * 2. - ui::BODY_PADDING_X * 2.
+}
 
 impl Render for AppLayout {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -483,5 +513,23 @@ mod tests {
             px(1001.),
             "the designed window no longer produces the design's Content Card"
         );
+    }
+
+    /// The body's own content box, recomputed from the constants the elements
+    /// between the content card's edge and the body's text actually draw — and
+    /// checked at the two window widths every grid claim in this repo is made
+    /// about.
+    #[test]
+    fn the_body_content_width_is_the_sum_of_what_draws_it() {
+        for viewport in [px(760.), px(1100.), px(2400.)] {
+            assert_eq!(
+                body_content_width(viewport),
+                viewport - SHELL_CHROME_WIDTH - OUTLET_BORDER * 2. - ui::BODY_PADDING_X * 2.,
+                "at {viewport:?}"
+            );
+        }
+
+        assert_eq!(body_content_width(px(1100.)), px(957.));
+        assert_eq!(body_content_width(px(760.)), px(617.));
     }
 }

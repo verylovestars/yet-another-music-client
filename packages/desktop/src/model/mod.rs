@@ -41,7 +41,9 @@ mod track_count;
 pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
 pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
-pub use grid::{columns, rows};
+/// The card grid's arithmetic. Shared by every Collection tab that draws one,
+/// so the three of them cannot disagree about where a row ends.
+pub use grid::{columns as grid_columns, row as grid_row, rows as grid_rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};

@@ -18,6 +18,7 @@ use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, 
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
+use super::collection_albums::{self, AlbumsGrid};
 use super::collection_artists::{self, ArtistsGridState};
 
 /// The page title, verbatim from the design (§3).
@@ -109,6 +110,10 @@ pub struct Collection {
     /// can observe it.
     #[cfg(test)]
     pub(super) artists_built_rows: std::cell::Cell<usize>,
+    /// The `Альбомы` grid's render-local state — its own scroll position and its
+    /// item-size memo. Held here because it has to survive a frame; everything
+    /// else about that tab lives in `views/collection_albums.rs`.
+    albums: AlbumsGrid,
     /// Retained: both sources have to follow the session without a
     /// re-navigation, and a dropped subscription stops delivery silently.
     _session: Subscription,
@@ -169,6 +174,7 @@ impl Collection {
             artists_sizes: ItemSizes::default(),
             #[cfg(test)]
             artists_built_rows: std::cell::Cell::new(0),
+            albums: AlbumsGrid::new(),
             _session: subscription,
         }
     }
@@ -200,15 +206,20 @@ impl Collection {
     /// nothing.
     fn reset_scroll(&mut self) {
         self.scroll_handle.set_offset(Point::default());
+        // Each grid scrolls itself, so each has an offset of its own — and this
+        // stays their only writer, which is what keeps a summary arriving and a
+        // cover landing from moving either.
         self.artists_scroll.set_offset(Point::default());
+        self.albums.reset_scroll();
     }
 
-    /// Load the collection again after a failure, and send the body back to the
-    /// top.
+    /// Command: load the account's collection again after a failure, and send
+    /// the body back to the top.
     ///
-    /// Named because two failure states offer it — the Overview's shelf and the
-    /// `Артисты` grid — and the reset belongs with the command rather than
-    /// beside each caller.
+    /// Named because three failure states offer it — the Overview's shelf and
+    /// the two grids, which are built in other files and cannot reach this
+    /// view's fields. One command recovers any of them, and the body returns to
+    /// the top because the grid about to render is a different one.
     pub(crate) fn retry_library(&mut self, cx: &mut Context<Self>) {
         self.library.update(cx, |library, cx| library.retry(cx));
         self.reset_scroll();
@@ -253,6 +264,25 @@ impl Collection {
     pub(crate) fn built_rows(&self) -> usize {
         self.artists_built_rows.get()
     }
+
+    /// How many row items the `Альбомы` grid's windowed builder was asked to
+    /// build on the last frame — the window bound, which nothing else can see.
+    #[cfg(test)]
+    pub(crate) fn albums_built_rows(&self) -> usize {
+        self.albums.built_rows()
+    }
+
+    /// The `Альбомы` grid's own offset. A second handle, because a windowed list
+    /// scrolls itself.
+    #[cfg(test)]
+    pub(crate) fn albums_offset_for_test(&self) -> Point<Pixels> {
+        self.albums.offset()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn albums_scroll_to_for_test(&self, offset: Point<Pixels>) {
+        self.albums.scroll_to(offset);
+    }
 }
 
 /// Everything the Overview draws, read once in `render`.
@@ -279,6 +309,24 @@ impl Render for Collection {
         // toggled anywhere in the app.
         let tab = self.vm.read(cx).tab();
         let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
+        let header = PageHeader::new(TITLE).beside(tabs(tab, cx));
+
+        // The one place a tab body other than the Overview's is chosen. Each of
+        // the tabs that fills a placeholder owns its own file, so concurrent
+        // changes cannot collide over this one.
+        if tab == CollectionTab::Albums {
+            return collection_albums::albums_page(
+                header,
+                signed_in,
+                &mut self.albums,
+                &self.library,
+                &self.app,
+                &self.scroll_handle,
+                window,
+                cx,
+            );
+        }
+
         let overview = Overview {
             app: self.app.clone(),
             likes: LikesVm::global(cx).read(cx).state().clone(),
@@ -287,14 +335,13 @@ impl Render for Collection {
             playlists: self.library.read(cx).own_playlists().clone(),
         };
 
-        let header = PageHeader::new(TITLE).beside(tabs(tab, cx));
-
-        // The one dispatch point for the `Артисты` tab's body. It is decided
-        // here rather than inside `body` because the choice is not only *what*
-        // to draw but which framing form the page takes: a windowed grid
-        // scrolls itself, and GPUI's scroll listener is bubble-phase with no
-        // stop, so nesting it in the scrolling column below would apply one
-        // wheel delta twice.
+        // The `Артисты` tab's dispatch, decided here for the same reason
+        // `Альбомы`'s is, and after the Overview's read because its body is
+        // drawn from `overview.artists`: the choice is not only *what* to draw
+        // but which framing form the page takes: a windowed grid scrolls
+        // itself, and GPUI's scroll listener is bubble-phase with no stop, so
+        // nesting it in the scrolling column below would apply one wheel delta
+        // twice.
         //
         // `render`'s `has_rows` guard is left hardcoded to `Треки`'s successor
         // on purpose: a second implemented tab must not inherit another list's
@@ -327,13 +374,19 @@ impl Render for Collection {
                 PageContent::new("collection-body", &self.scroll_handle).child(body)
             };
 
-            return PageContainer::new().child(header).child(content);
+            return PageContainer::new()
+                .child(header)
+                .child(content)
+                .into_any_element();
         }
 
-        PageContainer::new().child(header).child(
-            PageContent::new("collection-body", &self.scroll_handle)
-                .children(body(tab, signed_in, &overview, cx)),
-        )
+        PageContainer::new()
+            .child(header)
+            .child(
+                PageContent::new("collection-body", &self.scroll_handle)
+                    .children(body(tab, signed_in, &overview, cx)),
+            )
+            .into_any_element()
     }
 }
 

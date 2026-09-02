@@ -4,7 +4,7 @@ use gpui::{App, Context, Subscription, Task};
 use ymapi::{TrackSummary, YMApi};
 
 use crate::model::CollectionTab;
-use crate::viewmodel::{LikesVm, SessionVm};
+use crate::viewmodel::{LibraryVm, LikesVm, SessionVm};
 
 /// How many liked tracks the Overview's card previews (design §6).
 pub const PREVIEW_ROWS: usize = 6;
@@ -103,6 +103,13 @@ impl CollectionVm {
     ///
     /// It no longer clears an unlike notice: the notice is the liked library's,
     /// and a tab switch has no opinion about it.
+    ///
+    /// A tab that draws the account's collection asks for it here, on the
+    /// selection path, and never from the view's `render` — a redraw requested
+    /// during the draw phase is silently discarded, and `app-state` forbids the
+    /// mutation outright. `LibraryVm::ensure_loaded` is idempotent by
+    /// `collection-sync-library`'s contract, so re-selecting the tab issues
+    /// nothing and an anonymous session issues nothing either.
     pub fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
         if self.tab == tab {
             return;
@@ -110,6 +117,12 @@ impl CollectionVm {
 
         self.tab = tab;
         cx.notify();
+
+        if tab.reads_library() {
+            // A nested update on a *different* entity, which is fine; what
+            // panics is reaching back into this one.
+            LibraryVm::global(cx).update(cx, |library, cx| library.ensure_loaded(cx));
+        }
     }
 
     /// Command: open the route.

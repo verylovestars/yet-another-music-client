@@ -26,7 +26,7 @@ use ui::{
 use ymapi::{ArtistSummary, CoverSize};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::HydrationState;
+use crate::model::{HydrationState, grid_columns, grid_row, grid_rows};
 use crate::viewmodel::LibraryVm;
 
 use super::Collection;
@@ -121,10 +121,18 @@ pub(super) fn state(signed_in: bool, artists: &HydrationState<ArtistSummary>) ->
 /// GPUI resolves layout only after `render` returns.
 #[must_use]
 pub(super) fn columns(window: &Window) -> usize {
-    let available =
-        window.viewport_size().width - crate::SHELL_CHROME_WIDTH - BODY_PADDING_X - BODY_PADDING_X;
+    // The shell's chrome, the content card's border and the body's own
+    // horizontal inset, summed in one place so this tab and `Альбомы` cannot
+    // derive two different widths for one window.
+    let available = crate::body_content_width(window.viewport_size().width);
 
-    crate::model::columns(available, ARTIST_CARD_WIDTH, theme::SPACE_L)
+    // The grid's arithmetic is framework-free — `model/` may not import `gpui` —
+    // so the lengths cross the view boundary as plain `f32`.
+    grid_columns(
+        f32::from(available),
+        f32::from(ARTIST_CARD_WIDTH),
+        f32::from(theme::SPACE_L),
+    )
 }
 
 /// The ordered partition of the planned ids into rows of [`columns`].
@@ -134,7 +142,11 @@ pub(super) fn columns(window: &Window) -> usize {
 /// as the fan-out completes.
 #[must_use]
 pub(super) fn rows(artists: &HydrationState<ArtistSummary>, columns: usize) -> Rc<[Vec<u64>]> {
-    crate::model::rows(artists.keys(), columns).into()
+    let keys = artists.keys();
+
+    (0..grid_rows(keys.len(), columns))
+        .map(|row| grid_row(keys, row, columns).to_vec())
+        .collect()
 }
 
 /// The item heights a windowed grid of `rows` rows declares.
