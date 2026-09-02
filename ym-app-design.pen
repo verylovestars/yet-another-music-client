@@ -16087,6 +16087,1234 @@
           "width": "fill_container"
         }
       ]
+    },
+    {
+      "type": "frame",
+      "id": "LcY2V",
+      "x": 10672,
+      "y": 0,
+      "name": "Board - macOS App Icon",
+      "clip": true,
+      "width": 1480,
+      "height": 1300,
+      "fill": "#F3F3F1",
+      "layout": "vertical",
+      "gap": 28,
+      "padding": 48,
+      "children": [
+        {
+          "type": "frame",
+          "id": "o5CHoy",
+          "name": "Board Header",
+          "width": "fill_container",
+          "justifyContent": "space_between",
+          "alignItems": "end",
+          "children": [
+            {
+              "type": "frame",
+              "id": "UT0M2",
+              "name": "Header Copy",
+              "width": 900,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "V3wUWz",
+                  "name": "Eyebrow",
+                  "fill": "$text-secondary",
+                  "content": "DESKTOP IDENTITY / macOS",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 13,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.8
+                },
+                {
+                  "type": "text",
+                  "id": "Xc8dk",
+                  "name": "Board Title",
+                  "fill": "$text-primary",
+                  "content": "YM Music — App Icon",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 42,
+                  "fontWeight": "700",
+                  "letterSpacing": -1.2
+                },
+                {
+                  "type": "text",
+                  "id": "AyJW1",
+                  "name": "Board Subtitle",
+                  "fill": "$text-secondary",
+                  "content": "One bold symbol. Native macOS depth. Existing product palette.",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 17,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "BTTz3",
+              "name": "Status Badge",
+              "fill": "$bg-surface",
+              "cornerRadius": 18,
+              "stroke": "$border-hairline",
+              "strokeWidth": 1,
+              "gap": 8,
+              "padding": [
+                9,
+                14
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "ellipse",
+                  "id": "MbSM7",
+                  "name": "Status Dot",
+                  "fill": "$accent",
+                  "width": 8,
+                  "height": 8
+                },
+                {
+                  "type": "text",
+                  "id": "L0aXv",
+                  "name": "Status Label",
+                  "fill": "$text-primary",
+                  "content": "ICON CONCEPT 01",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 12,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "lWZ0v",
+          "name": "Icon Design Content",
+          "width": "fill_container",
+          "height": 700,
+          "gap": 32,
+          "children": [
+            {
+              "type": "frame",
+              "id": "zSjry",
+              "name": "Hero Icon Stage",
+              "clip": true,
+              "width": 820,
+              "height": "fill_container",
+              "fill": "#FFFFFF",
+              "cornerRadius": 24,
+              "stroke": "$border-hairline",
+              "strokeWidth": 1,
+              "layout": "none",
+              "children": [
+                {
+                  "type": "ellipse",
+                  "id": "OBVii",
+                  "x": 72,
+                  "y": 62,
+                  "name": "Stage Yellow Glow",
+                  "opacity": 0.8,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "radial",
+                    "enabled": true,
+                    "opacity": 0.48,
+                    "rotation": 0,
+                    "size": {
+                      "width": 1,
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#FFE45C",
+                        "position": 0
+                      },
+                      {
+                        "color": "#FFF3A033",
+                        "position": 0.52
+                      },
+                      {
+                        "color": "#FED42B00",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "width": 560,
+                  "height": 560
+                },
+                {
+                  "type": "frame",
+                  "id": "T4T1wY",
+                  "x": 168,
+                  "y": 90,
+                  "name": "macOS Icon Master",
+                  "clip": true,
+                  "width": 480,
+                  "height": 480,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#FFE96B",
+                        "position": 0
+                      },
+                      {
+                        "color": "#FFD92F",
+                        "position": 0.55
+                      },
+                      {
+                        "color": "#F5B900",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 108,
+                  "stroke": "#FFFFFFB3",
+                  "strokeWidth": 2,
+                  "strokeAlignment": "inner",
+                  "effect": [
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#A98C1640",
+                      "offset": {
+                        "x": 0,
+                        "y": 20
+                      },
+                      "blur": 36,
+                      "spread": -8
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#FFFFFF80",
+                      "offset": {
+                        "x": 0,
+                        "y": 2
+                      }
+                    }
+                  ],
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "n75kqZ",
+                      "x": 90,
+                      "y": 90,
+                      "name": "Disc",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "radial",
+                        "enabled": true,
+                        "rotation": 0,
+                        "size": {
+                          "width": 1.1,
+                          "height": 1.1
+                        },
+                        "colors": [
+                          {
+                            "color": "#3A3630",
+                            "position": 0
+                          },
+                          {
+                            "color": "#1E1C19",
+                            "position": 0.6
+                          },
+                          {
+                            "color": "#111010",
+                            "position": 1
+                          }
+                        ],
+                        "center": {
+                          "x": 0.35,
+                          "y": 0.3
+                        }
+                      },
+                      "width": 300,
+                      "height": 300,
+                      "stroke": "#FFFFFF33",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner"
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "fBxb5",
+                      "x": 204,
+                      "y": 204,
+                      "name": "Hole",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 180,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#FFE96B",
+                            "position": 0
+                          },
+                          {
+                            "color": "#F5B900",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": 72,
+                      "height": 72
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "Nv5Hq",
+                  "x": 48,
+                  "y": 628,
+                  "name": "Master Size Label",
+                  "fill": "$text-tertiary",
+                  "content": "MASTER / 512 × 512",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 12,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.3
+                },
+                {
+                  "type": "text",
+                  "id": "a5XCOn",
+                  "x": 512,
+                  "y": 624,
+                  "name": "Concept Note",
+                  "fill": "$text-secondary",
+                  "content": "record mark, native finish",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "eOOKm",
+              "name": "Icon System Details",
+              "width": "fill_container",
+              "height": "fill_container",
+              "layout": "vertical",
+              "gap": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "nOIaW",
+                  "name": "Design Principle",
+                  "width": "fill_container",
+                  "fill": "$bg-player",
+                  "cornerRadius": 20,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 24,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "W4xvnD",
+                      "name": "Principle Label",
+                      "fill": "$text-on-dark-dim",
+                      "content": "DESIGN PRINCIPLE",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "600",
+                      "letterSpacing": 1.4
+                    },
+                    {
+                      "type": "text",
+                      "id": "poFom",
+                      "name": "Principle Title",
+                      "fill": "$text-on-dark",
+                      "content": "One shape, native finish.",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 28,
+                      "fontWeight": "650",
+                      "letterSpacing": -0.5
+                    },
+                    {
+                      "type": "text",
+                      "id": "keusy",
+                      "name": "Principle Body",
+                      "fill": "$text-on-dark-dim",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "A single dark disc on a yellow tile. Soft top-to-bottom gradients and an edge highlight follow macOS icon guidance while the silhouette stays instantly readable.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "$font-ui",
+                      "fontSize": 15,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "BPDbi",
+                  "name": "Actual Product Palette",
+                  "width": "fill_container",
+                  "fill": "$bg-surface",
+                  "cornerRadius": 20,
+                  "stroke": "$border-hairline",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 14,
+                  "padding": 22,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "xdXoK",
+                      "name": "Palette Label",
+                      "fill": "$text-secondary",
+                      "content": "CLEAN ICON PALETTE",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "600",
+                      "letterSpacing": 1.3
+                    },
+                    {
+                      "type": "frame",
+                      "id": "GIgH4",
+                      "name": "Palette Swatches",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "hmivL",
+                          "name": "Accent Swatch",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "rectangle",
+                              "cornerRadius": 10,
+                              "id": "A4Zci",
+                              "name": "Accent Color",
+                              "fill": "#FFD92F",
+                              "width": "fill_container",
+                              "height": 54,
+                              "stroke": "$border-hairline",
+                              "strokeWidth": 1
+                            },
+                            {
+                              "type": "text",
+                              "id": "GGsCI",
+                              "name": "Accent Name",
+                              "fill": "$text-primary",
+                              "content": "Accent",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "T6YBaO",
+                              "name": "Accent Hex",
+                              "fill": "$text-tertiary",
+                              "content": "#FED42B",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "HfSYF",
+                          "name": "Logo Swatch",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "rectangle",
+                              "cornerRadius": 10,
+                              "id": "RWUZi",
+                              "name": "Logo Color",
+                              "fill": "#F5B900",
+                              "width": "fill_container",
+                              "height": 54,
+                              "stroke": "$border-hairline",
+                              "strokeWidth": 1
+                            },
+                            {
+                              "type": "text",
+                              "id": "wsdjS",
+                              "name": "Logo Name",
+                              "fill": "$text-primary",
+                              "content": "Gold",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "n746Z",
+                              "name": "Logo Hex",
+                              "fill": "$text-tertiary",
+                              "content": "#F5B900",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "GECxV",
+                          "name": "Player Swatch",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "rectangle",
+                              "cornerRadius": 10,
+                              "id": "BLwWh",
+                              "name": "Player Color",
+                              "fill": "$bg-player",
+                              "width": "fill_container",
+                              "height": 54,
+                              "stroke": "$border-hairline",
+                              "strokeWidth": 1
+                            },
+                            {
+                              "type": "text",
+                              "id": "bKFUx",
+                              "name": "Player Name",
+                              "fill": "$text-primary",
+                              "content": "Player",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "tWDnw",
+                              "name": "Player Hex",
+                              "fill": "$text-tertiary",
+                              "content": "#1F1D1A",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "z2RRg9",
+                          "name": "Surface Swatch",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "rectangle",
+                              "cornerRadius": 10,
+                              "id": "X53jk",
+                              "name": "Surface Color",
+                              "fill": "$bg-surface",
+                              "width": "fill_container",
+                              "height": 54,
+                              "stroke": "$border-hairline",
+                              "strokeWidth": 1
+                            },
+                            {
+                              "type": "text",
+                              "id": "zDXoA",
+                              "name": "Surface Name",
+                              "fill": "$text-primary",
+                              "content": "Surface",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 12,
+                              "fontWeight": "600"
+                            },
+                            {
+                              "type": "text",
+                              "id": "w0Koi",
+                              "name": "Surface Hex",
+                              "fill": "$text-tertiary",
+                              "content": "#FFFFFF",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 10,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "pgic9",
+                  "name": "macOS Pattern Notes",
+                  "width": "fill_container",
+                  "fill": "$bg-surface",
+                  "cornerRadius": 20,
+                  "stroke": "$border-hairline",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 12,
+                  "padding": 22,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "HnCy8",
+                      "name": "Pattern Label",
+                      "fill": "$text-secondary",
+                      "content": "macOS ICON PATTERNS",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 12,
+                      "fontWeight": "600",
+                      "letterSpacing": 1.3
+                    },
+                    {
+                      "type": "frame",
+                      "id": "y0BbSI",
+                      "name": "Pattern One disc, one dot",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "mvmZ3",
+                          "name": "Pattern Icon",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "circle",
+                          "library": "lucide",
+                          "weight": 500,
+                          "fill": "$logo"
+                        },
+                        {
+                          "type": "text",
+                          "id": "IxTIV",
+                          "name": "Pattern Text",
+                          "fill": "$text-primary",
+                          "content": "One disc, one dot",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Qi73o",
+                      "name": "Pattern Subtle vertical gradient, light on top",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "Ov7CQ",
+                          "name": "Pattern Icon",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "sun",
+                          "library": "lucide",
+                          "weight": 500,
+                          "fill": "$logo"
+                        },
+                        {
+                          "type": "text",
+                          "id": "V1rS9P",
+                          "name": "Pattern Text",
+                          "fill": "$text-primary",
+                          "content": "Subtle vertical gradient, light on top",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "CY723",
+                      "name": "Pattern Large subject fills the tile",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "dC3hl",
+                          "name": "Pattern Icon",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "maximize",
+                          "library": "lucide",
+                          "weight": 500,
+                          "fill": "$logo"
+                        },
+                        {
+                          "type": "text",
+                          "id": "MsJDx",
+                          "name": "Pattern Text",
+                          "fill": "$text-primary",
+                          "content": "Large subject fills the tile",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "XpDii",
+                      "name": "Pattern No text, one memorable silhouette",
+                      "width": "fill_container",
+                      "gap": 12,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "ohKIj",
+                          "name": "Pattern Icon",
+                          "width": 18,
+                          "height": 18,
+                          "icon": "type",
+                          "library": "lucide",
+                          "weight": 500,
+                          "fill": "$logo"
+                        },
+                        {
+                          "type": "text",
+                          "id": "nDJP6",
+                          "name": "Pattern Text",
+                          "fill": "$text-primary",
+                          "content": "No text, one memorable silhouette",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "eTGiD",
+          "name": "Scale and Context Preview",
+          "width": "fill_container",
+          "height": 170,
+          "gap": 20,
+          "children": [
+            {
+              "type": "frame",
+              "id": "IOhjc",
+              "name": "Preview Introduction",
+              "width": 260,
+              "height": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "justifyContent": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "V9W5Ud",
+                  "name": "Preview Label",
+                  "fill": "$text-secondary",
+                  "content": "SCALE TEST",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 12,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.3
+                },
+                {
+                  "type": "text",
+                  "id": "SvOb6",
+                  "name": "Preview Title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Clear from Dock to list.",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 20,
+                  "fontWeight": "650"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "u1oiko",
+              "name": "Dock Preview",
+              "width": "fill_container",
+              "height": "fill_container",
+              "fill": {
+                "type": "gradient",
+                "gradientType": "linear",
+                "enabled": true,
+                "rotation": 90,
+                "size": {
+                  "height": 1
+                },
+                "colors": [
+                  {
+                    "color": "#393735",
+                    "position": 0
+                  },
+                  {
+                    "color": "#1A1918",
+                    "position": 1
+                  }
+                ]
+              },
+              "cornerRadius": 18,
+              "gap": 18,
+              "padding": [
+                14,
+                20
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Xo1Xh",
+                  "name": "Dock Context Label",
+                  "fill": "$text-on-dark-dim",
+                  "content": "DOCK / 128",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.1
+                },
+                {
+                  "type": "frame",
+                  "id": "Mxxej",
+                  "name": "Dock Icon 128",
+                  "clip": true,
+                  "width": 112,
+                  "height": 112,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#FFE96B",
+                        "position": 0
+                      },
+                      {
+                        "color": "#FFD92F",
+                        "position": 0.55
+                      },
+                      {
+                        "color": "#F5B900",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 25,
+                  "stroke": "#FFFFFFB3",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "effect": [
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#00000066",
+                      "offset": {
+                        "x": 0,
+                        "y": 7
+                      },
+                      "blur": 12
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#FFFFFF80",
+                      "offset": {
+                        "x": 0,
+                        "y": 1
+                      }
+                    }
+                  ],
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "ULMNb",
+                      "x": 21,
+                      "y": 21,
+                      "name": "Disc",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "radial",
+                        "enabled": true,
+                        "rotation": 0,
+                        "size": {
+                          "width": 1.1,
+                          "height": 1.1
+                        },
+                        "colors": [
+                          {
+                            "color": "#3A3630",
+                            "position": 0
+                          },
+                          {
+                            "color": "#1E1C19",
+                            "position": 0.6
+                          },
+                          {
+                            "color": "#111010",
+                            "position": 1
+                          }
+                        ],
+                        "center": {
+                          "x": 0.35,
+                          "y": 0.3
+                        }
+                      },
+                      "width": 70,
+                      "height": 70,
+                      "stroke": "#FFFFFF33",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner"
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "Nb2Jt",
+                      "x": 47.5,
+                      "y": 47.5,
+                      "name": "Hole",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 180,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#FFE96B",
+                            "position": 0
+                          },
+                          {
+                            "color": "#F5B900",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": 17,
+                      "height": 17
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "QdMIO",
+                  "name": "Dock App Name",
+                  "fill": "$text-on-dark",
+                  "content": "YM Music",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "n8J9oQ",
+              "name": "Finder Preview",
+              "width": "fill_container",
+              "height": "fill_container",
+              "fill": "$bg-surface",
+              "cornerRadius": 18,
+              "stroke": "$border-hairline",
+              "strokeWidth": 1,
+              "gap": 16,
+              "padding": [
+                14,
+                20
+              ],
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "rJJMM",
+                  "name": "Finder Context Label",
+                  "fill": "$text-tertiary",
+                  "content": "FINDER",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11,
+                  "fontWeight": "600",
+                  "letterSpacing": 1.1
+                },
+                {
+                  "type": "frame",
+                  "id": "kmCeB",
+                  "name": "Finder Icon 64",
+                  "clip": true,
+                  "width": 64,
+                  "height": 64,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#FFE96B",
+                        "position": 0
+                      },
+                      {
+                        "color": "#FFD92F",
+                        "position": 0.55
+                      },
+                      {
+                        "color": "#F5B900",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 15,
+                  "stroke": "#FFFFFFB3",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "effect": [
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#00000033",
+                      "offset": {
+                        "x": 0,
+                        "y": 3
+                      },
+                      "blur": 6
+                    },
+                    {
+                      "type": "shadow",
+                      "shadowType": "outer",
+                      "color": "#FFFFFF80",
+                      "offset": {
+                        "x": 0,
+                        "y": 1
+                      }
+                    }
+                  ],
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "w0AVO",
+                      "x": 12,
+                      "y": 12,
+                      "name": "Disc",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "radial",
+                        "enabled": true,
+                        "rotation": 0,
+                        "size": {
+                          "width": 1.1,
+                          "height": 1.1
+                        },
+                        "colors": [
+                          {
+                            "color": "#3A3630",
+                            "position": 0
+                          },
+                          {
+                            "color": "#1E1C19",
+                            "position": 0.6
+                          },
+                          {
+                            "color": "#111010",
+                            "position": 1
+                          }
+                        ],
+                        "center": {
+                          "x": 0.35,
+                          "y": 0.3
+                        }
+                      },
+                      "width": 40,
+                      "height": 40,
+                      "stroke": "#FFFFFF33",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner"
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "k7nTYc",
+                      "x": 27,
+                      "y": 27,
+                      "name": "Hole",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 180,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#FFE96B",
+                            "position": 0
+                          },
+                          {
+                            "color": "#F5B900",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": 10,
+                      "height": 10
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "a4NBPN",
+                  "name": "List Icon 32",
+                  "clip": true,
+                  "width": 32,
+                  "height": 32,
+                  "fill": {
+                    "type": "gradient",
+                    "gradientType": "linear",
+                    "enabled": true,
+                    "rotation": 180,
+                    "size": {
+                      "height": 1
+                    },
+                    "colors": [
+                      {
+                        "color": "#FFE96B",
+                        "position": 0
+                      },
+                      {
+                        "color": "#FFD92F",
+                        "position": 0.55
+                      },
+                      {
+                        "color": "#F5B900",
+                        "position": 1
+                      }
+                    ]
+                  },
+                  "cornerRadius": 7,
+                  "stroke": "#FFFFFFB3",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "none",
+                  "children": [
+                    {
+                      "type": "ellipse",
+                      "id": "Gqfs8",
+                      "x": 6,
+                      "y": 6,
+                      "name": "Disc",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "radial",
+                        "enabled": true,
+                        "rotation": 0,
+                        "size": {
+                          "width": 1.1,
+                          "height": 1.1
+                        },
+                        "colors": [
+                          {
+                            "color": "#3A3630",
+                            "position": 0
+                          },
+                          {
+                            "color": "#1E1C19",
+                            "position": 0.6
+                          },
+                          {
+                            "color": "#111010",
+                            "position": 1
+                          }
+                        ],
+                        "center": {
+                          "x": 0.35,
+                          "y": 0.3
+                        }
+                      },
+                      "width": 20,
+                      "height": 20,
+                      "stroke": "#FFFFFF33",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner"
+                    },
+                    {
+                      "type": "ellipse",
+                      "id": "xnOIf",
+                      "x": 13.5,
+                      "y": 13.5,
+                      "name": "Hole",
+                      "fill": {
+                        "type": "gradient",
+                        "gradientType": "linear",
+                        "enabled": true,
+                        "rotation": 180,
+                        "size": {
+                          "height": 1
+                        },
+                        "colors": [
+                          {
+                            "color": "#FFE96B",
+                            "position": 0
+                          },
+                          {
+                            "color": "#F5B900",
+                            "position": 1
+                          }
+                        ]
+                      },
+                      "width": 5,
+                      "height": 5
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "I15Hqk",
+                  "name": "Finder App Name",
+                  "fill": "$text-primary",
+                  "content": "YM Music.app",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 14,
+                  "fontWeight": "550"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ],
   "themes": {
