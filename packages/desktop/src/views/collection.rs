@@ -502,6 +502,13 @@ impl Render for Collection {
 fn tabs(tab: CollectionTab, cx: &mut Context<Collection>) -> impl IntoElement + use<> {
     let tokens = theme::tokens(cx);
 
+    // The pill's height, from `Tab Обзор` (`jBIDg`): 30, which is `[7, 12]`
+    // around a 13/1.2 label. Pinned rather than derived, because the label
+    // draws at the scale's 1.35 line-height, and `py(SPACE_XS)` around that
+    // came to 32 — two taller than the design, and enough to push the header
+    // band past the 54 every other screen has.
+    const TAB_HEIGHT: Pixels = px(30.);
+
     h_flex().flex_none().items_center().gap(px(4.)).children(
         CollectionTab::ALL.iter().copied().map(|candidate| {
             let active = candidate == tab;
@@ -510,8 +517,8 @@ fn tabs(tab: CollectionTab, cx: &mut Context<Collection>) -> impl IntoElement + 
                 .id(ElementId::Name(SharedString::from(candidate.label())))
                 .flex_none()
                 .items_center()
+                .h(TAB_HEIGHT)
                 .px(px(12.))
-                .py(theme::SPACE_XS)
                 .rounded(theme::RADIUS_M)
                 // Active is a filled pill, not only a darker label — the same
                 // reasoning the nav rail records.

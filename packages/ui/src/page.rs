@@ -79,6 +79,20 @@ impl RenderOnce for PageContainer {
 /// tie this spacing to a constant that moves for an unrelated reason.
 const HEADER_GAP: gpui::Pixels = px(12.);
 
+/// The header's vertical padding, `[16, 21]` on every screen whose title line
+/// is the title alone (`CKst2`, `S1y4l`, `y1PH9`, `nabzi`, `mILEw`, `bTdNs`).
+const HEADER_PADDING_Y: gpui::Pixels = px(16.);
+
+/// The vertical padding when the title line also carries a [`PageHeader::beside`]
+/// slot: `[12, 21]` on `Screen - Collection` (`kqt1d`).
+///
+/// The design holds the header band at 54 on every screen. A 30-tall tab row
+/// beside a 22-tall title makes the line 30 tall, so the padding gives up the
+/// difference rather than the band growing by it — which is what a fixed 16
+/// did, leaving Collection's header 8 taller than every other route's. A
+/// literal like [`HEADER_GAP`], and not `theme::RADIUS_L`, for the same reason.
+const HEADER_PADDING_Y_BESIDE: gpui::Pixels = px(12.);
+
 /// The fixed header inside the content card: the page title, then an optional
 /// slot stacked beneath it.
 ///
@@ -188,7 +202,11 @@ impl RenderOnce for PageHeader {
             .w_full()
             .gap(HEADER_GAP)
             .px(theme::SPACE_L)
-            .py(px(16.))
+            .py(if self.beside.is_some() {
+                HEADER_PADDING_Y_BESIDE
+            } else {
+                HEADER_PADDING_Y
+            })
             // No `items_center` and no `justify_between`, matching the design,
             // which leaves `alignItems` and `justifyContent` unset on `g60Hz`.
             // On a column the first would centre the title horizontally, and
@@ -421,6 +439,20 @@ mod tests {
         assert!(header.back.is_some());
         assert!(header.beside.is_some());
         assert_eq!(header.title, SharedString::from("Коллекция"));
+    }
+
+    /// The band is 54 on every screen: the title-only form and the tabbed form
+    /// reach it from different paddings, so a title line that grows must take
+    /// the growth out of the padding, not add it to the band.
+    #[test]
+    fn the_header_band_is_the_same_height_with_or_without_a_beside_slot() {
+        assert_eq!(HEADER_PADDING_Y, px(16.));
+        assert_eq!(HEADER_PADDING_Y_BESIDE, px(12.));
+
+        let title_only = HEADER_PADDING_Y * 2. + px(22.);
+        let with_tabs = HEADER_PADDING_Y_BESIDE * 2. + px(30.);
+        assert_eq!(title_only, with_tabs);
+        assert_eq!(with_tabs, px(54.));
     }
 
     /// The header gap is 12, which is deliberately *not* a spacing token.
