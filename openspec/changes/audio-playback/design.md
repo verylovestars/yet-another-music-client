@@ -325,8 +325,9 @@ answer is used for both `preview` detection and the fallback URL instead of bein
 - **MPL-2.0 Symphonia** in the dependency graph, accepted deliberately (see above).
 - **The three-document contradiction is resolved by deletion, not by wording.** This change
   removes the *No audio pipeline is introduced* scenario, retires the *Position is state, not a
-  clock* scenario, and amends `design/implementation-roadmap.md:65-66`. Leaving any of the three
-  in place while shipping audio would make the spec suite self-contradictory.
+  clock* scenario; the third document, the implementation roadmap's audio non-goal, was deleted
+  with the roadmap. Leaving any of the three in place while shipping audio would make the spec
+  suite self-contradictory.
 
 ## Migration Plan
 

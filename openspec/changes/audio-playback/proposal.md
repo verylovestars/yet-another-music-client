@@ -9,10 +9,10 @@ Collection rows and `"Слушать всё"` — call `load_track` / `play_queu
 in a bar that says `pause` and produces silence. `skip-back` and `skip-forward` are rendered with
 no `on_click` at all (`player_view.rs:322-327`, `348-353`).
 
-That was deliberate: `design/implementation-roadmap.md:65-66` made audio a non-goal for all eight
-preceding changes, and three documents now forbid it — `openspec/specs/player-bar/spec.md:124-144`
-(*"SHALL NOT decode audio, open an audio device, or fetch a stream"*), the roadmap line above, and
-the `PlayerVm` doc comment. This change is the one that lifts that constraint, and it must
+That was deliberate: the (since removed) implementation roadmap made audio a non-goal for all
+eight preceding changes, and two documents still forbid it — `openspec/specs/player-bar/spec.md:124-144`
+(*"SHALL NOT decode audio, open an audio device, or fetch a stream"*) and the `PlayerVm` doc
+comment. This change is the one that lifts that constraint, and it must
 supersede those requirements explicitly rather than quietly contradict them.
 
 Two facts found during investigation make it a smaller change than the roadmap assumed:
@@ -23,7 +23,7 @@ Two facts found during investigation make it a smaller change than the roadmap a
   `get_download_info` plus `TrackDownloadInfo::get_direct_link(&reqwest::Client)`, is also present
   and does the `XGRlBW9FXlekgbPrRHuSiA` signing internally. `ymapi` already calls
   `get_download_info` for `PlaybackLimit` (`packages/ymapi/src/client.rs:155-166`) and throws the
-  URL away. No endpoint has to be invented, which keeps `design/implementation-roadmap.md:67-68`
+  URL away. No endpoint has to be invented, which keeps the standing no-invented-endpoints rule
   satisfied.
 - **`ymapi::runtime` is already the template for a non-GPUI thread.** A package owning its own
   runtime and handing results back through a channel a GPUI task can await

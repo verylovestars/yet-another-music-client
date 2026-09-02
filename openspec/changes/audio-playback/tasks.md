@@ -203,9 +203,9 @@
   (`:118-122`), which both state that nothing decodes, nothing streams and nothing ticks
 - [ ] 7.2 Rewrite the `PlayState` doc comment (`model/play_state.rs:1-4`), which states that
   nothing in the workspace decodes audio
-- [ ] 7.3 Amend `design/implementation-roadmap.md:65-66` — *"Audio decode and output remain a
-  non-goal throughout"* — to name this change as the point the non-goal ends, keeping line 67-68's
-  no-invented-endpoints rule intact
+- [x] 7.3 ~~Amend `design/implementation-roadmap.md:65-66`~~ — the roadmap was removed once all
+  eight changes it sequenced were archived; its audio non-goal is gone with it. The
+  no-invented-endpoints rule survives in this change's design.md
 - [ ] 7.4 Retire the old assertion tests: `toggling_play_does_not_advance_the_position`
   (`headless.rs:930`) and task 4.9 of `player-bar-redesign` (`cargo tree | grep -Ei 'rodio|cpal|symphonia'`
   returning nothing) are now false by design. Replace the first with the tick test from 3.5 and
