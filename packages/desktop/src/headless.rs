@@ -29,8 +29,9 @@ use crate::features::{
 };
 use crate::model::{
     self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibrarySnapshotState, LibraryState,
-    MoreState, PlayState, PreferencesStore, RecentState, RepeatMode, SearchHistoryEntry,
-    SearchHistoryStore, SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
+    MoreState, PlayState, PlaylistCell, PreferencesStore, RecentState, RepeatMode,
+    SearchHistoryEntry, SearchHistoryStore, SearchState, Session, ShelfState, ThemeMode, WaveState,
+    track_count,
 };
 use crate::viewmodel::{
     ARTIST_CHUNK, AppVm, CollectionVm, GenresBackend, HomeVm, LibraryBackend, LibraryChanged,
@@ -11092,4 +11093,127 @@ async fn the_library_says_when_the_snapshot_and_each_part_land(cx: &mut TestAppC
     }
 
     drop(subscription);
+}
+
+// --- Creating a playlist ---------------------------------------------------
+
+/// Two creations in flight resolve to their own cards. The token is what makes
+/// that true: without it the second answer would settle whichever provisional
+/// entry happened to be first.
+#[gpui::test]
+async fn two_provisional_playlists_resolve_independently(cx: &mut TestAppContext) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    let (first, second) = cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            (
+                library.insert_provisional_playlist("Вечер", cx),
+                library.insert_provisional_playlist("Утро", cx),
+            )
+        })
+    });
+
+    assert_ne!(first, second, "two creations were handed one token");
+
+    library.read_with(cx, |library, _| {
+        // Newest first, at the head of the account's own playlists.
+        assert_eq!(
+            library
+                .created_playlists()
+                .iter()
+                .map(PlaylistCell::title)
+                .collect::<Vec<_>>(),
+            vec!["Утро", "Вечер"]
+        );
+        assert!(
+            library
+                .created_playlists()
+                .iter()
+                .all(PlaylistCell::is_provisional)
+        );
+    });
+
+    // The *second* one answers first, and settles its own card in place.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(second, Some(fake_playlist(1010)), cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 2);
+        assert!(
+            !cells[0].is_provisional(),
+            "the confirmed playlist did not replace its own entry"
+        );
+        assert_eq!(
+            cells[0].title(),
+            "playlist 1010",
+            "the service's title is what the settled card draws"
+        );
+        assert!(
+            cells[0].context().is_some(),
+            "a settled card has an identity and is activatable"
+        );
+        assert_eq!(
+            cells[1].title(),
+            "Вечер",
+            "the other creation's card was disturbed"
+        );
+        assert!(cells[1].is_provisional());
+    });
+
+    // A failure removes its card and leaves nothing behind.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(first, None, cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        assert_eq!(library.created_playlists().len(), 1);
+        assert!(!library.created_playlists()[0].is_provisional());
+    });
+}
+
+/// A response that arrives after the account went away puts no card back.
+#[gpui::test]
+async fn resolving_a_token_that_clear_already_dropped_does_nothing(cx: &mut TestAppContext) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    let id = cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.insert_provisional_playlist("Вечер", cx)
+        })
+    });
+
+    cx.update(|cx| library.update(cx, |library, cx| library.clear(cx)));
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "signing out left a card from the previous account on screen"
+        );
+    });
+
+    // The in-flight creation answers now. It may not resurrect anything.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(id, Some(fake_playlist(1010)), cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "a response for the previous account drew a card"
+        );
+    });
 }
