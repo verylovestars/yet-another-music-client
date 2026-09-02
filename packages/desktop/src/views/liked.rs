@@ -16,9 +16,7 @@ use ui::{
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use super::{
-    TrackMenuContext, TrackMenuState, crumb_page, track_menu_items, windowed_crumb_page,
-};
+use super::{TrackMenuContext, TrackMenuState, crumb_page, track_menu_items, windowed_crumb_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::LibraryState;
 use crate::viewmodel::{AppVm, LikedVm, LikesVm, PlayerVm, SessionVm};
@@ -423,13 +421,9 @@ impl Render for Liked {
         // amount of content, so they take the ordinary scrolling column.
         // `render-performance` requires windowing for exactly the surfaces whose
         // length a service decides, and no more.
-        crumb_page(
-            header,
-            "liked-body",
-            &self.scroll_handle,
-            cx,
-            move |cx| vec![body(&library, signed_in, cx)],
-        )
+        crumb_page(header, "liked-body", &self.scroll_handle, cx, move |cx| {
+            vec![body(&library, signed_in, cx)]
+        })
         .into_any_element()
     }
 }
@@ -610,45 +604,42 @@ fn hero(meta: &[String], cx: &mut Context<Liked>) -> AnyElement {
                         .child(SharedString::from(meta.join(" · "))),
                 )
                 .child(
-                    h_flex()
-                        .items_center()
-                        .gap(theme::SPACE_S)
-                        .child(
-                            h_flex()
-                                .id("liked-play")
-                                .flex_none()
-                                .items_center()
-                                .gap(theme::SPACE_XS)
-                                .px(px(18.))
-                                .py(px(9.))
-                                .rounded(PILL_RADIUS)
-                                .bg(tokens.accent)
-                                .cursor_pointer()
-                                .hover(|this| this.opacity(0.9))
-                                .child(
-                                    svg()
-                                        .path(AppIcon::Play.path())
-                                        .size(px(15.))
-                                        .flex_none()
-                                        .text_color(theme::Tokens::light().text_primary),
-                                )
-                                .child(
-                                    div()
-                                        .type_scale(theme::TEXT_BODY_STRONG)
-                                        .text_color(theme::Tokens::light().text_primary)
-                                        .child(PLAY),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.vm.update(cx, |vm, cx| vm.play(0, cx));
-                                })),
-                        ), // TODO(player-shuffle): the Shuffle button — 34 round,
-                           // `bg-sunken`, `shuffle` at 15 in `text-primary` — goes
-                           // here, wired to the player's shuffled-start command.
-                           // `PlayerVm::play_queue_shuffled` and `AppIcon::Shuffle`
-                           // arrive with the `player-shuffle` change; until then the
-                           // control is **absent**, not dimmed and not
-                           // handler-less, because a control is drawn exactly when
-                           // it does something.
+                    h_flex().items_center().gap(theme::SPACE_S).child(
+                        h_flex()
+                            .id("liked-play")
+                            .flex_none()
+                            .items_center()
+                            .gap(theme::SPACE_XS)
+                            .px(px(18.))
+                            .py(px(9.))
+                            .rounded(PILL_RADIUS)
+                            .bg(tokens.accent)
+                            .cursor_pointer()
+                            .hover(|this| this.opacity(0.9))
+                            .child(
+                                svg()
+                                    .path(AppIcon::Play.path())
+                                    .size(px(15.))
+                                    .flex_none()
+                                    .text_color(theme::Tokens::light().text_primary),
+                            )
+                            .child(
+                                div()
+                                    .type_scale(theme::TEXT_BODY_STRONG)
+                                    .text_color(theme::Tokens::light().text_primary)
+                                    .child(PLAY),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.vm.update(cx, |vm, cx| vm.play(0, cx));
+                            })),
+                    ), // TODO(player-shuffle): the Shuffle button — 34 round,
+                       // `bg-sunken`, `shuffle` at 15 in `text-primary` — goes
+                       // here, wired to the player's shuffled-start command.
+                       // `PlayerVm::play_queue_shuffled` and `AppIcon::Shuffle`
+                       // arrive with the `player-shuffle` change; until then the
+                       // control is **absent**, not dimmed and not
+                       // handler-less, because a control is drawn exactly when
+                       // it does something.
                 ),
         )
         .into_any_element()

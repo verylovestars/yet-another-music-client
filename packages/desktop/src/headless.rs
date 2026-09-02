@@ -8346,3 +8346,448 @@ async fn every_track_menu_string_is_russian(_cx: &mut TestAppContext) {
         assert!(!line.is_empty());
     }
 }
+
+// --- Screen - Liked --------------------------------------------------------
+
+/// Everything a Liked test needs: the one liked library, the session it is gated
+/// on, a player for the queue commands, and the fake behind the liked ids —
+/// which is what makes the request count observable.
+type LikedFixture = (
+    Entity<LikedVm>,
+    Entity<SessionVm>,
+    Entity<PlayerVm>,
+    Rc<FakeLikes>,
+);
+
+fn liked_vm(cx: &mut TestAppContext) -> LikedFixture {
+    let executor = cx.executor();
+
+    cx.update(|cx| {
+        // The screen's filter renders a real gpui-component input, which reads
+        // the widget library's theme — the same `init` the app runs at startup.
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        // The liked ids are `LikesVm`'s answer, not this screen's, so the global
+        // is as mandatory here as the session is.
+        let backend = install_likes(executor, cx);
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (
+            cx.new(|_| LikedVm::new(player.clone())),
+            session,
+            player,
+            backend,
+        )
+    })
+}
+
+/// The hero's metadata line drops every part it has no source for, rather than
+/// filling one in. The owner is absent for an account the service named nothing
+/// for; the duration is absent until the **last** batch has landed; and there is
+/// no `Обновлён` part at all, because nothing in the app knows the date.
+#[gpui::test]
+async fn the_liked_metadata_line_states_only_what_is_known(cx: &mut TestAppContext) {
+    let (vm, session, _player, _backend) = liked_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    // Anonymous: no owner, so the line starts with the count and carries no
+    // leading separator.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids.clone(), Vec::new(), cx)));
+    cx.update(|cx| {
+        let parts = vm.read(cx).meta_parts(cx);
+
+        assert_eq!(
+            parts,
+            vec!["3 трека".to_string()],
+            "an unnamed account produced an owner part anyway"
+        );
+        assert!(!parts.join(" · ").starts_with(" · "));
+        assert!(
+            vm.read(cx).total().is_none(),
+            "a library with no hydrated rows stated a total"
+        );
+    });
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    // Two rows of three: the count is already the id count and does not climb,
+    // and the duration part is still absent.
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids.clone(), rows[..2].to_vec(), cx)
+        })
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            vm.read(cx).meta_parts(cx),
+            vec!["Ada".to_string(), "3 трека".to_string()],
+            "a partially hydrated library stated a duration"
+        );
+    });
+
+    // The last batch lands: 3 × 204 s is 10 minutes and change.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.update(|cx| {
+        let parts = vm.read(cx).meta_parts(cx);
+
+        assert_eq!(parts, vec!["Ada", "3 трека", "10 мин"]);
+        assert!(
+            !parts.iter().any(|part| part.contains("Обновлён")),
+            "a date was invented for a part with no source"
+        );
+    });
+}
+
+/// The count follows the filter and the owner does not: the owner describes the
+/// library, not the query.
+#[gpui::test]
+async fn the_liked_count_follows_the_filter(cx: &mut TestAppContext) {
+    let (vm, session, _player, _backend) = liked_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids, rows, cx);
+            vm.filter_changed("Трек 2".to_string(), cx);
+        })
+    });
+
+    cx.update(|cx| {
+        assert_eq!(
+            vm.read(cx).meta_parts(cx),
+            vec![
+                "Ada".to_string(),
+                "1 трек".to_string(),
+                "10 мин".to_string()
+            ],
+            "the filtered count did not reach the hero, or a part the filter does not own moved"
+        );
+    });
+}
+
+/// `Слушать` and a row both queue the **visible** list: a track the filter hid
+/// must not be in the queue anyway.
+#[gpui::test]
+async fn the_liked_actions_queue_exactly_the_visible_rows(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            assert_eq!(
+                vm.visible_ids().as_ref(),
+                ["1".to_string(), "2".to_string(), "3".to_string()],
+                "the fixture does not render the order this test assumes"
+            );
+
+            vm.filter_changed("трек 2".to_string(), cx);
+
+            assert_eq!(
+                vm.visible_ids().as_ref(),
+                ["2".to_string()],
+                "the filter left something other than the row it matched"
+            );
+
+            vm.play(0, cx);
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Playing,
+            "`Слушать` did not move the transport"
+        );
+        assert_eq!(
+            player.upcoming_count(),
+            0,
+            "a track the filter excluded was queued behind the one it left"
+        );
+    });
+
+    // Unfiltered, a row queues from its own index in the rendered order, with
+    // the rest of the list behind it.
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.filter_changed(String::new(), cx);
+            vm.play(1, cx);
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.upcoming_count(),
+            1,
+            "the rest of the list did not follow the row that was activated"
+        );
+    });
+}
+
+/// Arriving clears the field, and a second arrival does **not** fetch the liked
+/// ids again: `LikesVm` owns that answer for the whole app and answers a second
+/// arrival from the set it already holds.
+#[gpui::test]
+async fn arriving_at_liked_clears_the_field_and_refetches_nothing(cx: &mut TestAppContext) {
+    let (vm, session, player, backend) = liked_vm(cx);
+    backend.answer_with(&["1", "2", "3"]);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.arrive(window, cx)));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(backend.fetches.get(), 1, "signing in did not load the ids");
+
+    // A query is typed through the real path: the buffer, `InputEvent::Change`,
+    // the view's subscription, the command.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.type_filter_for_test("хмур", window, cx));
+    });
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| assert_eq!(vm.filter(), "хмур"));
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.arrive(window, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.filter(),
+            "",
+            "a query from the previous visit hid most of the library on arrival"
+        );
+        assert!(!vm.is_filtered());
+    });
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "arriving a second time fetched the liked ids again"
+    );
+}
+
+/// A hydration batch leaves the reader where they were; only a change of filter
+/// returns the list to the top.
+#[gpui::test]
+async fn a_batch_does_not_move_the_liked_screens_offset(cx: &mut TestAppContext) {
+    let (vm, session, player, backend) = liked_vm(cx);
+    backend.answer_with(&[]);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|window, cx| view.update(cx, |view, cx| view.arrive(window, cx)));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    // Long enough that the list scrolls at all: an offset on a list shorter than
+    // its viewport is clamped back to zero by the list itself, which would make
+    // the assertion below pass for the wrong reason.
+    let ids: Vec<String> = (0..80).map(|n| n.to_string()).collect();
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    let (arrived, pending) = rows.split_at(40);
+
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids.clone(), arrived.to_vec(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |view, _| {
+            view.scroll_to_for_test(gpui::point(gpui::px(0.), gpui::px(-120.)));
+        });
+    });
+    cx.run_until_parked();
+    let before = view.read_with(cx, |view, _| view.list_offset_for_test());
+    assert_ne!(
+        before,
+        gpui::Point::default(),
+        "the test failed to move the offset, so it is not testing anything"
+    );
+
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.load_for_test(ids, [arrived, pending].concat(), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.list_offset_for_test()),
+        before,
+        "a hydration batch threw the reader back to the top"
+    );
+
+    // A change of filter is exactly the case where the previous offset means
+    // nothing: the list about to render is a different list.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.type_filter_for_test("трек", window, cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        view.read_with(cx, |view, _| view.list_offset_for_test()),
+        gpui::Point::default(),
+        "a change of filter did not return the list to the top"
+    );
+}
+
+/// Every state the screen has renders, and the windowed one builds a bounded
+/// number of rows however long the library gets.
+#[gpui::test]
+async fn the_liked_screen_renders_in_every_state(cx: &mut TestAppContext) {
+    let (vm, session, player, backend) = liked_vm(cx);
+    backend.answer_with(&[]);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+    cx.update(|window, cx| view.update(cx, |view, cx| view.arrive(window, cx)));
+    cx.run_until_parked();
+
+    // Anonymous: the invitation, and no account-bound request issued for it.
+    assert_eq!(
+        backend.fetches.get(),
+        0,
+        "an anonymous arrival issued a request"
+    );
+    vm.read_with(cx, |vm, _| assert!(!vm.library().has_playable_rows()));
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    // A failure, then a genuinely empty library. Neither may be dressed up as
+    // the other.
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.fail_for_test(cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.library().has_failed());
+        assert!(!vm.library().is_empty_collection());
+    });
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(Vec::new(), Vec::new(), cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.library().is_empty_collection());
+        assert!(!vm.library().has_failed());
+    });
+
+    // Loaded and long: only the visible window is built, whatever the length.
+    let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    let built = view.read_with(cx, |view, _| view.built_rows());
+    assert!(built > 0, "the windowed list built no rows at all");
+    assert!(
+        built < 100,
+        "the windowed list built {built} rows for one viewport"
+    );
+
+    // A filter that matches nothing keeps the hero and the Filter Row on screen
+    // — they are item 0 — rather than replacing the list wholesale.
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.type_filter_for_test("нетакогослова", window, cx)
+        });
+    });
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.is_filtered());
+        assert!(vm.visible_rows().is_empty());
+        assert!(
+            vm.library().has_playable_rows(),
+            "a filter that matched nothing emptied the library"
+        );
+    });
+    view.read_with(cx, |view, _| assert!(view.open_menu_row().is_none()));
+}
+
+/// Every Russian string the screen draws is recorded for the audit, and the
+/// empty library never reads as a failure.
+#[gpui::test]
+async fn the_liked_screens_copy_is_recorded_and_distinct(_cx: &mut TestAppContext) {
+    let copy = crate::views::liked_copy();
+
+    for line in copy {
+        assert!(
+            line.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)),
+            "{line} is not Russian"
+        );
+        assert!(!line.is_empty());
+    }
+
+    assert!(copy.contains(&"Мне нравится"));
+    assert!(copy.contains(&"Все треки, которые вам понравились — в одном плейлисте"));
+    assert!(copy.contains(&"Поиск в любимых треках"));
+    assert!(copy.contains(&"В коллекции пока нет треков"));
+    assert!(copy.contains(&"Не удалось загрузить коллекцию"));
+    // The retry belongs to the failure, and only to it.
+    assert!(copy.contains(&"Повторить"));
+    // The filter's own state, which is neither of the two above.
+    assert!(copy.contains(&"Ничего не найдено"));
+
+    // Nothing here promises a fact the app has no source for.
+    assert!(
+        !copy.iter().any(|line| line.contains("Обновлён")),
+        "the screen carries copy for a fact the app cannot state"
+    );
+}

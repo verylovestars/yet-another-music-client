@@ -133,11 +133,7 @@ mod tests {
     /// where back goes.
     #[test]
     fn every_rail_destination_has_its_own_title() {
-        let titles: Vec<&str> = Route::IN_NAVBAR
-            .iter()
-            .copied()
-            .map(Route::title)
-            .collect();
+        let titles: Vec<&str> = Route::IN_NAVBAR.iter().copied().map(Route::title).collect();
 
         assert_eq!(titles, ["Главное", "Поиск", "Коллекция", "Настройки"]);
         for title in &titles {

@@ -101,10 +101,7 @@ mod tests {
 
     #[test]
     fn a_row_without_a_duration_has_no_total() {
-        let rows = vec![
-            row("0", Some(Duration::from_secs(200))),
-            row("1", None),
-        ];
+        let rows = vec![row("0", Some(Duration::from_secs(200))), row("1", None)];
 
         assert_eq!(liked_total(&ids(2), &rows), None);
     }

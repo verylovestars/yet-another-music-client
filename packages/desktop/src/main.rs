@@ -233,8 +233,7 @@ impl AppLayout {
                 // query left over from a previous visit does not hide most of
                 // the library.
                 if *route == Route::Liked {
-                    this.liked
-                        .update(cx, |liked, cx| liked.arrive(window, cx));
+                    this.liked.update(cx, |liked, cx| liked.arrive(window, cx));
                 }
 
                 if *route == Route::Search {
@@ -270,9 +269,7 @@ impl AppLayout {
                     cx,
                 )
             }),
-            liked: cx.new(|cx| {
-                Liked::new(liked_vm, player_vm.clone(), app_vm.clone(), window, cx)
-            }),
+            liked: cx.new(|cx| Liked::new(liked_vm, player_vm.clone(), app_vm.clone(), window, cx)),
             search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
             player: cx.new(|_| Player::new(player_vm)),
