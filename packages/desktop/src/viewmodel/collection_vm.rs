@@ -127,6 +127,15 @@ impl LibraryBackend for LiveLibrary {
         Box::pin(async move {
             let mut api = YMApi::authenticated(&token)?;
 
+            // `account()` first, for the reason `liked_albums` gives above and
+            // with a sharper edge here: the like endpoints are addressed by the
+            // account's own uid, a fresh client has not learned it, and
+            // `set_album_liked` refuses with `RequiresAccount` before anything
+            // goes out. Without this line every «Убрать из любимых» in the app
+            // fails for a user who is plainly signed in, and no test with a fake
+            // library can see it.
+            api.account().await?;
+
             match context {
                 ContextRef::Album { id } => api.set_album_liked(id, liked).await,
                 ContextRef::Playlist { uid, kind } => {
@@ -213,14 +222,29 @@ pub struct CollectionVm {
     /// clicks a second card has changed their mind, and two queues racing to the
     /// player is the failure that would let the one they did *not* choose win.
     playing: Option<ContextRef>,
+    /// Which entity the outstanding track fetch is for, whatever the user asked
+    /// to have done with it.
+    ///
+    /// Separate from [`Self::playing`] because that one is a *drawing* fact —
+    /// the spinner in place of the play glyph — and only the play control earns
+    /// it. This one is the supersede guard, and it has to hold for «Слушать
+    /// далее» and «Перемешать» too: a guard read off the spinner would drop
+    /// every menu-driven response as though it had been superseded.
+    queueing: Option<ContextRef>,
     /// Retained: dropping cancels. Separate from the tab tasks for the same
     /// reason those are separate from each other.
     play_task: Option<Task<()>>,
-    /// The outstanding «Убрать из любимых», kept for the reason every other task
-    /// on this ViewModel is: dropping the handle cancels the request, and a
-    /// mutation cancelled halfway through leaves the grid disagreeing with the
-    /// service.
-    like_task: Option<Task<()>>,
+    /// The outstanding «Убрать из любимых», one per entity.
+    ///
+    /// A map rather than the single slot every *read* on this ViewModel uses,
+    /// and the difference is the difference between a read and a write.
+    /// Superseding a read is right: the answer nobody is waiting for any more
+    /// must not win a race. Superseding a write cancels it — dropping a `Task`
+    /// drops its future — so a second unlike within the first one's round trip
+    /// would silently leave the first entity in the library while the grid
+    /// reloaded without it. Keyed by entity, so a repeat on the *same* card
+    /// still supersedes, and cleared when the request answers.
+    like_tasks: HashMap<ContextRef, Task<()>>,
 }
 
 impl CollectionVm {
@@ -242,8 +266,9 @@ impl CollectionVm {
             playlists_task: None,
             library_backend,
             playing: None,
+            queueing: None,
             play_task: None,
-            like_task: None,
+            like_tasks: HashMap::new(),
         }
     }
 
@@ -480,8 +505,14 @@ impl CollectionVm {
 
         // Set and notified before the first await, so the pending form is on the
         // card in the frame the click happened in.
+        //
+        // Only for the play control's own disposition. `playing` is what draws
+        // the spinner *in place of the play glyph*, and «Слушать далее» and
+        // «Перемешать» come from the menu: showing their work on a control the
+        // user did not touch tells them the wrong thing about what is busy.
         self.notice = None;
-        self.playing = Some(context);
+        self.playing = matches!(disposition, EntityPlay::FromStart).then_some(context);
+        self.queueing = Some(context);
         cx.notify();
 
         self.play_task = Some(cx.spawn(async move |this, cx| {
@@ -491,10 +522,11 @@ impl CollectionVm {
                 // Superseded, cleared by a sign-out, or arrived for a card that
                 // is no longer the one waiting. Dropping it is the whole point:
                 // the queue the user did not choose must not win a race.
-                if this.playing != Some(context) {
+                if this.queueing != Some(context) {
                     return;
                 }
 
+                this.queueing = None;
                 this.playing = None;
 
                 match result {
@@ -558,10 +590,16 @@ impl CollectionVm {
         self.notice = None;
         cx.notify();
 
-        self.like_task = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = backend.set_entity_liked(token, context, false).await;
 
             this.update(cx, |this, cx| {
+                // Dropped here rather than left to accumulate: the map is a
+                // record of what is *outstanding*, and an entry that outlived
+                // its request would make a later unlike of the same entity look
+                // like a supersede of a live one.
+                this.like_tasks.remove(&context);
+
                 match result {
                     Ok(()) => match context {
                         ContextRef::Album { .. } => {
@@ -579,7 +617,9 @@ impl CollectionVm {
                 cx.notify();
             })
             .ok();
-        }));
+        });
+
+        self.like_tasks.insert(context, task);
     }
 
     /// Command: «Поделиться» — put this entity's public address on the
@@ -781,6 +821,8 @@ impl CollectionVm {
         self.playlists = LibraryEntries::Idle;
         self.play_task = None;
         self.playing = None;
+        self.queueing = None;
+        self.like_tasks.clear();
         self.set_library(LibraryState::Idle, cx);
     }
 

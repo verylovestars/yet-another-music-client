@@ -6160,15 +6160,19 @@ impl LibraryBackend for FakeLibrary {
         // have seen. A fake that answered `Ok` and kept the entry would let a
         // test pass while the grid still showed a card the account no longer
         // has.
-        if !liked {
+        let answer = self.like_answer.borrow().clone();
+
+        // Only a mutation the service *agreed* to changes what the next request
+        // answers. A fake that dropped the entry on the way to a refusal would
+        // let a test about the failure path pass for the wrong reason the day
+        // the ViewModel starts reloading after one.
+        if !liked && answer.is_ok() {
             for list in [&self.albums, &self.playlists] {
                 if let Ok(entries) = list.borrow_mut().as_mut() {
                     entries.retain(|entry| entry.context != context);
                 }
             }
         }
-
-        let answer = self.like_answer.borrow().clone();
 
         Box::pin(async move { answer.map_err(ApiError::Service) })
     }
@@ -6532,6 +6536,173 @@ async fn the_albums_tab_renders_its_grid_and_opens_a_cards_menu(cx: &mut TestApp
         cx.debug_bounds("collection-album-9018708-menu-share")
             .is_some(),
         "the card's menu drew no actions"
+    );
+}
+
+/// The item a surface wired is the item that runs, driven through the real
+/// popup — the half `views::entity_menu`'s own tests cannot reach, because an
+/// item's action is only reachable through a click.
+#[gpui::test]
+async fn a_card_menu_item_runs_the_action_it_was_given(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3"]));
+
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        // The player reads it when a queue is handed over.
+        PreferencesVm::set_global(
+            cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere())),
+            cx,
+        );
+        install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new(library)),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+    let player = player_vm.clone();
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx));
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "collection-album-9018708-more");
+    click_selector(cx, "collection-album-9018708-menu-shuffle");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let mut queued = player.queue_ids_for_test();
+        queued.sort();
+
+        assert_eq!(
+            queued,
+            ["1", "2", "3"],
+            "«Перемешать» did not reach the player through the popup"
+        );
+    });
+
+    // And choosing an action ends the menu, rather than leaving the popup over
+    // the surface the action just changed.
+    //
+    // On the state, not on the painted popup: the last frame drawn during the
+    // click still holds it, exactly as `the_heros_menu_opens_under_its_control`
+    // records for its own re-press.
+    collection.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_none(),
+            "the popup outlived the action chosen from it"
+        );
+    });
+}
+
+/// The `Плейлисты` tab merges the account's own playlists with the ones it
+/// saved, and only the saved ones are *liked*. An own playlist draws no heart
+/// and offers no «Убрать из любимых»: the likes endpoint would answer `Ok` and
+/// change nothing, leaving a control that visibly did nothing.
+#[gpui::test]
+async fn an_own_playlist_offers_no_library_action(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let own = ContextRef::Playlist {
+        uid: 692_529_388,
+        kind: 1003,
+    };
+    let saved = ContextRef::Playlist {
+        uid: 139_954_184,
+        kind: 1632,
+    };
+
+    let library = FakeLibrary::new();
+    *library.playlists.borrow_mut() = Ok(vec![
+        ymapi::LibraryEntry {
+            owned: true,
+            ..library_entry(own, "Мой плейлист")
+        },
+        library_entry(saved, "Плейлист друга"),
+    ]);
+
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new(library)),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (_, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx));
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("collection-playlist-692529388-1003")
+            .is_some(),
+        "the own playlist drew no card at all"
+    );
+    assert!(
+        cx.debug_bounds("collection-playlist-692529388-1003-like")
+            .is_none(),
+        "an own playlist drew a heart it cannot act on"
+    );
+    // Not vacuous: the saved playlist beside it draws one.
+    assert!(
+        cx.debug_bounds("collection-playlist-139954184-1632-like")
+            .is_some(),
+        "a saved playlist lost its heart"
+    );
+
+    click_selector(cx, "collection-playlist-692529388-1003-more");
+    assert!(
+        cx.debug_bounds("collection-playlist-692529388-1003-menu-unlike")
+            .is_none(),
+        "an own playlist offered «Убрать из любимых»"
+    );
+    assert!(
+        cx.debug_bounds("collection-playlist-692529388-1003-menu-share")
+            .is_some(),
+        "the own playlist's menu lost the actions it can perform"
     );
 }
 
@@ -9237,25 +9408,110 @@ async fn sharing_from_the_hero_copies_the_address_and_says_so(cx: &mut TestAppCo
     });
 }
 
-/// «Слушать далее» from the hero queues the whole entity and starts nothing,
-/// which is the one disposition that must leave playback alone.
+/// A notice describes the action that raised it. The next action clears it,
+/// rather than leaving «Ссылка скопирована» beside the controls as though it
+/// were about whatever the user did afterwards.
 #[gpui::test]
-async fn queueing_the_hero_next_starts_nothing(cx: &mut TestAppContext) {
+async fn a_second_hero_action_clears_the_first_ones_notice(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-share");
+    playlist.read_with(cx, |playlist, cx| {
+        assert!(playlist.vm().read(cx).notice().is_some());
+    });
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-shuffle");
+    cx.run_until_parked();
+
+    playlist.read_with(cx, |playlist, cx| {
+        assert!(
+            playlist.vm().read(cx).notice().is_none(),
+            "the share notice outlived the action it described"
+        );
+    });
+}
+
+/// «Слушать далее» from the hero leaves what is playing alone and puts the
+/// entity behind it.
+///
+/// Driven with something already playing, which is the branch the action is
+/// *for*. Seeding the queue is the whole point: against an empty one the
+/// documented fallback starts the entity instead, so a test that ran on an empty
+/// player would pass whether this queued or played.
+#[gpui::test]
+async fn queueing_the_hero_next_keeps_the_current_track(cx: &mut TestAppContext) {
     let (player, _engine, _backend) = wired_player(cx);
     let likes_backend = likes_for_search(cx);
     likes_backend.answer_with(&[]);
 
     let (_playlist, cx) = album_with_one_row(cx, player.clone());
 
+    cx.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(Rc::from(["a".to_string(), "b".to_string()]), 0, cx)
+        });
+    });
+    cx.run_until_parked();
+
     click_selector(cx, "playlist-hero-more");
     click_selector(cx, "playlist-hero-menu-play-next");
     cx.run_until_parked();
 
     player.read_with(cx, |player, _| {
+        let queued = player.queue_ids_for_test();
+
         assert_eq!(
-            player.queue_ids_for_test().len(),
-            1,
-            "the entity did not reach the queue"
+            queued.first().map(String::as_str),
+            Some("a"),
+            "«Слушать далее» moved what was playing"
+        );
+        assert_eq!(
+            queued.last().map(String::as_str),
+            Some("b"),
+            "the entity was appended rather than inserted next"
+        );
+        assert_eq!(queued.len(), 3, "the entity did not reach the queue");
+    });
+}
+
+/// The documented exception, pinned so it cannot drift into either half of a
+/// contradiction: with an empty queue there is no current entry for anything to
+/// be *next* after, so the entity starts instead of the item reporting success
+/// and changing nothing. Both spec deltas state it.
+#[gpui::test]
+async fn queueing_next_against_an_empty_queue_starts_the_entity(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (_playlist, cx) = album_with_one_row(cx, player.clone());
+
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.queue_ids_for_test().is_empty(),
+            "the player was not empty, so this test proves nothing"
+        );
+    });
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-play-next");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        // The queue is the entity, and its first entry is *current* rather than
+        // upcoming — which is what "started" means here. The track's metadata
+        // stays absent because this player's backend resolves none.
+        assert_eq!(player.queue_ids_for_test().len(), 1);
+        assert_eq!(
+            player.upcoming_count(),
+            0,
+            "the entity was queued behind something on an empty player"
         );
     });
 }

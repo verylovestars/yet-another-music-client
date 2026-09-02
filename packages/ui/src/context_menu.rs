@@ -23,6 +23,11 @@ use crate::{AppIcon, TypeScaleExt as _, theme};
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// What the surrounding widget does when an item is chosen, before the item's
+/// own action. Always "close this menu"; the same shape `TrackRow` and
+/// `ShelfCard` already use for a dismissal.
+pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The popup's width, 240 (design).
 ///
 /// Fixed rather than fitted to the longest label: the widest item the design
@@ -129,11 +134,31 @@ impl ContextMenuItem {
 #[derive(IntoElement)]
 pub struct ContextMenu {
     items: Vec<ContextMenuItem>,
+    /// Run just before an item's own action, if the caller gave one.
+    ///
+    /// Choosing an action ends the menu — every popup in every application
+    /// behaves this way, and one that stayed open would sit over the surface the
+    /// action just changed. It is a *separate* handler from the dismissal the
+    /// surrounding widget wires for a press outside or Escape, and deliberately
+    /// so: that dismissal stamps the row as "just dismissed" so its own trigger
+    /// does not reopen what the press closed, and stamping here would make the
+    /// next press on that trigger a no-op instead.
+    on_activate: Option<DismissHandler>,
 }
 
 impl ContextMenu {
     pub fn new(items: Vec<ContextMenuItem>) -> Self {
-        Self { items }
+        Self {
+            items,
+            on_activate: None,
+        }
+    }
+
+    /// What to do when any item is chosen, before that item's own action —
+    /// which is always "close this menu".
+    pub fn on_activate(mut self, handler: DismissHandler) -> Self {
+        self.on_activate = Some(handler);
+        self
     }
 
     /// Whether the menu has anything to draw.
@@ -143,6 +168,22 @@ impl ContextMenu {
     /// the same rule the trailing control follows.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+}
+
+/// The label's colour and the glyph's, for an ordinary item and for a
+/// destructive one.
+///
+/// A function rather than two lines inside `render`, so the pairing is
+/// assertable: the claim above — that the destructive form recolours *both*
+/// halves — is otherwise only observable by painting a window, and a test that
+/// merely compares two tokens to each other stays green when one half is left
+/// on `text_secondary`.
+fn item_colors(danger: bool, tokens: &theme::Tokens) -> (gpui::Hsla, gpui::Hsla) {
+    if danger {
+        (tokens.danger, tokens.danger)
+    } else {
+        (tokens.text_primary, tokens.text_secondary)
     }
 }
 
@@ -174,6 +215,7 @@ impl RenderOnce for ContextMenu {
             .occlude();
 
         let mut previous_group: Option<u8> = None;
+        let on_activate = self.on_activate;
         for item in self.items {
             // A rule is drawn between two items that survived in *different*
             // groups. Deriving it here rather than taking it from the caller is
@@ -196,11 +238,7 @@ impl RenderOnce for ContextMenu {
             // the label: the glyph is the half a reader's eye lands on first,
             // and a red label beside a `text_secondary` glyph reads as a
             // rendering fault rather than as a warning.
-            let (label_color, icon_color) = if item.danger {
-                (tokens.danger, tokens.danger)
-            } else {
-                (tokens.text_primary, tokens.text_secondary)
-            };
+            let (label_color, icon_color) = item_colors(item.danger, &tokens);
             menu = menu.child(
                 h_flex()
                     .id(item.id)
@@ -229,7 +267,15 @@ impl RenderOnce for ContextMenu {
                             .text_color(label_color)
                             .child(item.label),
                     )
-                    .on_click(move |event, window, cx| on_click(event, window, cx)),
+                    .on_click({
+                        let on_activate = on_activate.clone();
+                        move |event, window, cx| {
+                            if let Some(close) = on_activate.as_ref() {
+                                close(window, cx);
+                            }
+                            on_click(event, window, cx);
+                        }
+                    }),
             );
         }
 
@@ -304,7 +350,20 @@ mod tests {
     #[test]
     fn a_destructive_item_paints_one_colour_for_both_of_its_halves() {
         let tokens = theme::Tokens::light();
-        assert_ne!(tokens.danger, tokens.text_primary);
-        assert_ne!(tokens.danger, tokens.text_secondary);
+
+        assert_eq!(
+            item_colors(true, &tokens),
+            (tokens.danger, tokens.danger),
+            "a destructive item left one of its halves on an ordinary colour"
+        );
+        assert_eq!(
+            item_colors(false, &tokens),
+            (tokens.text_primary, tokens.text_secondary),
+            "an ordinary item was recoloured"
+        );
+        // And the two forms are distinguishable at all, in both palettes.
+        for tokens in [theme::Tokens::light(), theme::Tokens::dark()] {
+            assert_ne!(item_colors(true, &tokens), item_colors(false, &tokens));
+        }
     }
 }

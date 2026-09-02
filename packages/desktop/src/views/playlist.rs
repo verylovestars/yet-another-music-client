@@ -427,8 +427,14 @@ impl Playlist {
             .on_menu(cx.listener(move |this, _, window, cx| {
                 this.toggle_menu(menu_row.clone(), window, cx);
             }))
-            .on_menu_dismiss(move |window, cx| {
-                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            .on_menu_dismiss({
+                let view = view.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+                }
+            })
+            .on_menu_activated(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
             })
             .menu_focus(menu_focus);
 
@@ -607,7 +613,16 @@ impl Playlist {
                                                 }
                                             })
                                             .debug_selector(|| "playlist-hero-menu".to_string())
-                                            .child(ContextMenu::new(items)),
+                                            .child(ContextMenu::new(items).on_activate({
+                                                let view = cx.entity();
+                                                Rc::new(
+                                                move |window: &mut Window, cx: &mut gpui::App| {
+                                                    view.update(cx, |this, cx| {
+                                                        this.close_menu_after_action(window, cx);
+                                                    });
+                                                },
+                                            )
+                                            })),
                                     ),
                             )
                             .with_priority(1),
@@ -627,6 +642,16 @@ impl Playlist {
     /// Command: close this row's menu, for a press outside it or an Escape.
     fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
             cx.notify();
         }
     }

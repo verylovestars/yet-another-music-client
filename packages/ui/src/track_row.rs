@@ -179,6 +179,11 @@ pub struct TrackRow {
     /// Separate from [`TrackRow::on_menu`]: the trigger's click is a toggle the
     /// user aimed at, and a press outside is a dismissal they did not.
     on_menu_dismiss: Option<DismissHandler>,
+    /// What choosing an item does before the item's own action — close this
+    /// menu. Separate from [`Self::on_menu_dismiss`] because that one stamps the
+    /// row so its trigger does not reopen what the press dismissed, and a
+    /// stamp left by an *item* would swallow the next press on the trigger.
+    on_menu_activated: Option<DismissHandler>,
     /// The focus the open menu takes, so Escape can reach it.
     ///
     /// Escape cannot be an action bound at the shell: gpui dispatches from the
@@ -206,6 +211,7 @@ impl TrackRow {
             on_menu: None,
             menu: Vec::new(),
             on_menu_dismiss: None,
+            on_menu_activated: None,
             menu_focus: None,
         }
     }
@@ -319,6 +325,12 @@ impl TrackRow {
         self
     }
 
+    /// What choosing an item does, before the item's own action.
+    pub fn on_menu_activated(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_activated = Some(Rc::new(handler));
+        self
+    }
+
     /// The focus the open menu takes, so Escape reaches it.
     pub fn menu_focus(mut self, handle: FocusHandle) -> Self {
         self.menu_focus = Some(handle);
@@ -413,6 +425,7 @@ impl RenderOnce for TrackRow {
         let on_menu = self.on_menu;
         let menu = self.menu;
         let on_menu_dismiss = self.on_menu_dismiss;
+        let on_menu_activated = self.on_menu_activated;
         let menu_focus = self.menu_focus;
         // Derived from the row's own id so two rows in one window do not collide.
         // Cloned rather than formatted here because the closure below is never
@@ -807,7 +820,10 @@ impl RenderOnce for TrackRow {
                                                     .debug_selector(move || {
                                                         format!("{popup_selector}-popup")
                                                     })
-                                                    .child(ContextMenu::new(menu)),
+                                                    .child(ContextMenu::new(menu).when_some(
+                                                        on_menu_activated,
+                                                        |this, close| this.on_activate(close),
+                                                    )),
                                             ),
                                     )
                                     .with_priority(1),

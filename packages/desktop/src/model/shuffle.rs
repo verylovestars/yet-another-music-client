@@ -88,12 +88,23 @@ mod tests {
         assert_eq!(shuffled, original);
     }
 
-    /// The failure that would make the item a lie. A zero seed is the xorshift's
-    /// one dead state, so it is substituted rather than accepted.
+    /// A zero seed is the xorshift's one dead state, so it is substituted rather
+    /// than accepted.
+    ///
+    /// Asserted as *which* seed it becomes, not merely that the result differs
+    /// from the input: an unguarded zero state makes `next` return zero forever,
+    /// which still moves elements around — `swap(i, 0)` every step — and so an
+    /// "it is not the identity" assertion passes while the shuffle has exactly
+    /// one reachable permutation.
     #[test]
-    fn a_zero_seed_still_shuffles() {
+    fn a_zero_seed_is_substituted_rather_than_left_dead() {
         let items = ids(30);
 
+        assert_eq!(
+            shuffled(&items, 0),
+            shuffled(&items, 0x9E37_79B9_7F4A_7C15),
+            "a zero seed did not fall back to the substitute"
+        );
         assert_ne!(shuffled(&items, 0), items, "the queue came back in order");
     }
 

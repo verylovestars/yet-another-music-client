@@ -172,6 +172,17 @@ impl MenuState {
         }
     }
 
+    /// Close whichever menu is open because one of its items was chosen.
+    ///
+    /// [`MenuState::close_row`] with the stamp left off, and the difference
+    /// matters: the stamp exists so a *press on an open menu's own trigger* is
+    /// not answered twice — dismissed by the press and reopened by the click.
+    /// An item is not that press. Stamping here would make the next press on the
+    /// trigger do nothing at all.
+    pub fn close_after_action(&mut self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        self.close_focused(window, cx)
+    }
+
     /// Close this row's menu, and only this row's, giving focus back.
     ///
     /// A dismissal is reported by the popup that is closing, and a stale

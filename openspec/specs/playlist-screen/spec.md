@@ -229,7 +229,14 @@ placed where it would change that height.
 
 #### Scenario: Queueing the entity next
 
-- **WHEN** «Слушать далее» is activated
+- **WHEN** «Слушать далее» is activated while something is playing
 - **THEN** the entity's whole ordered track list is queued after the current track
 - **AND** nothing starts playing
+
+#### Scenario: Queueing the entity next with nothing playing
+
+- **WHEN** «Слушать далее» is activated while the queue is empty
+- **THEN** the entity becomes the queue and starts, because there is no current entry for it to be
+  next after
+- **AND** the action does not silently do nothing
 

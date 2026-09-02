@@ -147,10 +147,14 @@ mod tests {
         }
     }
 
-    /// The closure the surface handed over is the one that runs — the whole
-    /// point of the indirection, and the thing a refactor could silently drop.
+    /// Building the menu performs none of it.
+    ///
+    /// Named for what it checks and no more: it cannot see *which* closure ended
+    /// up on which item, because an item's action is only reachable through a
+    /// click. That half is pinned where a click exists —
+    /// `headless::a_card_menu_item_runs_the_action_it_was_given`.
     #[test]
-    fn an_item_runs_the_action_it_was_given() {
+    fn building_the_menu_runs_none_of_it() {
         let ran = Rc::new(Cell::new(false));
         let flag = Rc::clone(&ran);
         let nothing: Action = Rc::new(|_: &mut App| {});

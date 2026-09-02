@@ -797,8 +797,14 @@ impl Search {
                 let row = menu_row.clone();
                 toggle_view.update(cx, |this, cx| this.toggle_menu(row, window, cx));
             })
-            .on_menu_dismiss(move |window, cx| {
-                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            .on_menu_dismiss({
+                let view = view.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+                }
+            })
+            .on_menu_activated(move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
             })
             .menu_focus(menu_focus)
             .artist(track.artists.clone())
@@ -870,6 +876,16 @@ impl Search {
     fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.menu_focus.clone();
         if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
             cx.notify();
         }
     }

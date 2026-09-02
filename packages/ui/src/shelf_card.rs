@@ -108,6 +108,12 @@ pub struct ShelfCard {
     /// is a fact no card can hold.
     menu_open: bool,
     on_menu_dismiss: Option<DismissHandler>,
+    /// What choosing an item does before the item's own action — close this
+    /// menu. Separate from [`Self::on_menu_dismiss`] for the reason `TrackRow`
+    /// gives: the dismissal stamps the card so its own trigger does not reopen
+    /// what the press closed, and an item leaving that stamp behind would
+    /// swallow the next press on the «⋯».
+    on_menu_activated: Option<DismissHandler>,
     /// The focus the open menu takes, so Escape reaches it. Without it the
     /// keystroke is dispatched from whatever held focus before — a filter field,
     /// or nothing — and never reaches the popup.
@@ -140,6 +146,7 @@ impl ShelfCard {
             menu: Vec::new(),
             menu_open: false,
             on_menu_dismiss: None,
+            on_menu_activated: None,
             menu_focus: None,
             on_like: None,
             liked: false,
@@ -229,6 +236,12 @@ impl ShelfCard {
     /// What a press outside the open menu, or an Escape, does.
     pub fn on_menu_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_menu_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    /// What choosing an item does, before the item's own action.
+    pub fn on_menu_activated(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_activated = Some(Rc::new(handler));
         self
     }
 
@@ -645,7 +658,10 @@ impl RenderOnce for ShelfCard {
                                             .debug_selector(move || {
                                                 format!("{popup_selector}-menu")
                                             })
-                                            .child(ContextMenu::new(self.menu)),
+                                            .child(ContextMenu::new(self.menu).when_some(
+                                                self.on_menu_activated,
+                                                |this, close| this.on_activate(close),
+                                            )),
                                     ),
                             )
                             .with_priority(1),

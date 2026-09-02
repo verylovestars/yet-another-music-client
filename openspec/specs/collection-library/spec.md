@@ -625,9 +625,17 @@ one such fetch SHALL be outstanding, and a superseded response SHALL NOT reach t
 
 ### Requirement: A card in the library tabs offers the four actions Collection can perform
 
-Every card in `Альбомы` and `Плейлисты` SHALL wire the play intent, the menu intent and the like
-intent. Its heart SHALL be drawn filled, because an entry is in the tab precisely because it is in
-the account's library.
+Every card in `Альбомы` and `Плейлисты` SHALL wire the play intent and the menu intent.
+
+It SHALL wire the like intent — a filled heart and «Убрать из любимых» — only for an entity the
+account *liked*: every album in `Альбомы`, and a **saved** playlist in `Плейлисты`. It SHALL NOT
+wire it for a playlist the account owns. `Плейлисты` is the account's own playlists merged with its
+saved ones, and an own playlist is in the tab because the account created it; asking the likes
+endpoint to remove one succeeds and changes nothing, so the heart would be a control that visibly
+does nothing. `LibraryEntry::owned` is what separates the two.
+
+An own playlist SHALL therefore offer play, «Слушать далее», «Перемешать» and «Поделиться», and no
+library action at all, until there is a confirmation surface for «Удалить плейлист».
 
 Its menu SHALL offer exactly the actions this application can perform, in the design's order and
 groups: «Слушать далее», «Перемешать», «Убрать из любимых», «Поделиться». The design's «Закрепить»,
@@ -636,7 +644,10 @@ because nothing backs them; «Удалить плейлист» SHALL NOT be dra
 confirmation surface to put in front of an irreversible deletion.
 
 - «Слушать далее» SHALL queue the entity's whole ordered track list after the track playing, and
-  SHALL start nothing.
+  SHALL start nothing — **unless the queue is empty**, in which case there is no current entry for
+  the entity to be next after and it SHALL be started instead. The singular form
+  (`PlayerVm::play_next`) already follows that rule, and for the reason this project keeps applying:
+  an action that reports success and changes nothing is a defect.
 - «Перемешать» SHALL start the entity's whole track list in an order the account did not choose.
 - «Убрать из любимых» SHALL ask the service to remove the entity and SHALL then reload the tab.
 - «Поделиться» SHALL put the entity's public address on the clipboard and SHALL say so.
@@ -647,11 +658,24 @@ confirmation surface to put in front of an irreversible deletion.
 - **THEN** the entity's tracks are inserted after the current track in the entity's own order
 - **AND** what is playing keeps playing
 
+#### Scenario: Queueing an entity next with nothing playing
+
+- **WHEN** «Слушать далее» is activated while the queue is empty
+- **THEN** the entity becomes the queue and starts
+- **AND** the action does not silently do nothing
+
 #### Scenario: Shuffling an entity
 
 - **WHEN** «Перемешать» is activated
 - **THEN** every track of the entity is handed to the player
 - **AND** none is dropped or repeated
+
+#### Scenario: A playlist the account owns
+
+- **WHEN** the `Плейлисты` tab draws a playlist the account owns
+- **THEN** no heart is drawn on its card
+- **AND** its menu offers no «Убрать из любимых»
+- **AND** its other actions are unaffected
 
 #### Scenario: Removing an entity from the library
 

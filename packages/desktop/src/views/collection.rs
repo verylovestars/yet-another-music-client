@@ -296,6 +296,16 @@ impl Collection {
         }
     }
 
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
+            cx.notify();
+        }
+    }
+
     /// Which row's menu is open, for the tests that assert only one is.
     #[cfg(test)]
     pub(crate) fn open_menu_row(&self) -> Option<SharedString> {
@@ -692,6 +702,14 @@ fn item(
                 view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
             }
         })
+        // Choosing an action ends the menu, which is what every popup does and
+        // what a user who has just acted expects to see.
+        .on_menu_activated({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
+            }
+        })
         .into_any_element()
 }
 
@@ -1033,9 +1051,19 @@ fn card(
     let menu_key = key.clone();
     let dismiss_key = key.clone();
 
-    // Every entity in these two tabs is in the account's library — that is why
-    // it is in the tab — so the heart is filled and the library action is
-    // «Убрать из любимых». Home and Search know no such thing and draw neither.
+    // The heart and «Убрать из любимых» are for entities the account *liked*.
+    // A liked album is one, and so is a saved playlist — but the `Плейлисты` tab
+    // is the account's own playlists merged with its saved ones, and an own
+    // playlist is in the tab because the account created it, not because it
+    // liked it. Asking the likes endpoint to remove one succeeds and changes
+    // nothing: the reload finds it again, and the user is left with a heart that
+    // did nothing. `LibraryEntry::owned` is what separates the two, and this is
+    // the reason it is carried.
+    //
+    // An own playlist therefore keeps play, «Слушать далее», «Перемешать» and
+    // «Поделиться», and offers no library action at all — which is the honest
+    // menu until «Удалить плейлист» arrives with something to confirm it.
+    let removable = !entry.owned;
     let view = cx.entity();
     let entity_action = |run: fn(&mut Collection, ContextRef, &mut Context<Collection>)| {
         let view = view.clone();
@@ -1060,9 +1088,11 @@ fn card(
             share: entity_action(|this, context, cx| {
                 this.vm.update(cx, |vm, cx| vm.share_entity(context, cx));
             }),
-            unlike: Some(entity_action(|this, context, cx| {
-                this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
-            })),
+            unlike: removable.then(|| {
+                entity_action(|this, context, cx| {
+                    this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+                })
+            }),
         },
     );
 
@@ -1090,15 +1120,18 @@ fn card(
                 .update(cx, |vm, cx| vm.play_entity(context, &player, cx));
         }))
         .pending(pending)
-        // The heart, and the menu it duplicates. Both act on the library, and both
-        // go through the one command, so a card unliked from the heart and one
-        // unliked from the menu are the same operation.
-        .on_like(
-            true,
-            cx.listener(move |this, _, _, cx| {
-                this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
-            }),
-        )
+        // The heart, and the menu item it duplicates. Both act on the library and
+        // both go through the one command, so a card unliked from the heart and
+        // one unliked from the menu are the same operation — and both are absent
+        // on an own playlist, for the reason given above.
+        .when(removable, |card| {
+            card.on_like(
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.vm.update(cx, |vm, cx| vm.unlike_entity(context, cx));
+                }),
+            )
+        })
         .menu(menu)
         .menu_open(menu_open)
         .menu_focus(menu_focus.clone())
@@ -1111,6 +1144,12 @@ fn card(
             let view = cx.entity();
             move |window, cx| {
                 view.update(cx, |this, cx| this.close_menu(&dismiss_key, window, cx));
+            }
+        })
+        .on_menu_activated({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
             }
         })
         .into_any_element()

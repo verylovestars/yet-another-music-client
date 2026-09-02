@@ -149,6 +149,8 @@ impl PlaylistVm {
             return;
         };
 
+        self.notice = None;
+
         let ids: Rc<[String]> = detail
             .tracks
             .iter()
@@ -182,6 +184,11 @@ impl PlaylistVm {
             return;
         }
 
+        // A notice describes the action that raised it, and this is another one.
+        // Left standing, «Ссылка скопирована» would sit beside the controls
+        // through every later action as though it were about that one.
+        self.notice = None;
+
         self.player.update(cx, |player, cx| {
             player.play_queue(shuffled(&ids, seed_from_clock()).into(), 0, cx)
         });
@@ -195,6 +202,7 @@ impl PlaylistVm {
         };
 
         let tracks = detail.tracks.clone();
+        self.notice = None;
 
         self.player
             .update(cx, |player, cx| player.play_next_all(tracks, cx));
