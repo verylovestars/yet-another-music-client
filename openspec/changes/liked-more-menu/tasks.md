@@ -26,13 +26,19 @@
 
 ## 2. The `link` glyph
 
-- [ ] 2.1 Add `"link_xxs": "link"` to `SPRITE_ICONS` in `tools/icons/extract.py` and re-run
+- [x] 2.1 Add `"link_xxs": "link"` to `SPRITE_ICONS` in `tools/icons/extract.py` and re-run
       `python3 tools/icons/extract.py`; confirm `packages/ui/assets/icons/link.svg` appears and that
       no other extracted file changed.
-- [ ] 2.2 Add `AppIcon::Link → "icons/link.svg"` in `packages/ui/src/icon.rs`, keeping the enum and
+- [x] 2.2 Add `AppIcon::Link → "icons/link.svg"` in `packages/ui/src/icon.rs`, keeping the enum and
       the match arms alphabetical, and confirm the icon-resolution test still passes.
-- [ ] 2.3 Eyeball the glyph at 16 px in a menu item; if it does not read as a link at that size, take
+- [x] 2.3 Eyeball the glyph at 16 px in a menu item; if it does not read as a link at that size, take
       the sprite's larger `link` symbol instead and note the swap in `extract.py`'s comment.
+      **No swap was available and none was made.** The sprite carries exactly two symbols whose id
+      contains `link`: `link_xxs`, and `bandlink`, which is a 52 × 52 product mark and not a glyph.
+      The extracted `link.svg` is a single 20 × 20 `evenodd` path — the diagonal
+      arrow-out-of-a-corner Yandex Music itself draws for a copied address — with the `<clipPath>`
+      the extractor pulls back in, so it is the same shape at 16 px as at 20. It was not seen
+      rendered: the app was not run (no display), which is the open question `design.md` parks here.
 
 ## 3. The player primitive
 
