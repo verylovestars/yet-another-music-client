@@ -98,6 +98,8 @@ const HEADER_GAP: gpui::Pixels = px(12.);
 pub struct PageHeader {
     title: SharedString,
     below: Option<AnyElement>,
+    /// The slot on the *title line*, after the title. See [`PageHeader::beside`].
+    beside: Option<AnyElement>,
     /// The leading control, set only by a route that is reached from content
     /// rather than from the rail. `None` renders exactly the header every other
     /// route has always rendered — no reserved space and no placeholder glyph.
@@ -109,6 +111,7 @@ impl PageHeader {
         Self {
             title: title.into(),
             below: None,
+            beside: None,
             back: None,
         }
     }
@@ -134,6 +137,46 @@ impl PageHeader {
         self.below = Some(below.into_any_element());
         self
     }
+
+    /// The slot on the **title line**, drawn after the title. Exactly one route
+    /// fills it: Collection puts its tab row here.
+    ///
+    /// Not a return of the old `trailing`. The header is still a column; what
+    /// this names is a position on the one line *inside* it that is a row — the
+    /// same line [`PageHeader::back`] already puts a control at the start of.
+    /// A route that fills neither slot renders the title alone, exactly as
+    /// before.
+    ///
+    /// The slot takes an element rather than a description of one, because
+    /// this package may not depend on the feature crate: a tab row that knew
+    /// `CollectionTab` would be the layering violation the workspace exists to
+    /// prevent, so the row is built in the view and handed over whole.
+    pub fn beside(mut self, beside: impl IntoElement) -> Self {
+        self.beside = Some(beside.into_any_element());
+        self
+    }
+}
+
+/// The header's leading glyph, built here so the title line's two forms cannot
+/// draw it differently.
+fn back_control(handler: ClickHandler, tokens: &theme::Tokens) -> impl IntoElement + use<> {
+    div()
+        .id("page-back")
+        .flex_none()
+        .size(BACK_SIZE)
+        .cursor_pointer()
+        // A flat fill change, like every other hover in this package: there are
+        // no transitions.
+        .hover(|this| this.opacity(0.7))
+        .child(
+            svg()
+                .path(AppIcon::ArrowLeft.path())
+                .size(BACK_SIZE)
+                // An SVG rasterises to an alpha mask, so the glyph is tinted by
+                // the element's own text colour.
+                .text_color(tokens.text_secondary),
+        )
+        .on_click(move |event, window, cx| handler(event, window, cx))
 }
 
 impl RenderOnce for PageHeader {
@@ -155,45 +198,61 @@ impl RenderOnce for PageHeader {
             // No background of its own: nothing passes underneath, so there is
             // nothing to conceal, and the content card's surface shows through.
             .child({
+                let has_beside = self.beside.is_some();
+
                 let title = div()
-                    // Full width rather than `flex_1`, which on a column would
-                    // mean vertical growth. The title no longer shares a row
-                    // with anything, so there is nothing for it to yield to.
-                    .w_full()
+                    .map(|this| {
+                        if has_beside {
+                            // On the title line width is the **main** axis, so
+                            // `w_full()` — which is `relative(1.)` — would
+                            // consume the whole line and push the slot off its
+                            // end. The title takes only the width it needs, and
+                            // an over-long one clips rather than displacing the
+                            // tabs.
+                            this.flex_none().overflow_hidden()
+                        } else {
+                            // Full width rather than `flex_1`, which on a column
+                            // would mean vertical growth. With nothing beside it
+                            // the title has nothing to yield to — the layout
+                            // every header has had, kept exactly.
+                            this.w_full()
+                        }
+                    })
                     .type_scale(theme::TEXT_PAGE_TITLE)
                     .text_color(tokens.text_primary)
                     .child(self.title);
 
-                match self.back {
-                    // The row exists only when there is a control to put in it,
-                    // so a header without one is laid out exactly as it was: one
-                    // full-width title, no wrapper, no reserved inset.
+                // The leading run: the back control and the title, at the back
+                // control's own gap. That gap stays `SPACE_S` whatever else the
+                // line carries, which is why it is a group rather than a sibling
+                // sharing the line's larger gap.
+                let leading = match self.back {
                     None => title.into_any_element(),
                     Some(handler) => h_flex()
                         .w_full()
                         .items_center()
                         .gap(BACK_GAP)
-                        .child(
-                            div()
-                                .id("page-back")
-                                .flex_none()
-                                .size(BACK_SIZE)
-                                .cursor_pointer()
-                                // A flat fill change, like every other hover in
-                                // this package: there are no transitions.
-                                .hover(|this| this.opacity(0.7))
-                                .child(
-                                    svg()
-                                        .path(AppIcon::ArrowLeft.path())
-                                        .size(BACK_SIZE)
-                                        // An SVG rasterises to an alpha mask, so
-                                        // the glyph is tinted by the element's
-                                        // own text colour.
-                                        .text_color(tokens.text_secondary),
-                                )
-                                .on_click(move |event, window, cx| handler(event, window, cx)),
-                        )
+                        .child(back_control(handler, &tokens))
                         .child(title)
+                        .into_any_element(),
+                };
+
+                match self.beside {
+                    // Nothing beside the title, so the line is what it has
+                    // always been: the back form, or the bare full-width title
+                    // with no wrapper and no reserved inset.
+                    None => leading,
+                    Some(beside) => h_flex()
+                        .w_full()
+                        .items_center()
+                        // The title line's own gap, from `Header` on `WkRkf`,
+                        // which puts the `Tabs` frame 21 after the `Page Title`.
+                        // Deliberately **not** `HEADER_GAP`: that is the
+                        // *column's* 12, a measurement from a different frame,
+                        // and borrowing it would move one when the other changed.
+                        .gap(theme::SPACE_L)
+                        .child(div().flex_none().child(leading))
+                        .child(beside)
                         .into_any_element(),
                 }
             })
@@ -322,6 +381,46 @@ mod tests {
         assert_eq!(BODY_GAP, px(19.));
         assert_eq!(BODY_PADDING_X, px(21.));
         assert_eq!(BODY_PADDING_BOTTOM, px(21.));
+    }
+
+    /// The two slots are independent: filling one must not fill or disturb the
+    /// other, and a bare header fills neither. Pinned on the builder rather than
+    /// on a rendered tree because a filled slot is an `AnyElement` — opaque once
+    /// built — so presence is the only checkable fact, and it is the one the
+    /// `page-header` capability states.
+    #[test]
+    fn the_two_header_slots_are_independent() {
+        let bare = PageHeader::new("Коллекция");
+        assert!(bare.below.is_none());
+        assert!(bare.beside.is_none());
+        assert!(bare.back.is_none());
+
+        let beside = PageHeader::new("Коллекция").beside(div().child("tabs"));
+        assert!(beside.beside.is_some());
+        assert!(
+            beside.below.is_none(),
+            "filling the title line also filled the slot beneath it"
+        );
+
+        let below = PageHeader::new("Поиск").below(div().child("field"));
+        assert!(below.below.is_some());
+        assert!(
+            below.beside.is_none(),
+            "filling the slot beneath the title also filled the title line"
+        );
+    }
+
+    /// A back control and a `beside` slot are the two ends of one line, so both
+    /// may be set at once — and neither replaces the title.
+    #[test]
+    fn a_back_control_and_a_beside_slot_coexist() {
+        let header = PageHeader::new("Коллекция")
+            .back(|_, _, _| {})
+            .beside(div().child("tabs"));
+
+        assert!(header.back.is_some());
+        assert!(header.beside.is_some());
+        assert_eq!(header.title, SharedString::from("Коллекция"));
     }
 
     /// The header gap is 12, which is deliberately *not* a spacing token.
