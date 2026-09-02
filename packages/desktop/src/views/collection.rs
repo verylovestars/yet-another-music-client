@@ -622,9 +622,14 @@ fn liked_card(
                 .on_click(cx.listener(|this, _, _, cx| this.open_liked(cx))),
         )
         .child(
+            // Full card height, with the title block at the top and the actions
+            // pinned to the bottom — the info column keeps its designed shape
+            // while the preview beside it (six 54 px rows) sets the row height.
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .h_full()
+                .justify_between()
                 .gap(theme::SPACE_M)
                 .child(
                     v_flex()
@@ -679,9 +684,14 @@ fn liked_card(
 /// The card's own surface: a flat `bg-sunken` fill, and — for the reason
 /// [`liked_card`] records — no click handler of its own.
 fn card_frame(tokens: &theme::Tokens) -> Div {
-    h_flex()
+    // A plain row, not `h_flex`: that helper pins `items_center`, and GPUI has
+    // no `items_stretch` to undo it. Taffy's default is stretch, which is what
+    // lets the info column take the card's whole height and pin its actions to
+    // the bottom beside a preview taller than the cover.
+    div()
+        .flex()
+        .flex_row()
         .w_full()
-        .items_start()
         .p(theme::SPACE_L)
         .gap(theme::SPACE_L)
         .rounded(theme::RADIUS_XL)
