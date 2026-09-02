@@ -34,8 +34,7 @@ pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use library_snapshot::{HydrationState, LibrarySnapshotState};
+pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};
 pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::{PlaybackFault, PlaybackNotice};
