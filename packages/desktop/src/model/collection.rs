@@ -26,21 +26,21 @@ impl CollectionTab {
 
     /// Whether the tab's content needs an account bound to the session.
     ///
-    /// Only `Обзор` does — the other three have no implementation at all, so
-    /// they neither need nor issue a request.
+    /// `Обзор` and `Плейлисты` do. The two that remain have no implementation
+    /// at all, so they neither need nor issue a request.
     #[must_use]
     pub fn requires_account(self) -> bool {
-        matches!(self, Self::Overview)
+        matches!(self, Self::Overview | Self::Playlists)
     }
 
     /// Whether this tab has a backing implementation.
     ///
-    /// The three that do not are each their own change: `collection-albums-tab`,
-    /// `collection-playlists-tab` and `collection-artists-tab` fill them from
-    /// the snapshot `LibraryVm` already holds.
+    /// The two that do not are each their own change: `collection-albums-tab`
+    /// and `collection-artists-tab` fill them from the snapshot `LibraryVm`
+    /// already holds.
     #[must_use]
     pub fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview)
+        matches!(self, Self::Overview | Self::Playlists)
     }
 
     /// What an unimplemented tab says about itself, or `None` for a tab that
@@ -48,11 +48,22 @@ impl CollectionTab {
     #[must_use]
     pub fn provisional_subtitle(self) -> Option<&'static str> {
         match self {
-            Self::Overview => None,
+            Self::Overview | Self::Playlists => None,
             Self::Albums => Some("Альбомы появятся позже"),
-            Self::Playlists => Some("Плейлисты появятся позже"),
             Self::Artists => Some("Артисты появятся позже"),
         }
+    }
+
+    /// Whether this tab reads the account's collection from
+    /// [`LibraryVm`](crate::viewmodel::LibraryVm).
+    ///
+    /// Distinct from [`Self::requires_account`], which answers "is this content
+    /// account-bound": a tab could be account-bound without reading the library,
+    /// and selecting a tab is what asks the library to load. Kept as its own
+    /// question so the selection path does not have to enumerate tabs.
+    #[must_use]
+    pub fn reads_library(self) -> bool {
+        matches!(self, Self::Overview | Self::Playlists)
     }
 }
 
@@ -81,27 +92,33 @@ mod tests {
         );
     }
 
+    /// A tab with a body is account-bound and implemented; a tab without one is
+    /// neither. The two answers move together, so they are pinned together.
     #[test]
-    fn only_overview_needs_an_account_and_only_overview_is_implemented() {
+    fn the_built_tabs_are_the_account_bound_ones() {
         for tab in CollectionTab::ALL.iter().copied() {
-            let is_overview = tab == CollectionTab::Overview;
+            let built = matches!(tab, CollectionTab::Overview | CollectionTab::Playlists);
 
-            assert_eq!(tab.requires_account(), is_overview, "{tab:?}");
-            assert_eq!(tab.is_implemented(), is_overview, "{tab:?}");
+            assert_eq!(tab.requires_account(), built, "{tab:?}");
+            assert_eq!(tab.is_implemented(), built, "{tab:?}");
+            assert_eq!(tab.reads_library(), built, "{tab:?}");
         }
     }
 
-    /// An unimplemented tab names itself, so the three do not share one line.
+    /// An unimplemented tab names itself, so the two do not share one line —
+    /// and a tab that has a body states nothing provisional at all.
     #[test]
     fn every_unimplemented_tab_names_itself() {
         assert_eq!(CollectionTab::Overview.provisional_subtitle(), None);
         assert_eq!(
-            CollectionTab::Albums.provisional_subtitle(),
-            Some("Альбомы появятся позже")
+            CollectionTab::Playlists.provisional_subtitle(),
+            None,
+            "Плейлисты has a body, four states and a create control; it must \
+             never render the provisional placeholder again"
         );
         assert_eq!(
-            CollectionTab::Playlists.provisional_subtitle(),
-            Some("Плейлисты появятся позже")
+            CollectionTab::Albums.provisional_subtitle(),
+            Some("Альбомы появятся позже")
         );
         assert_eq!(
             CollectionTab::Artists.provisional_subtitle(),

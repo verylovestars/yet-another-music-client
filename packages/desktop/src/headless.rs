@@ -7015,11 +7015,7 @@ async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
         })
     });
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Artists] {
         assert!(!tab.is_implemented(), "{tab:?}");
         assert!(!tab.requires_account(), "{tab:?}");
 
@@ -7037,8 +7033,14 @@ async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
     }
 }
 
-/// The three are provisional, not empty. Confusing the two would tell a user
-/// their albums collection is empty when the app simply cannot read it.
+/// The two that are left are provisional, not empty. Confusing the two would
+/// tell a user their albums collection is empty when the app simply cannot read
+/// it.
+///
+/// `Плейлисты` is deliberately absent from these lists: it has a body, four
+/// states of its own and a create control, so it is covered by the grid's tests
+/// rather than by the placeholder's. A tab that acquires a body leaves this
+/// requirement.
 #[gpui::test]
 async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext) {
     let copy = crate::views::collection_copy();
@@ -7050,11 +7052,7 @@ async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext)
     assert!(!unimplemented.contains("пока нет"), "{unimplemented}");
     assert!(!unimplemented.contains("Не удалось"), "{unimplemented}");
 
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Artists] {
         let subtitle = tab.provisional_subtitle().expect("names itself");
 
         assert!(subtitle.contains("появятся позже"), "{subtitle}");
@@ -7065,11 +7063,7 @@ async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn unimplemented_tabs_do_not_depend_on_the_session(_cx: &mut TestAppContext) {
-    for tab in [
-        CollectionTab::Albums,
-        CollectionTab::Playlists,
-        CollectionTab::Artists,
-    ] {
+    for tab in [CollectionTab::Albums, CollectionTab::Artists] {
         // The body branches on `is_implemented()` before it looks at the
         // session at all, and neither of these reads it.
         assert!(!tab.is_implemented());
@@ -10582,6 +10576,7 @@ fn fake_playlist(kind: u64) -> PlaylistSummary {
         context: ContextRef::Playlist { uid: 7, kind },
         title: format!("playlist {kind}"),
         cover_uri: None,
+        owner_name: None,
         track_count: Some(3),
     }
 }
@@ -10701,6 +10696,7 @@ impl LibraryBackend for FakeLibrary {
                     context: reference.into(),
                     title: format!("liked {}", reference.kind),
                     cover_uri: None,
+                    owner_name: Some(format!("owner {}", reference.uid)),
                     track_count: None,
                 })
                 .collect())
