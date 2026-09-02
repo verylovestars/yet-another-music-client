@@ -15,7 +15,10 @@ use ui::{
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
-use super::{EntityMenuActions, MenuState, TrackMenuContext, entity_menu_items, track_menu_items};
+use super::{
+    EntityMenuActions, MenuState, TrackMenuContext, dislikeable, entity_menu_items,
+    track_menu_items,
+};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{TrackIdSet, duration_line, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
@@ -406,6 +409,7 @@ impl Playlist {
             track,
             TrackMenuContext {
                 likeable,
+                dislikeable: dislikeable(cx),
                 player: &self.player,
                 app: (!on_album_screen).then_some(&self.app),
             },

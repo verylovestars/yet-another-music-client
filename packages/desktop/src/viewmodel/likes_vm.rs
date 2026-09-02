@@ -115,10 +115,18 @@ pub struct LikeChanged {
 /// back. `attempted` is the state that was asked for and did not happen, so a
 /// subscriber can tell a refused like from a refused unlike without keeping a
 /// copy of what it emitted.
+///
+/// `from_dislike` says which command the refusal came out of. A dislike drops
+/// the like in the same command, so a refused *dislike* has to announce the
+/// like half through this same event — that is what puts a removed row back —
+/// but it is not a refused un-like, and a surface that reports one to the user
+/// must not report it here. The state half of the event is identical either
+/// way; only the wording a subscriber may show is not.
 #[derive(Debug, Clone)]
 pub struct LikeRefused {
     pub id: String,
     pub attempted: bool,
+    pub from_dislike: bool,
 }
 
 /// A dislike landed, optimistically. `disliked` is the state the id is now in.
@@ -470,25 +478,31 @@ impl LikesVm {
     /// anonymous, or when the track is already in the asked-for state —
     /// `with`/`without` answer `None` and nothing is requested.
     ///
+    /// Answers **whether it applied**: `true` when the set moved and a request
+    /// went out, `false` for every no-op above. Callers that do something else
+    /// on the strength of a dislike must key it on that answer rather than on
+    /// their own intent, because "the user asked" and "the account now says so"
+    /// are different facts whenever the set never loaded.
+    ///
     /// The skip that follows a dislike of the *playing* track is not decided
     /// here: this ViewModel has no queue. See
     /// [`crate::viewmodel::PlayerVm::set_track_disliked`].
-    pub fn set_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) {
+    pub fn set_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) -> bool {
         self.prune_finished_tasks();
 
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
-            return;
+            return false;
         };
 
         let (next, removed) = if disliked {
             match self.disliked.with(track_id) {
                 Some(next) => (next, None),
-                None => return,
+                None => return false,
             }
         } else {
             match self.disliked.without(track_id) {
                 Some((next, removed)) => (next, Some(removed)),
-                None => return,
+                None => return false,
             }
         };
 
@@ -544,6 +558,8 @@ impl LikesVm {
         });
 
         self.tasks.insert(track_id.to_string(), task);
+
+        true
     }
 
     /// Put one id back the way it was, and say so.
@@ -555,6 +571,11 @@ impl LikesVm {
     ///
     /// `dropped_dislike` is the other half of the exclusive pair. A refusal
     /// reverts **both** halves together, because the optimistic change made both.
+    ///
+    /// The set the attempt *added* to is undone **before** the set it took
+    /// from is restored. Nothing between these statements can draw a frame, but
+    /// the ordering is what makes "no id is ever in both sets" a property of the
+    /// code rather than of the scheduler.
     fn revert_like(
         &mut self,
         id: &str,
@@ -563,6 +584,21 @@ impl LikesVm {
         dropped_dislike: Option<&RemovedId>,
         cx: &mut Context<Self>,
     ) {
+        let reverted = match removed {
+            // The attempt was a removal, so the id goes back at its index.
+            Some(removed) => Some(self.liked.restoring(removed)),
+            // The attempt was an addition, so taking it out again is the
+            // revert. `without` answering `None` means the id is already gone —
+            // a sign-out, a refetch — and there is nothing to undo.
+            None => self.liked.without(id).map(|(next, _)| next),
+        };
+
+        let applied = reverted.is_some();
+
+        if let Some(next) = reverted {
+            self.liked = next;
+        }
+
         if let Some(dropped) = dropped_dislike {
             self.disliked = self.disliked.restoring(dropped);
             cx.emit(DislikeRefused {
@@ -571,32 +607,25 @@ impl LikesVm {
             });
         }
 
-        self.liked = match removed {
-            // The attempt was a removal, so the id goes back at its index.
-            Some(removed) => self.liked.restoring(removed),
-            // The attempt was an addition, so taking it out again is the
-            // revert. `without` answering `None` means the id is already gone —
-            // a sign-out, a refetch — and there is nothing to undo.
-            None => match self.liked.without(id) {
-                Some((next, _)) => next,
-                None => {
-                    cx.notify();
-                    return;
-                }
-            },
-        };
-
         cx.notify();
-        cx.emit(LikeRefused {
-            id: id.to_string(),
-            attempted,
-        });
+
+        if applied {
+            cx.emit(LikeRefused {
+                id: id.to_string(),
+                attempted,
+                from_dislike: false,
+            });
+        }
     }
 
     /// [`LikesVm::revert_like`] for the other opinion. `dropped_like` is the
     /// like this dislike took away, restored at its own index and announced with
     /// the refusal event the Liked screen already consumes, so a row it removed
     /// on the optimistic change comes back where it was.
+    ///
+    /// The order is [`LikesVm::revert_like`]'s, for the same reason: the id
+    /// leaves the disliked set before it goes back into the liked one, so it is
+    /// never in both.
     fn revert_dislike(
         &mut self,
         id: &str,
@@ -605,30 +634,38 @@ impl LikesVm {
         dropped_like: Option<&RemovedId>,
         cx: &mut Context<Self>,
     ) {
+        let reverted = match removed {
+            Some(removed) => Some(self.disliked.restoring(removed)),
+            None => self.disliked.without(id).map(|(next, _)| next),
+        };
+
+        let applied = reverted.is_some();
+
+        if let Some(next) = reverted {
+            self.disliked = next;
+        }
+
         if let Some(dropped) = dropped_like {
             self.liked = self.liked.restoring(dropped);
+            // `from_dislike`, because this is the like half of a refused
+            // dislike and not a refused un-like: the row goes back, and the
+            // screen that puts it back says nothing about an un-like it never
+            // asked for.
             cx.emit(LikeRefused {
                 id: id.to_string(),
                 attempted: false,
+                from_dislike: true,
             });
         }
 
-        self.disliked = match removed {
-            Some(removed) => self.disliked.restoring(removed),
-            None => match self.disliked.without(id) {
-                Some((next, _)) => next,
-                None => {
-                    cx.notify();
-                    return;
-                }
-            },
-        };
-
         cx.notify();
-        cx.emit(DislikeRefused {
-            id: id.to_string(),
-            attempted,
-        });
+
+        if applied {
+            cx.emit(DislikeRefused {
+                id: id.to_string(),
+                attempted,
+            });
+        }
     }
 
     /// Drop every entry in `tasks` whose work already completed.

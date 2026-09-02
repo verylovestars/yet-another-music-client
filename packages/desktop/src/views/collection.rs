@@ -22,7 +22,9 @@ use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, Sessio
 use crate::views::CollectionPlaylists;
 use crate::windowed::ItemSizes;
 
-use super::{EntityCardWiring, MenuHost, MenuState, TrackMenuContext, track_menu_items};
+use super::{
+    EntityCardWiring, MenuHost, MenuState, TrackMenuContext, dislikeable, track_menu_items,
+};
 
 use super::collection_albums::{self, AlbumsGrid};
 use super::collection_artists::{self, ArtistsGridState};
@@ -968,6 +970,7 @@ fn preview_row(
         track,
         TrackMenuContext {
             likeable: true,
+            dislikeable: dislikeable(cx),
             player: &overview.player,
             app: Some(&overview.app),
         },

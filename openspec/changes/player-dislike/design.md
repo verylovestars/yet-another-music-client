@@ -113,9 +113,18 @@ first appearance depend on a round trip.
 ```rust
 // viewmodel/player_vm.rs
 pub fn set_track_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) {
-    LikesVm::global(cx).update(cx, |likes, cx| likes.set_disliked(track_id, disliked, cx));
+    // `set_disliked` answers whether it *applied*: it is a no-op against a set
+    // that never loaded and against an id already in the asked-for state.
+    let applied = LikesVm::global(cx)
+        .update(cx, |likes, cx| likes.set_disliked(track_id, disliked, cx));
 
-    if disliked && self.queue.current_id() == Some(track_id) {
+    // The **loaded** track, not the queue's cursor: `show_track` moves one
+    // without the other, and the track the user is looking at is the one the
+    // control is about. The queue is asked separately, because a queue standing
+    // elsewhere has nothing to advance past.
+    let is_loaded_track = self.track.as_ref().is_some_and(|track| track.id == track_id);
+
+    if applied && disliked && is_loaded_track && self.queue.current_id() == Some(track_id) {
         self.next_track(cx);
     }
 }
@@ -128,6 +137,12 @@ even if it wanted one — the track menu is handed the player entity explicitly
 (`views/track_menu.rs:240`). A view could make it, but then the bar's button and the menu's item
 would each carry a copy of the rule and could drift; the whole reason `track_menu_items` exists is
 that five surfaces deciding the same thing is five chances to disagree (`track_menu.rs:1-6`).
+
+The four conjuncts are four different facts and none of them implies another. `applied` is the
+service-facing one: skipping on an unrecorded dislike takes the music away and leaves nothing behind
+to show for it, and it is also what makes `Не нравится` on an already-disliked track move nothing.
+`disliked` keeps a removal from advancing. `is_loaded_track` is what the transport's own control is
+about. The queue check is what makes the advance meaningful at all.
 
 `next_track` (`player_vm.rs:552`) already stops at the end of the queue unless repeat says to wrap,
 and stopping is explicitly not a failure there. So "skip when there is an upcoming track" needs no
@@ -165,11 +180,24 @@ The item's label has always been the reference app's word for the dislike. It is
 satisfies what `track-likes` promised — the track ends up not liked — while also doing the thing the
 user asked for. `Нравится` stays `set_liked(id, true)`, which now also clears any dislike.
 
-The pair keeps its `context.likeable` condition (`track_menu.rs:229`, `:251`) and gains the disliked
-set's loaded-ness to it: a menu that cannot say whether a track is already disliked can still
-*record* one, and `Не нравится` is a named outcome rather than a toggle, so it needs no current
-state to be correct. The condition is therefore unchanged in practice and stated so, rather than
-silently widened.
+The pair splits its condition. `Нравится` keeps `context.likeable` — the liked set's own
+loaded-ness, the condition the row's heart is drawn under. `Не нравится` gets a second one,
+`context.dislikeable`: an `Authenticated` session **and** a loaded *disliked* set.
+
+The first draft of this section argued the pair could keep one condition, on the grounds that
+`Не нравится` is a named outcome rather than a toggle and so needs no current state to be correct.
+That is true of the *label* and false of the *command*. `LikesVm::set_disliked` records nothing
+against a set that is `Idle`, `Loading` or `Failed`, because `TrackIdSet::with` answers `None` for
+every arm but `Loaded` — and §2 exists precisely so the two sets can be in different arms. A menu
+gated on the likes alone therefore listed an item that, after a failed dislike fetch, wrote nothing
+down; on the loaded track it also *skipped* it, because the skip was keyed to the caller's intent.
+Two independently guarded sets get two conditions, which is the same rule §2 states for the fetches
+applied to the surfaces that read them.
+
+The skip is keyed to what the command did, not to what the caller asked for: `set_disliked` answers
+`bool` — whether the set moved and a request went out — and `PlayerVm::set_track_disliked` advances
+only on `true`. The condition on the menu item and the condition on the skip are then two answers to
+the same question, and neither is load-bearing alone.
 
 ### 6. The ymapi trio is three copies of an existing method, and the paths are pinned
 

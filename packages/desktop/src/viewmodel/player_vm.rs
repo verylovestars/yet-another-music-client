@@ -632,13 +632,32 @@ impl PlayerVm {
     /// Disliking any other id moves nothing, and removing a dislike moves
     /// nothing.
     ///
+    /// The advance is keyed to what [`LikesVm::set_disliked`] actually *did*,
+    /// not to what this call asked for. That command is a no-op against a set
+    /// that never loaded and against an id already in the asked-for state, and
+    /// skipping a track on the strength of a dislike that was never recorded
+    /// would take the music away and leave nothing behind to show for it.
+    ///
+    /// It is also keyed to the **loaded** track rather than to the queue's
+    /// cursor. `show_track` puts a track in the bar without moving the queue,
+    /// so the two can name different ids; the track the user is looking at when
+    /// they press the control is the one this command is about. The queue is
+    /// then asked separately, because a queue standing somewhere else has
+    /// nothing to advance past.
+    ///
     /// `LikesVm` is a *different* entity, so it is updated through the inner
     /// closure context and never read back through the outer one in this same
     /// command.
     pub fn set_track_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) {
-        LikesVm::global(cx).update(cx, |likes, cx| likes.set_disliked(track_id, disliked, cx));
+        let applied =
+            LikesVm::global(cx).update(cx, |likes, cx| likes.set_disliked(track_id, disliked, cx));
 
-        if disliked && self.queue.current_id() == Some(track_id) {
+        let is_loaded_track = self
+            .track
+            .as_ref()
+            .is_some_and(|track| track.id == track_id);
+
+        if applied && disliked && is_loaded_track && self.queue.current_id() == Some(track_id) {
             self.next_track(cx);
         }
     }

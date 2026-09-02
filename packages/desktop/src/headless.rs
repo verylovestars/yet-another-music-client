@@ -9755,7 +9755,12 @@ async fn disliking_a_liked_track_takes_its_row_out_and_a_refusal_puts_it_back(
             ["1", "3"],
             "the refused dislike did not put the row back at its own index"
         );
-        assert_eq!(vm.notice(), Some(UNLIKE_FAILED));
+        assert_eq!(
+            vm.notice(),
+            None,
+            "a refused dislike reported an un-like the user never asked for: \
+             the reverted glyph is the whole report"
+        );
     });
     likes.read_with(cx, |likes, _| {
         assert!(!likes.disliked().contains("3"));
@@ -11199,6 +11204,11 @@ async fn a_dislike_drops_the_like_in_one_notify(cx: &mut TestAppContext) {
 
     let log: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
     let dislikes: Rc<RefCell<Vec<(String, bool)>>> = Rc::new(RefCell::new(Vec::new()));
+    // "One notify" is the claim in the name, so it is counted rather than
+    // assumed: an observation of the ViewModel fires once per delivered notify,
+    // and two would mean the command painted a frame between the two halves of
+    // the exclusive pair.
+    let notifies = Rc::new(Cell::new(0usize));
     let listener = cx.update(|cx| {
         let (probe, _) = Probe::new(|_| {});
         cx.new(|_| probe)
@@ -11206,6 +11216,7 @@ async fn a_dislike_drops_the_like_in_one_notify(cx: &mut TestAppContext) {
     let subscriptions = cx.update(|cx| {
         let changed = log.clone();
         let recorded = dislikes.clone();
+        let counted = notifies.clone();
         listener.update(cx, |_, cx| {
             (
                 cx.subscribe(&likes, move |_, _, event: &LikeChanged, _| {
@@ -11215,6 +11226,9 @@ async fn a_dislike_drops_the_like_in_one_notify(cx: &mut TestAppContext) {
                     recorded
                         .borrow_mut()
                         .push((event.id.clone(), event.disliked));
+                }),
+                cx.observe(&likes, move |_, _, _| {
+                    counted.set(counted.get() + 1);
                 }),
             )
         })
@@ -11230,7 +11244,16 @@ async fn a_dislike_drops_the_like_in_one_notify(cx: &mut TestAppContext) {
         });
     });
 
+    // The fixture's own notifies are not what is being counted.
+    notifies.set(0);
+
     cx.update(|cx| likes.update(cx, |likes, cx| likes.set_disliked("2", true, cx)));
+
+    assert_eq!(
+        notifies.get(),
+        1,
+        "the dislike and the un-like it implies were not one redraw request"
+    );
 
     // Before any await: both halves have already moved.
     likes.read_with(cx, |likes, _| {
@@ -11501,6 +11524,35 @@ fn player_with_likes(
     (player, backend, likes, likes_backend)
 }
 
+/// [`player_with_likes`], but the disliked set never answered.
+///
+/// The state a failed or still-pending dislike fetch leaves behind, and the one
+/// the skip has to be safe over: `LikesVm::set_disliked` records nothing against
+/// a set that is not `Loaded`.
+fn player_with_unloaded_dislikes(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PlayerVm>,
+    Rc<FakeBackend>,
+    Entity<LikesVm>,
+    Rc<FakeLikes>,
+) {
+    let (player, _engine, backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+
+    let likes = cx.update(|cx| {
+        SessionVm::global(cx).update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+
+        let likes = LikesVm::global(cx);
+        likes.update(cx, |likes, cx| likes.load_for_test(Vec::new(), cx));
+        likes
+    });
+
+    (player, backend, likes, likes_backend)
+}
+
 /// Disliking the track the player holds moves the transport on: a control that
 /// agrees the user does not want to hear this track and then keeps playing it
 /// contradicts itself.
@@ -11654,6 +11706,145 @@ async fn removing_a_dislike_does_not_advance(cx: &mut TestAppContext) {
             "removing a dislike advanced the transport"
         );
         assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// A dislike the set could not record must not take the music away.
+///
+/// The skip used to fire on the caller's *intent*. `LikesVm::set_disliked` is a
+/// no-op against a set that is `Idle`, `Loading` or `Failed` — which the menu
+/// could reach while the liked set stood loaded — so the track was skipped and
+/// nothing at all was written down.
+#[gpui::test]
+async fn a_dislike_the_set_cannot_record_moves_nothing(cx: &mut TestAppContext) {
+    let (player, backend, likes, likes_backend) = player_with_unloaded_dislikes(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.set_track_disliked("a", true, cx)));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(
+            !likes.disliked().is_loaded(),
+            "the fixture did not reach the state under test"
+        );
+        assert!(!likes.disliked().contains("a"));
+    });
+    assert!(
+        likes_backend.dislike_mutations().is_empty(),
+        "a set that cannot record asked the service anyway"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().map(|track| track.id.as_str()),
+            Some("a"),
+            "the transport advanced on a dislike that was never recorded"
+        );
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// `Не нравится` on a track that is already disliked records nothing, so it
+/// moves nothing either.
+#[gpui::test]
+async fn disliking_an_already_disliked_playing_track_moves_nothing(cx: &mut TestAppContext) {
+    let (player, backend, likes, likes_backend) = player_with_likes(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        likes.update(cx, |likes, cx| {
+            likes.load_dislikes_for_test(vec!["a".to_string()], cx);
+        });
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    // The menu's named outcome, not the bar's toggle: `Не нравится` on an
+    // already-disliked track asks for the state it is already in.
+    cx.update(|cx| player.update(cx, |player, cx| player.set_track_disliked("a", true, cx)));
+    cx.run_until_parked();
+
+    assert!(
+        likes_backend.dislike_mutations().is_empty(),
+        "a no-change dislike asked the service for something"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().map(|track| track.id.as_str()),
+            Some("a"),
+            "the transport advanced while nothing was recorded"
+        );
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// The skip is keyed to the **loaded** track, not to the queue's cursor.
+///
+/// `show_track` puts a track in the bar without moving the queue, so the two can
+/// name different ids. Disliking the id the queue happens to stand on, while the
+/// bar holds another, must move nothing: there is no "this track" to skip past.
+#[gpui::test]
+async fn a_dislike_is_keyed_to_the_loaded_track_not_the_queue(cx: &mut TestAppContext) {
+    let (player, backend, likes, _likes_backend) = player_with_likes(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    // The bar now holds a track the queue knows nothing about.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.show_track(summary("Хмурый", Some(240)), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let shown = player.read_with(cx, |player, _| {
+        player.track().map(|track| track.id.clone()).unwrap()
+    });
+    assert_ne!(shown, "a", "the fixture did not reach the state under test");
+
+    // The queue's own current id, which is no longer what the bar holds.
+    cx.update(|cx| player.update(cx, |player, cx| player.set_track_disliked("a", true, cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().map(|track| track.id.clone()),
+            Some(shown.clone()),
+            "a dislike of a track the bar is not holding moved the transport"
+        );
+    });
+    likes.read_with(cx, |likes, _| assert!(likes.disliked().contains("a")));
+
+    // And the loaded track itself, which the queue is not standing on: recorded,
+    // and still nothing to advance past.
+    cx.update(|cx| player.update(cx, |player, cx| player.set_track_disliked(&shown, true, cx)));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| assert!(likes.disliked().contains(&shown)));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.track().map(|track| track.id.clone()),
+            Some(shown),
+            "a queue standing somewhere else was advanced anyway"
+        );
     });
 }
 
@@ -12513,15 +12704,18 @@ async fn the_bar_draws_no_dislike_control_without_an_account(cx: &mut TestAppCon
 #[gpui::test]
 async fn the_bar_draws_no_dislike_control_before_the_set_loads(cx: &mut TestAppContext) {
     let (player, _engine, _backend) = wired_player(cx);
-    let _likes_backend = likes_for_search(cx);
+    let likes_backend = likes_for_search(cx);
+    // The one way to reach "the likes answered and the dislikes did not": the
+    // bar's own `ensure_likes_loaded` asks for *both* sets, so a disliked set
+    // left `Idle` would simply load. `Failed` is the state it settles in, and
+    // it is one of the three the control must stay absent over.
+    likes_backend.fail_dislike_fetch.set(true);
 
     cx.update(|cx| {
         SessionVm::global(cx).update(cx, |session, cx| {
             session.authenticate_for_test(account(), cx)
         });
 
-        // The liked set alone, so the bar's own `ensure_likes_loaded` — which
-        // reads that set — is satisfied and the *disliked* set stays unloaded.
         LikesVm::global(cx).update(cx, |likes, cx| likes.load_for_test(Vec::new(), cx));
 
         player.update(cx, |player, cx| {
@@ -14182,6 +14376,81 @@ async fn the_menu_dislike_records_a_dislike_rather_than_an_unlike(cx: &mut TestA
         backend.dislike_mutations(),
         [("2".to_string(), true)],
         "the dislike did not reach the service exactly once"
+    );
+}
+
+/// The menu offers `Не нравится` only over a disliked set that can record one.
+///
+/// The two sets are guarded independently, so a failed dislike fetch leaves the
+/// likes loaded and `Нравится` offered. Listing `Не нравится` in that state was
+/// an item that wrote nothing down and — on the playing track — skipped it
+/// anyway.
+#[gpui::test]
+async fn the_menu_offers_no_dislike_before_the_set_loads(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (liked_vm, player_vm, session, backend) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        let backend = install_likes(executor.clone(), cx);
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+
+        (
+            cx.new(|_| LikedVm::new(player.clone(), FakeGenres::designed(&executor))),
+            player,
+            session,
+            backend,
+        )
+    });
+    backend.answer_with(&["1", "2"]);
+    // The likes answer and the dislikes do not, which is the only state in which
+    // the two conditions differ.
+    backend.fail_dislike_fetch.set(true);
+    let likes = cx.update(|cx| LikesVm::global(cx));
+
+    let (_, cx) = cx.add_window_view({
+        let liked_vm = liked_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| liked_vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    likes.read_with(cx, |likes, _| {
+        assert!(likes.liked().is_loaded());
+        assert!(
+            likes.disliked().has_failed(),
+            "the fixture did not reach the state under test"
+        );
+    });
+
+    click_selector(cx, "liked-2-trigger");
+
+    assert!(
+        cx.debug_bounds("liked-2-menu-like").is_some(),
+        "the like item went with the dislike, so the sets are still gating each \
+         other"
+    );
+    assert!(
+        cx.debug_bounds("liked-2-menu-dislike").is_none(),
+        "the menu offered a dislike over a set that records nothing"
     );
 }
 

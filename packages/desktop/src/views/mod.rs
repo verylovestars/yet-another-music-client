@@ -1,5 +1,5 @@
 mod track_menu;
-pub use track_menu::{MenuState, TrackMenuContext, track_menu_items};
+pub use track_menu::{MenuState, TrackMenuContext, dislikeable, track_menu_items};
 
 mod entity_menu;
 pub use entity_menu::{EntityMenuActions, entity_menu_items};

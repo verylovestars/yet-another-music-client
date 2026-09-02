@@ -17,7 +17,9 @@ use ui::{
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use super::{MenuState, TrackMenuContext, crumb_page, track_menu_items, windowed_crumb_page};
+use super::{
+    MenuState, TrackMenuContext, crumb_page, dislikeable, track_menu_items, windowed_crumb_page,
+};
 use crate::copy::{CONNECTION_HINT, COPY_LINK, PLAY_NEXT, RETRY};
 use crate::model::{GenreChip, LibraryState};
 use crate::viewmodel::{AppVm, LikedVm, LikesVm, PlayerVm, SessionVm};
@@ -914,6 +916,9 @@ fn row(
         track,
         TrackMenuContext {
             likeable: true,
+            // The dislike writes the *other* set, which is guarded on its own
+            // and can fail while the likes stand.
+            dislikeable: dislikeable(cx),
             player: view.player,
             app: Some(view.app),
         },

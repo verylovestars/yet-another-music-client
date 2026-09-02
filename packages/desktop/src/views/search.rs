@@ -17,7 +17,7 @@ use ymapi::{CoverSize, TrackSummary};
 
 // The failure detail is shared: the remedy is the same on every surface that
 // can fail, so `copy.rs` owns the sentence and this view names it locally.
-use super::{MenuState, TrackMenuContext, track_menu_items};
+use super::{MenuState, TrackMenuContext, dislikeable, track_menu_items};
 use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
 use crate::model::{self, MoreState, Route, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{
@@ -780,6 +780,7 @@ impl Search {
             track,
             TrackMenuContext {
                 likeable,
+                dislikeable: dislikeable(cx),
                 player: &self.player,
                 app: None,
             },

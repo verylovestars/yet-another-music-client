@@ -18,7 +18,7 @@ use ymapi::CoverSize;
 
 use crate::model::{PlayState, PlaybackFault, RepeatMode, TrackIdSet};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, SessionVm};
-use crate::views::{MenuState, TrackMenuContext, track_menu_items};
+use crate::views::{MenuState, TrackMenuContext, dislikeable, track_menu_items};
 use crate::windowed::{ItemSizes, reached_end};
 
 /// Copy the design draws for the state with no track loaded (board
@@ -319,8 +319,8 @@ impl Player {
         LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(id, cx));
     }
 
-    /// Make sure the liked set is on its way, so the heart drawn this frame is
-    /// answering from a real set rather than from `Idle`.
+    /// Make sure both opinion sets are on their way, so the hearts drawn this
+    /// frame are answering from real sets rather than from `Idle`.
     ///
     /// The session watch armed in `AppLayout::new` loads on the transition to
     /// `Authenticated`, which covers signing in while the app is running. This
@@ -333,6 +333,12 @@ impl Player {
     /// something else clears it the bar draws no heart, because a set that
     /// never loaded can answer no click.
     ///
+    /// Both sets are asked, and either one being `Idle` is enough to defer the
+    /// call: the two are guarded independently inside `ensure_loaded`, so a
+    /// liked set that already loaded issues no second request while the disliked
+    /// set still gets its first. Reading only the liked half here would leave a
+    /// bar whose likes loaded and whose dislikes failed with no way back.
+    ///
     /// Through `cx.defer`, because this runs inside `render` and updating
     /// another entity there is a mutation during the draw phase — which GPUI
     /// discards silently.
@@ -342,9 +348,11 @@ impl Player {
         }
 
         let likes = LikesVm::global(cx);
-        let state = likes.read(cx).liked();
+        let settled =
+            |state: &TrackIdSet| state.is_loaded() || state.is_loading() || state.has_failed();
+        let vm = likes.read(cx);
 
-        if state.is_loaded() || state.is_loading() || state.has_failed() {
+        if settled(vm.liked()) && settled(vm.disliked()) {
             return;
         }
 
@@ -718,6 +726,7 @@ impl Render for Player {
                     track,
                     TrackMenuContext {
                         likeable,
+                        dislikeable: dislikeable(cx),
                         player: &self.vm,
                         // The shell owns the navigator, so unlike Search this
                         // bar can offer `Перейти к альбому`.

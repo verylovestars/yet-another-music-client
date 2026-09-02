@@ -5,13 +5,13 @@
 //! than drawn inert, and five surfaces each deciding that for themselves is
 //! five chances for the menus to disagree about what a track offers.
 
-use gpui::{Entity, FocusHandle, SharedString, Window};
+use gpui::{App, Entity, FocusHandle, SharedString, Window};
 use ui::{AppIcon, ContextMenuItem};
 use ymapi::{ContextRef, TrackSummary};
 
 use crate::copy::PLAY_NEXT;
 use crate::model::Route;
-use crate::viewmodel::{AppVm, LikesVm, PlayerVm};
+use crate::viewmodel::{AppVm, LikesVm, PlayerVm, SessionVm};
 
 /// The design's copy (`Board - TrackRow States`, `Board - Context Menus` note 7).
 ///
@@ -227,11 +227,31 @@ pub struct TrackMenuContext<'a> {
     /// Whether this surface can answer and change the account's likes for this
     /// track — the same condition its heart is drawn under.
     pub likeable: bool,
+    /// Whether this surface can record a dislike for this track: an
+    /// `Authenticated` session **and** a loaded disliked set, which is what
+    /// [`dislikeable`] answers.
+    ///
+    /// Separate from [`TrackMenuContext::likeable`] because the two sets are
+    /// guarded independently — a failed dislike fetch leaves the likes loaded —
+    /// and `LikesVm::set_disliked` is a silent no-op against a set that is
+    /// `Idle`, `Loading` or `Failed`. An item that records nothing and, on the
+    /// playing track, skips it anyway is the defect this condition removes.
+    pub dislikeable: bool,
     /// The player, for `Слушать далее`.
     pub player: &'a Entity<PlayerVm>,
     /// The navigator, for `Перейти к альбому`. `None` on a surface that was
     /// never given one, which is the same answer as a track with no album.
     pub app: Option<&'a Entity<AppVm>>,
+}
+
+/// Whether a dislike can be recorded at all right now.
+///
+/// One reading, shared by every surface that builds a menu, so the condition
+/// cannot drift between them. Reading the globals inside `render` is the
+/// subscription, so a surface that calls this repaints when the set lands.
+pub fn dislikeable(cx: &App) -> bool {
+    SessionVm::global(cx).read(cx).is_authenticated()
+        && LikesVm::global(cx).read(cx).disliked().is_loaded()
 }
 
 /// The actions this surface can perform for this track, in the design's order.
@@ -246,14 +266,14 @@ pub fn track_menu_items(
 ) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
 
-    // Group 1. Offered under exactly the condition the row's own heart is, so a
-    // row that draws no heart offers no like pair either.
+    // Group 1. The two items are two named outcomes and they name *different*
+    // operations, so they are two call sites under two conditions rather than
+    // one loop over a flag. `Нравится` is the row heart's own command, offered
+    // under exactly the condition that heart is drawn under; `Не нравится` is
+    // the dislike the label has always meant — which, by mutual exclusion,
+    // leaves the track not liked as well — and it is offered under the disliked
+    // set's own loaded-ness, because that is the set it writes.
     if context.likeable {
-        // The two items are two named outcomes and they name *different*
-        // operations, so they are two call sites rather than one loop over a
-        // flag. `Нравится` is the row heart's own command; `Не нравится` is the
-        // dislike the label has always meant — which, by mutual exclusion,
-        // leaves the track not liked as well.
         let id = track.id.clone();
         items.push(ContextMenuItem::new(
             SharedString::from(format!("{row_id}-menu-like")),
@@ -267,7 +287,9 @@ pub fn track_menu_items(
                 LikesVm::global(cx).update(cx, |likes, cx| likes.set_liked(&id, true, cx));
             },
         ));
+    }
 
+    if context.dislikeable {
         let id = track.id.clone();
         let player = context.player.clone();
         items.push(ContextMenuItem::new(

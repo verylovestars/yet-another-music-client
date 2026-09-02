@@ -2,9 +2,14 @@
 
 ### Requirement: The track menu's like pair agrees with the row's heart
 
-The `Нравится` and `Не нравится` items in a `TrackRow`'s context menu SHALL be offered under the
-same conditions the row's heart is: a real service track id, an `Authenticated` session, and a
-loaded liked set. A row that draws no heart SHALL draw no like pair in its menu.
+Both items in a `TrackRow`'s context menu SHALL require a real service track id and an
+`Authenticated` session, and each SHALL additionally require the set **it writes** to have loaded.
+`Нравится` is therefore offered under exactly the conditions the row's heart is, including the
+loaded liked set; `Не нравится` is offered under the loaded *disliked* set, which `track-dislikes`
+guards independently. A row that draws no heart SHALL draw no `Нравится`, and a surface whose
+disliked set has not answered SHALL draw no `Не нравится` — an item that records nothing and, on the
+loaded track, would skip it anyway is the defect the second condition removes. In practice the two
+conditions hold at the same moment, because one command starts both fetches.
 
 The two items are two named outcomes, not one toggle drawn twice, and they name **different
 operations**. `Нравится` SHALL route to the same liked-set command the row's heart routes to and
@@ -37,6 +42,12 @@ transport's skip rule is decided once.
 - **WHEN** the session is `Anonymous`, or the row stands in for content the service does not know
 - **THEN** the row draws no heart
 - **AND** its menu, if it has one, draws neither `Нравится` nor `Не нравится`
+
+#### Scenario: Each item follows the set it writes
+
+- **WHEN** the liked set has loaded and the disliked set has not
+- **THEN** the menu lists `Нравится`
+- **AND** it does not list `Не нравится`
 
 #### Scenario: The two items are outcomes, not a toggle
 

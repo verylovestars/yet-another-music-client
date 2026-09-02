@@ -171,3 +171,50 @@ stable id. §1-§4 and §6 do not.*
       brightens for the instant before the queue advances and the next track starts; open the same
       track's row menu elsewhere and confirm `Не нравится` leaves its heart empty; sign out and
       confirm both the Like and the Dislike controls are gone rather than dimmed.
+
+## 7. Review fixes on `55556bd`
+
+Seven findings against the landed change. Each is recorded with what it broke, because the fix is
+only half of what a review finding leaves behind.
+
+- [x] 7.1 **The skip fired on intent, not on what was recorded.** `LikesVm::set_disliked` is a no-op
+      against a disliked set that is `Idle`, `Loading` or `Failed` and against an id already in the
+      asked-for state, but `PlayerVm::set_track_disliked` advanced the transport whenever its caller
+      said `disliked`. After a failed dislike fetch the menu's `Не нравится` therefore skipped the
+      playing track and wrote nothing down. `set_disliked` now answers `bool` — whether it applied —
+      and the advance is gated on that answer. Covered by
+      `a_dislike_the_set_cannot_record_moves_nothing`.
+- [x] 7.2 **The menu offered an item its set could not honour.** `Не нравится` was gated on
+      `context.likeable`, the *liked* set's loaded-ness, while §2 exists so the two sets can differ.
+      `TrackMenuContext` gains `dislikeable`, answered once by `views::track_menu::dislikeable(cx)`
+      and passed at all six construction sites; `Нравится` keeps `likeable`. design §5 claimed the
+      condition was unchanged in practice and is corrected in place, as are the `track-likes` and
+      `track-dislikes` deltas. Covered by `the_menu_offers_no_dislike_before_the_set_loads`.
+- [x] 7.3 **An already-disliked loaded track advanced the transport while nothing was recorded.**
+      The same `applied` gate, since `with` answers `None` for a no-change dislike. Covered by
+      `disliking_an_already_disliked_playing_track_moves_nothing`.
+- [x] 7.4 **The skip was keyed to the queue's cursor, not the loaded track.** The spec says the track
+      the player *holds*, and `show_track` sets `self.track` without moving the queue. Now keyed to
+      `self.track`'s id, with the queue's current id required to match it as well — a queue standing
+      elsewhere has nothing to advance past. `track-dislikes` gains the requirement text and two
+      scenarios. Covered by `a_dislike_is_keyed_to_the_loaded_track_not_the_queue`.
+- [x] 7.5 **A refused dislike raised the un-like notice.** `revert_dislike` announces the like half
+      with `LikeRefused { attempted: false }`, which `LikedVm` answered with `UNLIKE_FAILED` —
+      copy for an operation the user never asked for, against a spec that says the reverted glyph is
+      the whole report. `LikeRefused` gains `from_dislike`; `LikedVm` still puts the row back and
+      raises no notice when it is set. `headless.rs`'s assertion at the refused-dislike case is
+      corrected from `Some(UNLIKE_FAILED)` to `None`.
+- [x] 7.6 **The bar's lazy load read only the liked set.** `ensure_likes_loaded` returned early on a
+      settled *liked* set, so liked-`Loaded` + disliked-`Failed` never retried. It now requires both
+      to be settled; `ensure_loaded`'s own per-set guards keep the loaded half from re-requesting.
+      `the_bar_draws_no_dislike_control_before_the_set_loads` reached its state through the bug and
+      now reaches it through `FakeLikes::fail_dislike_fetch`, which is a real `Failed`.
+- [x] 7.7 **`a_dislike_drops_the_like_in_one_notify` counted no notifies.** It now observes the
+      ViewModel into an `Rc<Cell<usize>>`, zeroes the counter after the fixture, and asserts exactly
+      one.
+- [x] 7.8 **The reverts put an id in both sets between two statements.** `revert_like` and
+      `revert_dislike` restored the *other* opinion before undoing their own. Both now undo their own
+      set first. No frame could observe the overlap, but the ordering is what makes exclusion a
+      property of the code; `track-dislikes`' mutual-exclusion requirement now states it.
+- [x] 7.9 `cargo clippy --workspace --all-targets` clean, `cargo fmt --all -- --check` clean,
+      `cargo test --workspace` green, `openspec validate player-dislike --strict` passes.

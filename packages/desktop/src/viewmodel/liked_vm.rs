@@ -665,7 +665,14 @@ impl LikedVm {
 
         self.like_refused = Some(cx.subscribe(
             &likes,
-            |this, _likes, LikeRefused { id, attempted }, cx| {
+            |this,
+             _likes,
+             LikeRefused {
+                 id,
+                 attempted,
+                 from_dislike,
+             },
+             cx| {
                 if *attempted {
                     return;
                 }
@@ -675,7 +682,14 @@ impl LikedVm {
                 };
 
                 let restored = this.library.restoring(&removed);
-                this.notice = Some(UNLIKE_FAILED);
+                // The row always comes back; the notice does not. A refused
+                // *dislike* also un-liked the track optimistically, so it
+                // arrives here — but "Не удалось убрать трек из коллекции"
+                // names an operation the user never asked for, and the
+                // dislike's own report is its reverted glyph.
+                if !*from_dislike {
+                    this.notice = Some(UNLIKE_FAILED);
+                }
                 this.set_library(restored, cx);
             },
         ));

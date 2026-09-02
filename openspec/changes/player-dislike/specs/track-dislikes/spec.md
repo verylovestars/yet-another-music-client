@@ -150,7 +150,11 @@ The like half of a dislike SHALL be announced with the same "this id stopped bei
 liked set already emits, so surfaces that already react to a track ceasing to be liked need no
 second subscription and no new event type. A refusal SHALL revert **both** halves together — the id
 leaves the set it was added to and returns to the set it was taken from, at the index it held — and
-SHALL announce the like half with the same refusal event those surfaces already consume.
+SHALL announce the like half with the same refusal event those surfaces already consume, carrying
+which command the refusal came out of so a surface that reports a failed un-like to the user does
+not report one for a dislike. Both the optimistic change and the revert SHALL take the id out of the
+set it is leaving **before** they put it into the set it is joining, so the two sets do not overlap
+even between the statements of one command.
 
 #### Scenario: Disliking a liked track drops the like
 
@@ -178,6 +182,9 @@ SHALL announce the like half with the same refusal event those surfaces already 
 - **THEN** the id leaves the disliked set and returns to the liked set at the index it held
 - **AND** the "the un-like was refused" event was emitted for that id, so a surface that removed a
   row on the optimistic change puts it back
+- **AND** that event carries which command it came out of, so the surface puts the row back without
+  reporting a failed un-like the user never asked for
+- **AND** no notice is raised on any surface, because the reverted glyph is the report
 - **AND** no other id in either set changed
 
 #### Scenario: A surface that lists liked tracks follows the dislike
@@ -216,6 +223,9 @@ same rule the like control is held to, so the two controls appear and disappear 
 
 - **WHEN** the session is `Authenticated` and the disliked set is unloaded, still loading or failed
 - **THEN** the transport renders no dislike control
+- **AND** no `Не нравится` item is listed in any track menu, even where the liked set has loaded and
+  the menu's `Нравится` is offered — the two sets are guarded independently, so the item that writes
+  the disliked set is offered on that set's own answer
 - **AND** it appears without a restart once the set loads
 - **AND** no click is accepted and silently discarded in the meantime
 
@@ -239,6 +249,17 @@ playing it contradicts itself. The advance SHALL use the same command the Next c
 repeat's wrap and the end-of-queue stop are decided in one place; reaching the end of a
 non-repeating queue therefore stops playback, which is not a failure and SHALL NOT be reported as
 one.
+
+The track the player *holds* is the **loaded** track, which is not always the entry the queue's
+cursor stands on: a track can be shown in the bar without the queue moving. The advance SHALL
+therefore be conditioned on the loaded track, and SHALL additionally require the queue to be
+standing on that same id — a queue positioned elsewhere has nothing to advance past.
+
+The advance SHALL be conditioned on the dislike having actually been **recorded**, not on the caller
+having asked for one. The command that writes the disliked set records nothing when that set has not
+loaded and nothing when the id is already disliked, and a transport that skips a track on the
+strength of a dislike that was never written down takes the music away and leaves nothing behind to
+show for it.
 
 Recording a dislike for any other track id SHALL move nothing. Removing a dislike SHALL move
 nothing. The decision SHALL be made by one command that both the transport's control and the menu's
@@ -267,6 +288,21 @@ item route through, so the two surfaces cannot disagree about it.
 - **WHEN** the user activates `Не нравится` in the menu of a row that is not the loaded track
 - **THEN** the dislike is recorded
 - **AND** the loaded track, the queue position and the play state are unchanged
+
+#### Scenario: A dislike that was not recorded moves nothing
+
+- **WHEN** the user activates `Не нравится` for the loaded track while the disliked set has not
+  loaded, or activates it for a loaded track that is already disliked
+- **THEN** nothing is written to the disliked set and no request is issued
+- **AND** the loaded track, the queue position and the play state are unchanged
+
+#### Scenario: The bar holds a track the queue is not standing on
+
+- **WHEN** a track is shown in the player without the queue moving, and a dislike is recorded for
+  the id the queue's cursor still stands on
+- **THEN** the dislike is recorded
+- **AND** the loaded track and the play state are unchanged, because the disliked id is not the one
+  the player holds
 
 #### Scenario: Removing a dislike moves nothing
 
