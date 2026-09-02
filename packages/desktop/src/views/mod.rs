@@ -18,6 +18,13 @@ pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
 }
 
+mod collection_playlists;
+pub use collection_playlists::CollectionPlaylists;
+#[cfg(test)]
+pub(crate) fn collection_playlists_copy() -> &'static [&'static str] {
+    collection_playlists::COPY
+}
+
 mod liked;
 pub use liked::Liked;
 #[cfg(test)]

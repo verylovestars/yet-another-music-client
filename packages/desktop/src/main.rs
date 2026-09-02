@@ -237,7 +237,8 @@ impl AppLayout {
         // neither owns the other. It writes through `LibraryVm`'s global, so it
         // is installed after it.
         let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
-        PlaylistCreateVm::set_global(playlist_create, cx);
+        PlaylistCreateVm::set_global(playlist_create.clone(), cx);
+        playlist_create.update(cx, |create, cx| create.watch_session(cx));
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would

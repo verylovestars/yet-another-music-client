@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px, svg,
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
@@ -16,6 +16,7 @@ use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary}
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
+use crate::views::CollectionPlaylists;
 
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Коллекция";
@@ -75,6 +76,10 @@ pub struct Collection {
     /// The navigator: the card opens `Route::Liked`, and a playlist card opens
     /// its own screen.
     app: Entity<AppVm>,
+    /// The `Плейлисты` tab's body, which is a view of its own: it owns a
+    /// windowed list, that list's scroll position and a modal dialog, none of
+    /// which the Overview has. See `views/collection_playlists.rs`.
+    playlists: Entity<CollectionPlaylists>,
     /// Render-local: a scroll position belongs to this instance of the view, and
     /// it is the only thing that carries the offset across a route switch.
     ///
@@ -132,15 +137,18 @@ impl Collection {
 
                 // The body about to render is a different body, so the previous
                 // offset describes nothing.
-                this.reset_scroll();
+                this.reset_scroll(cx);
             }
         });
+
+        let playlists = cx.new(|cx| CollectionPlaylists::new(library.clone(), app.clone(), cx));
 
         Self {
             vm,
             library,
             player,
             app,
+            playlists,
             scroll_handle: ScrollHandle::new(),
             _session: subscription,
         }
@@ -149,10 +157,19 @@ impl Collection {
     fn select_tab(&mut self, tab: CollectionTab, cx: &mut Context<Self>) {
         self.vm.update(cx, |vm, cx| vm.select_tab(tab, cx));
 
+        // Selecting a tab that reads the collection is what asks for it. The
+        // load is idempotent — `ensure_loaded` returns without a request once
+        // the snapshot is loading or loaded — so selecting `Плейлисты` twice
+        // issues one load, and an anonymous session issues none at all.
+        if tab.reads_library() {
+            self.library
+                .update(cx, |library, cx| library.ensure_loaded(cx));
+        }
+
         // A new tab starts at the top; the previous tab's offset means nothing
         // here. A `Показать все` goes through this same command, which is what
         // makes it indistinguishable from a tab press downstream.
-        self.reset_scroll();
+        self.reset_scroll(cx);
     }
 
     /// Send the body back to the top.
@@ -161,8 +178,12 @@ impl Collection {
     /// can move the page — the callers are a tab switch, a session change and a
     /// retry, which are exactly the cases where the previous offset means
     /// nothing.
-    fn reset_scroll(&mut self) {
+    fn reset_scroll(&mut self, cx: &mut Context<Self>) {
         self.scroll_handle.set_offset(Point::default());
+        // The `Плейлисты` body scrolls itself, so its offset is its own and has
+        // to be sent back with this one.
+        self.playlists
+            .update(cx, |playlists, _| playlists.reset_scroll());
     }
 
     /// Navigate to the liked tracks.
@@ -220,12 +241,22 @@ impl Render for Collection {
             playlists: self.library.read(cx).own_playlists().clone(),
         };
 
+        let content = match tab {
+            // The one dispatch point. `Плейлисты` windows its grid, so it takes
+            // the **framing** form: GPUI's scroll listener is bubble-phase and
+            // never stops propagation, so a self-scrolling list inside a
+            // scrolling body would apply one wheel event's delta twice.
+            CollectionTab::Playlists => PageContent::framed("collection-body")
+                .child(self.playlists.clone())
+                .into_any_element(),
+            _ => PageContent::new("collection-body", &self.scroll_handle)
+                .children(body(tab, signed_in, &overview, cx))
+                .into_any_element(),
+        };
+
         PageContainer::new()
             .child(PageHeader::new(TITLE).beside(tabs(tab, cx)))
-            .child(
-                PageContent::new("collection-body", &self.scroll_handle)
-                    .children(body(tab, signed_in, &overview, cx)),
-            )
+            .child(content)
     }
 }
 
@@ -370,7 +401,7 @@ fn liked_card(
                                 this.vm.update(cx, |vm, cx| vm.retry(cx));
                                 // A retry loads the set again, so the offset the
                                 // failure was scrolled to means nothing.
-                                this.reset_scroll();
+                                this.reset_scroll(cx);
                             },
                         )),
                     ),
@@ -839,7 +870,7 @@ fn shelf_row<T: Hydrated>(
                     BorderedButton::new("collection-shelf-retry", RETRY).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.library.update(cx, |library, cx| library.retry(cx));
-                            this.reset_scroll();
+                            this.reset_scroll(cx);
                         },
                     )),
                 )

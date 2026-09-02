@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{App, Context, Entity, Global, Task};
+use gpui::{App, Context, Entity, Global, Subscription, Task};
 use ymapi::{AccessToken, ApiError, PlaylistSummary, YMApi};
 
 use crate::viewmodel::{LibraryVm, SessionVm};
@@ -68,6 +68,9 @@ pub struct PlaylistCreateVm {
     /// once and a single field would cancel the first when the second started —
     /// silently, and after its provisional card was already on screen.
     tasks: Vec<Task<()>>,
+    /// Retained: binding a `Subscription` to `_` drops it immediately and
+    /// delivery stops with no error, no warning and no panic.
+    session_watch: Option<Subscription>,
 }
 
 impl PlaylistCreateVm {
@@ -78,11 +81,13 @@ impl PlaylistCreateVm {
             notice: None,
             backend,
             tasks: Vec::new(),
+            session_watch: None,
         }
     }
 
     // --- Reads -------------------------------------------------------------
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_open(&self) -> bool {
         self.is_open
     }
@@ -201,6 +206,26 @@ impl PlaylistCreateVm {
                 cx.notify();
             })
             .ok();
+        }));
+    }
+
+    /// Command: watch the session, so nothing a creation left behind outlives
+    /// the account it was made on.
+    ///
+    /// Reacts to the *transition* rather than to every notify: `SessionVm` also
+    /// carries the playback limit, and recording one notifies this observer too.
+    pub fn watch_session(&mut self, cx: &mut Context<Self>) {
+        let session = SessionVm::global(cx);
+        let mut was_authenticated = session.read(cx).is_authenticated();
+
+        self.session_watch = Some(cx.observe(&session, move |this, session, cx| {
+            let is_authenticated = session.read(cx).is_authenticated();
+
+            if was_authenticated && !is_authenticated {
+                this.clear(cx);
+            }
+
+            was_authenticated = is_authenticated;
         }));
     }
 

@@ -609,9 +609,14 @@ fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
         // them; the shelves read the snapshot from that one.
         let likes = install_likes(executor.clone(), cx);
 
-        let backend = FakeLibrary::new(executor);
+        let backend = FakeLibrary::new(executor.clone());
         let library = cx.new(|_| LibraryVm::new(backend.clone()));
         LibraryVm::set_global(library.clone(), cx);
+
+        // The `Плейлисты` body reaches this global in its constructor, so a
+        // test that built the page without it would panic before rendering.
+        let create = cx.new(|_| PlaylistCreateVm::new(FakeCreate::new(executor)));
+        PlaylistCreateVm::set_global(create, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
@@ -811,6 +816,64 @@ async fn showing_all_artists_selects_the_artists_tab(cx: &mut TestAppContext) {
             view.offset_for_test(),
             gpui::Point::default(),
             "`Показать все` selected the tab without returning to the top"
+        );
+    });
+}
+
+/// Selecting `Плейлисты` renders the grid rather than the provisional
+/// placeholder, and asks for the library exactly once however many times the
+/// tab is selected.
+#[gpui::test]
+async fn the_playlists_tab_renders_a_grid_and_loads_once(cx: &mut TestAppContext) {
+    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    likes.answer_with(&["1"]);
+    snapshots.answer_with(&[], &[]);
+    snapshots.own_playlists_are(&[1000, 1001]);
+
+    let (_view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let after_arrival = snapshots.snapshots.get();
+    assert_eq!(after_arrival, 1, "arriving on Collection loaded once");
+
+    // Selecting the tab twice must not issue a second load: `ensure_loaded` is
+    // idempotent, and `Loading` is what makes that true.
+    for _ in 0..2 {
+        cx.update(|_, cx| {
+            vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx));
+            vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Overview, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        snapshots.snapshots.get(),
+        after_arrival,
+        "selecting the tab issued a second load"
+    );
+
+    // The tab has a body, so it is not one of the provisional ones any more.
+    assert!(CollectionTab::Playlists.is_implemented());
+    assert!(CollectionTab::Playlists.requires_account());
+    assert_eq!(CollectionTab::Playlists.provisional_subtitle(), None);
+
+    library.read_with(cx, |library, _| {
+        assert_eq!(
+            library.own_playlists().items().len(),
+            2,
+            "the grid had nothing to draw"
         );
     });
 }
@@ -10553,6 +10616,12 @@ impl FakeLibrary {
             liked_tracks_updated_at: None,
         };
     }
+
+    /// Which playlists the account owns. The service answers *which* in the same
+    /// call that describes them, so this is not part of the snapshot.
+    fn own_playlists_are(&self, kinds: &[u64]) {
+        *self.own_playlists.borrow_mut() = kinds.iter().copied().map(fake_playlist).collect();
+    }
 }
 
 fn fake_artist(id: u64) -> ArtistSummary {
@@ -11231,6 +11300,58 @@ async fn the_shell_chrome_width_is_the_sum_of_its_parts(_cx: &mut TestAppContext
         + ui::theme::SPACE_S; // the shell's right padding
 
     assert_eq!(crate::SHELL_CHROME_WIDTH, expected);
+}
+
+/// The `Плейлисты` tab's copy says what it means, and never that the account
+/// has no playlists when nothing was read.
+#[gpui::test]
+async fn the_playlists_tab_never_reports_a_failure_as_an_empty_collection(
+    _cx: &mut TestAppContext,
+) {
+    let copy = crate::views::collection_playlists_copy();
+
+    let failed = copy
+        .iter()
+        .find(|line| line.starts_with("Не удалось загрузить"))
+        .expect("the failure title is defined");
+    assert!(
+        !failed.contains("пока нет"),
+        "the failure title reads as an empty collection: {failed}"
+    );
+
+    let empty = copy
+        .iter()
+        .find(|line| line.contains("пока нет"))
+        .expect("the empty title is defined");
+    assert!(
+        !empty.contains("Не удалось"),
+        "the empty title reads as a failure: {empty}"
+    );
+
+    // The provisional placeholder the tab used to draw is gone from it entirely.
+    for line in copy {
+        assert!(!line.contains("ещё не готов"), "{line}");
+        assert!(!line.contains("появятся позже"), "{line}");
+    }
+
+    // The design's own strings, verbatim.
+    assert!(copy.contains(&"Создать плейлист"));
+    assert!(copy.contains(&"Соберите свою подборку"));
+    assert!(copy.contains(&"Новый плейлист"));
+    assert!(copy.contains(&"Название плейлиста"));
+    assert!(copy.contains(&"Создать"));
+    assert!(copy.contains(&"Отмена"));
+
+    // And the retry belongs to the failure, which is the only state that offers
+    // one.
+    assert!(copy.contains(&crate::copy::RETRY));
+}
+
+/// The one line a failed creation states, on the surface that opened the dialog.
+#[gpui::test]
+async fn the_create_failure_is_one_line_and_not_an_empty_collection(_cx: &mut TestAppContext) {
+    assert_eq!(CREATE_FAILED, "Не удалось создать плейлист");
+    assert!(!CREATE_FAILED.contains("пока нет"));
 }
 
 /// A creation whose answer the test decides, and whose timing it controls.
