@@ -476,53 +476,95 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
     );
 }
 
-/// Collections renders in both session states, and signing in while it is open
-/// changes what it renders — with no navigation and no restart.
-#[gpui::test]
-async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
+/// Everything the Collection route reads, wired to fakes.
+///
+/// Every one of these is a *global* the page reaches for — the session, the
+/// liked set, the preferences an activation reads — plus the two entities the
+/// view is handed. Installed together because the page has two sources and a
+/// test that installed one would exercise a state the app never renders.
+type CollectionFixtures = (
+    Entity<CollectionVm>,
+    Entity<LibraryVm>,
+    Entity<PlayerVm>,
+    Entity<SessionVm>,
+    Rc<FakeLikes>,
+    Rc<FakeLibrary>,
+);
+
+fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
     let executor = cx.executor();
-    let (liked_vm, player_vm, session) = cx.update(|cx| {
-        // The route's header renders a real gpui-component input, which reads
-        // the widget library's theme — the same `init` the app runs at startup.
+
+    cx.update(|cx| {
         gpui_component::init(cx);
 
         let session = cx.new(|_| SessionVm::new());
         SessionVm::set_global(session.clone(), cx);
 
-        // Collection loads through the app-wide liked set, so the global it
-        // reads has to be there before the view's first `load_tracks`.
-        install_likes(executor, cx);
+        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere()));
+        PreferencesVm::set_global(preferences, cx);
+
+        // The card reads the liked ids from this global and previews six of
+        // them; the shelves read the snapshot from that one.
+        let likes = install_likes(executor.clone(), cx);
+
+        let backend = FakeLibrary::new(executor);
+        let library = cx.new(|_| LibraryVm::new(backend.clone()));
+        LibraryVm::set_global(library.clone(), cx);
+
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
-        (cx.new(|_| LikedVm::new(player.clone())), player, session)
-    });
+        (
+            cx.new(|_| CollectionVm::new()),
+            library,
+            player,
+            session,
+            likes,
+            backend,
+        )
+    })
+}
+
+/// Collection renders in both session states, and signing in while it is open
+/// changes what it renders — with no navigation and no restart.
+#[gpui::test]
+async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
+    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
 
     let (_, cx) = cx.add_window_view({
-        let liked_vm = liked_vm.clone();
-        move |window, cx| {
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            Collection::new(vm, library, player, app, cx)
         }
     });
     cx.run_until_parked();
 
-    // Anonymous: the toolbar is designed structure and renders whole, while the
-    // account-bound body is absent rather than empty-stated.
-    liked_vm.read_with(cx, |vm, _| {
+    // Anonymous: the tab row is designed structure and renders whole, while the
+    // account-bound body is the invitation — and neither source issued a
+    // request to draw it.
+    assert_eq!(CollectionTab::ALL.len(), 4, "a tab left the header");
+    assert_eq!(CollectionTab::default(), CollectionTab::Overview);
+    assert_eq!(
+        likes.fetches.get(),
+        0,
+        "an anonymous open fetched liked ids"
+    );
+    assert_eq!(
+        snapshots.snapshots.get(),
+        0,
+        "an anonymous open fetched the collection snapshot"
+    );
+    for tab in CollectionTab::ALL {
         assert!(
-            matches!(vm.library(), LibraryState::Idle),
-            "an anonymous session loaded a library"
+            cx.debug_bounds(tab.label()).is_some(),
+            "{tab:?} is missing from the anonymous header"
         );
-        assert!(!vm.library().has_playable_rows());
-        assert_eq!(CollectionTab::ALL.len(), 4, "a tab left the toolbar");
-    });
+    }
+    assert!(
+        cx.debug_bounds("collection-liked-cover").is_none(),
+        "the anonymous body drew the Liked card"
+    );
 
     cx.update(|_, cx| {
         session.update(cx, |session, cx| {
@@ -531,12 +573,378 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    // Signing in moves the tab body off `Idle` with no navigation: the view's
-    // session observation reloads in place.
-    liked_vm.read_with(cx, |vm, _| {
+    // Signing in fills both sources with no navigation: the view's session
+    // observation loads in place.
+    assert_eq!(
+        likes.fetches.get(),
+        1,
+        "signing in with Collection open did not load the liked ids"
+    );
+    assert_eq!(
+        snapshots.snapshots.get(),
+        1,
+        "signing in with Collection open did not load the snapshot"
+    );
+    vm.read_with(cx, |vm, _| {
         assert!(
-            !matches!(vm.library(), LibraryState::Idle),
-            "signing in with Collection open did not reload the library"
+            vm.is_watching_likes(),
+            "the preview is not following the liked set"
+        );
+    });
+    assert!(
+        cx.debug_bounds("collection-liked-cover").is_some(),
+        "signing in did not draw the Liked card, so the anonymous assertion \
+         above proves nothing"
+    );
+}
+
+/// The tab row is the same four tabs over every body, and pressing one both
+/// selects it and returns the body to the top.
+///
+/// The header is a *sibling* of the scroll area, so the tabs cannot scroll away
+/// — but nothing about a body says so, and a body drawn as the page's whole
+/// content would take them with it.
+#[gpui::test]
+async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
+    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    likes.answer_with(&["1", "2"]);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+    cx.run_until_parked();
+
+    let all_tabs_present = |cx: &mut VisualTestContext, state: &str| {
+        for tab in CollectionTab::ALL {
+            assert!(
+                cx.debug_bounds(tab.label()).is_some(),
+                "{tab:?} is missing from the header while {state}"
+            );
+        }
+    };
+
+    all_tabs_present(cx, "anonymous");
+
+    // Loading: the snapshot and the ids are both still in flight.
+    snapshots.delay.set(Some(Duration::from_secs(5)));
+    likes.delay.set(Some(Duration::from_secs(5)));
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    all_tabs_present(cx, "loading");
+
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    all_tabs_present(cx, "loaded");
+
+    // And every one of them is still a control: pressing the last tab selects
+    // it, and the provisional body it lands on draws no card.
+    view.update(cx, |view, _| {
+        view.scroll_to_for_test(gpui::Point {
+            x: gpui::px(0.),
+            y: gpui::px(400.),
+        });
+    });
+    click_selector(cx, CollectionTab::Artists.label());
+
+    // Asserted on the selected tab rather than on the card's absence:
+    // `debug_bounds` accumulates across frames, so an element that has ever been
+    // painted in this window keeps answering. What the body draws for an
+    // unimplemented tab is pinned by `unimplemented_tabs_are_not_presented_as_empty`.
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.tab(), CollectionTab::Artists);
+        assert!(!vm.tab().is_implemented());
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.offset_for_test(),
+            gpui::Point::default(),
+            "a tab switch left the previous tab's scroll offset in place"
+        );
+    });
+    all_tabs_present(cx, "provisional");
+}
+
+/// `Показать все` is a tab press by another name: same command, same scroll
+/// reset, same destination.
+#[gpui::test]
+async fn showing_all_artists_selects_the_artists_tab(cx: &mut TestAppContext) {
+    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    likes.answer_with(&["1"]);
+    snapshots.answer_with(&[11, 22], &[]);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    view.update(cx, |view, _| {
+        view.scroll_to_for_test(gpui::Point {
+            x: gpui::px(0.),
+            y: gpui::px(400.),
+        });
+    });
+    click_selector(cx, "collection-artists-all");
+
+    vm.read_with(cx, |vm, _| assert_eq!(vm.tab(), CollectionTab::Artists));
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.offset_for_test(),
+            gpui::Point::default(),
+            "`Показать все` selected the tab without returning to the top"
+        );
+    });
+}
+
+/// The header search field the design draws is dropped by decision, so no trace
+/// of it may survive in this view's copy.
+#[gpui::test]
+async fn the_collection_header_carries_no_search_field(_cx: &mut TestAppContext) {
+    let copy = crate::views::collection_copy();
+
+    for line in copy {
+        assert!(
+            !line.contains("Поиск"),
+            "a search string is still drawn on Collection: {line}"
+        );
+    }
+    assert!(
+        !copy.contains(&ui::FILTER_PLACEHOLDER),
+        "the collection filter placeholder is still drawn here"
+    );
+}
+
+// --- The Overview's preview -------------------------------------------------
+
+/// A `CollectionVm` with the two globals it reads installed, signed in.
+///
+/// Signed in because the preview's whole job is metadata for ids an account
+/// has: anonymous is a separate test, and it is about issuing nothing.
+fn preview_vm(
+    cx: &mut TestAppContext,
+    ids: &[&str],
+) -> (Entity<CollectionVm>, Entity<LikesVm>, Rc<FakeLikes>) {
+    let executor = cx.executor();
+
+    let (vm, session, likes, backend) = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+
+        let backend = install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new()),
+            session,
+            LikesVm::global(cx),
+            backend,
+        )
+    });
+
+    backend.answer_with(ids);
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.ensure_loaded(cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+
+    (vm, likes, backend)
+}
+
+fn preview_titles(vm: &Entity<CollectionVm>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update(|cx| vm.read(cx).preview(cx))
+        .into_iter()
+        .map(|track| track.id)
+        .collect()
+}
+
+/// Six rows off the top of the list, in the order the service stated, and
+/// exactly one metadata request for them.
+#[gpui::test]
+async fn the_preview_is_the_first_six_liked_ids_in_service_order(cx: &mut TestAppContext) {
+    let ids: Vec<String> = (0..128).map(|n| n.to_string()).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (vm, _likes, backend) = preview_vm(cx, &refs);
+
+    assert_eq!(
+        backend.fetches.get(),
+        1,
+        "opening Collection fetched the liked ids a second time"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.requested_ids(),
+            ["0", "1", "2", "3", "4", "5"].map(str::to_string).to_vec(),
+            "the preview asked about something other than the first six ids"
+        );
+        assert!(vm.has_task(), "no metadata request was issued");
+    });
+
+    // The answer lands.
+    let rows: Vec<TrackSummary> = (0..6)
+        .map(|n| track_with_id(&n.to_string(), Duration::from_secs(204)))
+        .collect();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.hydrate_for_test(rows, cx)));
+
+    assert_eq!(preview_titles(&vm, cx), ["0", "1", "2", "3", "4", "5"]);
+}
+
+/// Four liked tracks are four rows and nothing else: no placeholder stands in
+/// for the fifth and sixth.
+#[gpui::test]
+async fn a_short_liked_set_previews_only_what_there_is(cx: &mut TestAppContext) {
+    let (vm, _likes, _backend) = preview_vm(cx, &["a", "b", "c", "d"]);
+
+    let rows: Vec<TrackSummary> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.hydrate_for_test(rows, cx)));
+
+    assert_eq!(preview_titles(&vm, cx), ["a", "b", "c", "d"]);
+}
+
+/// An unlike anywhere in the app takes its row out and promotes the seventh id,
+/// with no removal bookkeeping of any kind — the preview is a derive, so this is
+/// simply what the next one answers.
+#[gpui::test]
+async fn unliking_a_drawn_track_promotes_the_seventh(cx: &mut TestAppContext) {
+    let ids = ["1", "2", "3", "4", "5", "6", "7"];
+    let (vm, likes, _backend) = preview_vm(cx, &ids);
+
+    let rows: Vec<TrackSummary> = ids[..6]
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.hydrate_for_test(rows, cx)));
+    assert_eq!(preview_titles(&vm, cx), ["1", "2", "3", "4", "5", "6"]);
+
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("3", cx)));
+
+    // The unliked row is gone on the same frame, and nothing else moved: the
+    // seventh id is now sixth but its metadata has not arrived, so the preview
+    // is five rows rather than a placeholder.
+    assert_eq!(preview_titles(&vm, cx), ["1", "2", "4", "5", "6"]);
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.hydrate_for_test(vec![track_with_id("7", Duration::from_secs(204))], cx)
+        });
+    });
+
+    assert_eq!(preview_titles(&vm, cx), ["1", "2", "4", "5", "6", "7"]);
+}
+
+/// A refused unlike puts the id back, and the row is drawn again from the cache:
+/// no second request, because the metadata never left.
+#[gpui::test]
+async fn a_refused_unlike_redraws_the_row_without_asking_again(cx: &mut TestAppContext) {
+    let ids = ["1", "2", "3"];
+    let (vm, likes, backend) = preview_vm(cx, &ids);
+
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.hydrate_for_test(rows, cx)));
+
+    let requested = vm.read_with(cx, |vm, _| vm.requested_ids());
+
+    backend.refuse.set(true);
+    cx.update(|cx| likes.update(cx, |likes, cx| likes.toggle("2", cx)));
+    assert_eq!(preview_titles(&vm, cx), ["1", "3"]);
+
+    cx.run_until_parked();
+
+    assert_eq!(
+        preview_titles(&vm, cx),
+        ["1", "2", "3"],
+        "a refused unlike did not put the row back"
+    );
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.requested_ids(),
+            requested,
+            "the restored row was asked about a second time"
+        );
+    });
+}
+
+/// A second open of an already-hydrated preview asks for nothing.
+#[gpui::test]
+async fn a_second_load_on_a_hydrated_preview_issues_nothing(cx: &mut TestAppContext) {
+    let ids = ["1", "2", "3"];
+    let (vm, _likes, backend) = preview_vm(cx, &ids);
+
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.hydrate_for_test(rows, cx);
+            // The task the first load left behind, dropped so its presence
+            // afterwards can only be a second one.
+            vm.clear_task_for_test();
+        });
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+
+    assert_eq!(backend.fetches.get(), 1, "a second open refetched the ids");
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            !vm.has_task(),
+            "a second open on a hydrated preview issued a metadata request"
+        );
+    });
+    assert_eq!(preview_titles(&vm, cx), ["1", "2", "3"]);
+}
+
+/// An anonymous open issues nothing at all and marks nothing as asked about, so
+/// signing in afterwards still asks.
+#[gpui::test]
+async fn an_anonymous_preview_issues_no_request(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let (vm, backend) = cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session, cx);
+
+        let backend = install_likes(executor, cx);
+
+        (cx.new(|_| CollectionVm::new()), backend)
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.fetches.get(), 0, "an anonymous open fetched ids");
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.requested_ids().is_empty());
+        assert!(!vm.has_task());
+        assert!(
+            vm.is_watching_likes(),
+            "an anonymous open left nothing waiting for a sign-in"
         );
     });
 }
@@ -574,14 +982,10 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -673,14 +1077,10 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -818,14 +1218,10 @@ async fn a_filter_matching_nothing_is_not_an_empty_collection(cx: &mut TestAppCo
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -906,14 +1302,10 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -1021,14 +1413,10 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -1103,14 +1491,10 @@ async fn activating_a_track_does_not_reload_the_library(cx: &mut TestAppContext)
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -1185,14 +1569,10 @@ async fn reloading_the_library_returns_the_list_to_the_top(cx: &mut TestAppConte
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -1267,14 +1647,10 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -6241,14 +6617,10 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 
@@ -6448,11 +6820,22 @@ async fn an_empty_collection_reads_differently_from_a_failure(_cx: &mut TestAppC
     assert!(LibraryState::Failed.has_failed());
     assert!(!LibraryState::Failed.is_empty_collection());
 
+    // The empty library and its failure are the Liked screen's states now: the
+    // `Треки` tab left with `collection-overview-tab`, and the wording went with
+    // the list rather than being written twice.
+    let liked = crate::views::liked_copy();
+    assert!(liked.contains(&"В коллекции пока нет треков"));
+    assert!(liked.contains(&"Не удалось загрузить коллекцию"));
+    // The retry belongs to the failure, and only to it — on both surfaces, since
+    // Collection keeps a failure of its own for the liked *ids* the card counts.
+    assert!(liked.contains(&"Повторить"));
     let copy = crate::views::collection_copy();
-    assert!(copy.contains(&"В коллекции пока нет треков"));
     assert!(copy.contains(&"Не удалось загрузить коллекцию"));
-    // The retry belongs to the failure, and only to it.
     assert!(copy.contains(&"Повторить"));
+    assert!(
+        !copy.contains(&"В коллекции пока нет треков"),
+        "Collection still draws the empty-library copy the list took with it"
+    );
 }
 
 #[gpui::test]
@@ -8451,14 +8834,10 @@ async fn opening_a_second_rows_menu_closes_the_first(cx: &mut TestAppContext) {
         let liked_vm = liked_vm.clone();
         move |window, cx| {
             let app = cx.new(|_| AppVm::new());
-            Collection::new(
-                cx.new(|_| CollectionVm::new()),
-                liked_vm,
-                player_vm,
-                app,
-                window,
-                cx,
-            )
+            // The shell loads this screen on arrival (`RouteChanged`); a test
+            // that opens it directly issues the same command.
+            liked_vm.update(cx, |vm, cx| vm.load(cx));
+            Liked::new(liked_vm, player_vm, app, window, cx)
         }
     });
 

@@ -97,9 +97,10 @@ struct AppLayout {
     collection: Entity<Collection>,
     /// The account's liked tracks. Built once, like every other route's view.
     ///
-    /// It renders from the **one** `LikedVm` the shell builds, which the `Треки`
-    /// tab reads too until `collection-overview-tab` removes it: two instances
-    /// would hydrate the same ids twice and disagree after an unlike.
+    /// It renders from the **one** `LikedVm` the shell builds, and it is now the
+    /// only surface that does: `collection-overview-tab` removed the interim tab
+    /// that shared it. Two instances would hydrate the same ids twice and
+    /// disagree after an unlike, which is why the handle is still shell-owned.
     liked: Entity<Liked>,
     search: Entity<Search>,
     settings: Entity<Settings>,
@@ -141,9 +142,9 @@ impl AppLayout {
         // no working audio still starts, renders and navigates.
         let engine: Arc<dyn AudioEngine> = Arc::new(RodioEngine::new());
         let player_vm = cx.new(|_| PlayerVm::new(engine, Rc::new(LiveBackend)));
-        // One liked library for the whole app, handed by handle to the Liked
-        // screen and — until `collection-overview-tab` removes the tab — to
-        // Collection as well.
+        // One liked library for the whole app. Collection no longer holds it:
+        // the `Треки` tab is gone, and the Overview's card reads the liked
+        // *ids* from `LikesVm` and previews six of them itself.
         let liked_vm = cx.new(|_| LikedVm::new(player_vm.clone()));
         let session = cx.new(|_| SessionVm::new());
 
@@ -270,10 +271,9 @@ impl AppLayout {
             collection: cx.new(|cx| {
                 Collection::new(
                     collection_vm,
-                    liked_vm.clone(),
+                    library.clone(),
                     player_vm.clone(),
                     app_vm.clone(),
-                    window,
                     cx,
                 )
             }),
