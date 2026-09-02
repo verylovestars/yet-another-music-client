@@ -157,6 +157,13 @@ this trigger is at the bottom of the window, so a menu anchored below it would o
 The `⋯` is absent when no track is loaded, for the reason `ContextMenu::is_empty` records: a
 trigger that opens nothing is the same defect as one that opens an empty popup.
 
+The row id the menu opens under is the constant `player-bar`, not `player-{track.id}`. `MenuState`
+keys the open menu by row, and the bar's row is the *bar*: with a track-keyed id, an auto-advance
+under an open menu left `open` holding an id nothing rendered any more — the popup disappeared,
+focus stayed parked on the bar's `menu_focus`, Escape had no popup to reach and the next press on
+the `⋯` did not reopen it. A stable id makes the open menu follow the track the bar is playing,
+which is the only track it could ever act on.
+
 ### 8. Two of the design's three "new" glyphs already ship
 
 The design file was drawn with Lucide loaded, so it names `heart-off`, `mic-vocal` and
@@ -202,6 +209,35 @@ in that row is a fill of zero width, which the spec now says instead.
   (`:812-830`); a 60×4 rectangle is even easier to leave mid-drag than the 72×3 one it replaces.
 - **Mouse handlers get window coordinates, not elements.** Both tracks keep the zero-height
   `canvas` that records their painted bounds for `fraction_at`.
+
+### 10. NowPlaying and Output give way; the transport keeps 272
+
+325 + 272 + 240 plus two 14 gaps plus the bar's 24 padding is 889, and the window this app opens is
+never narrower than 760 (`main.rs:73`). So the resting widths cannot all hold, and something has to
+yield. It is not the transport: its seven controls are `flex_none`, so a squeezed zone does not
+compress — it paints its own controls over each other and over its neighbour.
+
+The zones either side yield instead. NowPlaying and Output drop `flex_none` for `flex_shrink()`
+with their design widths as the flex basis and a floor under each — `min_w(170)` and `min_w(120)` —
+plus `overflow_hidden()` so a zone pushed to its floor clips rather than bleeds. The transport keeps
+`flex_1` but trades `min_w_0` for `min_w(272)`, which is exactly what its row measures (6 × 32
+frames + the 44 circle + 6 × 6 gaps). Flexbox then freezes the transport at 272 and takes the whole
+deficit from the two shrinkable zones in proportion to their bases: at a 760 px bar that is
+NowPlaying 251, Transport 272, Output 185. Output is right-aligned, so what a clipped Output loses
+is `mic-vocal` first and the volume track last.
+
+Each zone carries a test-only `debug_selector`, because "the zones tile the row" is a claim about
+three painted boxes and nothing else can be asserted against.
+
+### 11. The design's numbers, at full opacity
+
+Two small corrections to the first cut. NowPlaying's gap is the design's **8**, written as a
+literal — `space-s` is 10 and was the nearest token, which is the case
+*Numeric tokens are the design's whole pixel values* covers. And `control()` no longer paints at a
+resting `opacity(0.9)`: `text-on-dark` at 0.9 is not `text-on-dark`, so the row drew its wired
+glyphs and its inert ones — which have no ramp at all — in two different tints. Every glyph rests at
+its designed colour, and the hover affordance is the only thing that moves it (0.7, the ramp
+`ui::page`'s back button already uses).
 
 ## Risks / Trade-offs
 

@@ -38,6 +38,26 @@ pub(crate) const QUEUE_LOADING: &str = "Загружаем очередь";
 const NOW_PLAYING_WIDTH: Pixels = px(325.);
 const OUTPUT_WIDTH: Pixels = px(240.);
 
+/// The Transport's own width: `6 × 32` hit frames, the 44 play circle and six
+/// 6 px gaps — 272, which is what the row measures when nothing squeezes it.
+///
+/// It is the zone's *minimum*, not a fixed width: the zone still fills what the
+/// two side zones leave, and the controls are centred inside it. Below the
+/// width that leaves 272, the deficit is taken from NowPlaying and Output
+/// instead, because a squeezed transport is a row of controls that overlap each
+/// other and the design has no narrow form of it.
+const TRANSPORT_WIDTH: Pixels = px(272.);
+/// How far the two flexible zones may be squeezed before the bar simply clips
+/// them. NowPlaying keeps its 50 cover, the 8 gap and enough for a truncated
+/// title; Output keeps its volume track and the glyphs nearest it, and loses
+/// `mic-vocal` first because the row is right-aligned.
+const NOW_PLAYING_MIN_WIDTH: Pixels = px(170.);
+const OUTPUT_MIN_WIDTH: Pixels = px(120.);
+
+/// The gap between the cover and the metadata (`Board - Player States`): 8, and
+/// not `space-s 10`, which is the nearest token and the wrong number.
+const NOW_PLAYING_GAP: Pixels = px(8.);
+
 /// The bar's two rows. 4 + 50 + 2 + 12 + 2 = 70, which is
 /// [`theme::PLAYER_BAR_HEIGHT`] exactly, so the frame neither overflows the
 /// shell's mount nor leaves slack inside it.
@@ -54,8 +74,18 @@ const BAR_PAD_X: Pixels = px(12.);
 const TRANSPORT_GAP: Pixels = px(6.);
 const OUTPUT_GAP: Pixels = px(11.);
 
+/// The row id the bar's one context menu is opened under.
+///
+/// Deliberately not keyed to the loaded track: see [`Player::render`].
+const MENU_ROW: &str = "player-bar";
+
 /// The NowPlaying cover, 50 square at `radius-m`.
 const COVER: Pixels = px(50.);
+
+/// What a hovered control dims to. The hover affordance is the *only* thing
+/// that moves a glyph off its designed tint; at rest every glyph on the bar
+/// paints at full opacity.
+const HOVER_OPACITY: f32 = 0.7;
 
 /// Track geometry. Both the progress and the volume tracks are an `h_flex` with
 /// a fractional fill and a `flex_1` remainder — no stacking, which GPUI could
@@ -195,6 +225,16 @@ impl Player {
     #[cfg(test)]
     pub(crate) fn queue_built_rows(&self) -> usize {
         self.queue_built_rows.get()
+    }
+
+    /// Test-only: which row the bar's one menu is open for, if any.
+    ///
+    /// The row is the constant [`MENU_ROW`], so this answers "is the menu open"
+    /// — and, after a track change under an open menu, whether the state that
+    /// draws it survived.
+    #[cfg(test)]
+    pub(crate) fn menu_open_for_test(&self) -> Option<SharedString> {
+        self.menu.open_row().cloned()
     }
 
     /// Test-only: the pointer x the seek-hover state is holding.
@@ -419,8 +459,11 @@ fn control(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .opacity(0.9)
-        .hover(|this| this.opacity(1.))
+        // Full opacity at rest, dimmed on hover. A resting ramp of 0.9 was a
+        // second, invisible tint on top of the design's: `text-on-dark` at 0.9
+        // is not `text-on-dark`, and the row then drew its wired glyphs and its
+        // inert ones — which paint at 1.0 — in two different colours.
+        .hover(|this| this.opacity(HOVER_OPACITY))
         .child(svg().path(icon.path()).size(size).text_color(color))
 }
 
@@ -435,25 +478,45 @@ fn control(
 ///
 /// The tint is still set, because `svg()` rasterises to an alpha mask and a
 /// glyph that names no colour paints nothing at all.
-fn inert_glyph(icon: AppIcon, size: Pixels, color: impl Into<gpui::Hsla>) -> gpui::Svg {
-    svg()
+///
+/// `_selector` is a test-only handle on where the glyph paints. It registers no
+/// hitbox and no listener — `debug_selector` only records bounds — so the glyph
+/// stays exactly as inert as it reads, and a test can now click *where it is*
+/// rather than guess.
+fn inert_glyph(
+    icon: AppIcon,
+    size: Pixels,
+    color: impl Into<gpui::Hsla>,
+    _selector: &'static str,
+) -> gpui::Svg {
+    let glyph = svg()
         .path(icon.path())
         .size(size)
         .flex_none()
-        .text_color(color)
+        .text_color(color);
+
+    #[cfg(test)]
+    let glyph = glyph.debug_selector(move || _selector.to_string());
+
+    glyph
 }
 
 /// One of the transport's 32×32 hit frames, around a glyph that does nothing.
 ///
 /// Sized like its wired neighbours so that `player-dislike` and
 /// `player-shuffle-mode` each change one call site and no geometry.
-fn inert_control(icon: AppIcon, size: Pixels, color: impl Into<gpui::Hsla>) -> gpui::Div {
+fn inert_control(
+    icon: AppIcon,
+    size: Pixels,
+    color: impl Into<gpui::Hsla>,
+    selector: &'static str,
+) -> gpui::Div {
     h_flex()
         .flex_none()
         .size(HIT_TARGET)
         .items_center()
         .justify_center()
-        .child(inert_glyph(icon, size, color))
+        .child(inert_glyph(icon, size, color, selector))
 }
 
 /// Whether the transport draws a like control, and in which state.
@@ -619,7 +682,14 @@ impl Render for Player {
         // here because it needs the player and the navigator, both of which the
         // zone builder below would otherwise have to be handed.
         let menu = track.as_ref().map(|track| {
-            let id = SharedString::from(format!("player-{}", track.id));
+            // The bar has one menu and it belongs to *the bar*, not to a track:
+            // an id keyed to the loaded track stranded `MenuState` whenever the
+            // track changed under an open menu — an auto-advance left `open`
+            // holding an id nothing renders any more, so the popup vanished,
+            // focus stayed parked on `menu_focus`, Escape had no popup to reach
+            // and the next press on the `⋯` did not reopen it. A stable id
+            // makes the open menu simply follow the track the bar is playing.
+            let id = SharedString::from(MENU_ROW);
 
             TitleMenu {
                 items: track_menu_items(
@@ -654,6 +724,10 @@ impl Render for Player {
         let vm_handle = self.vm.clone();
 
         let root_bounds = self.root_bounds.clone();
+        // Taken here for the same reason: the drag handler on the bar's own
+        // frame must not borrow `self` for the life of the element tree.
+        let volume_bounds_for_drag = self.volume_bounds.clone();
+        let dragging_for_drag = self.dragging_volume.clone();
 
         v_flex()
             .relative()
@@ -676,6 +750,23 @@ impl Render for Player {
                 // `PLAYER_BAR_HEIGHT`, so the shell's mount is unchanged.
                 v_flex()
                     .id("player")
+                    // Where a volume drag is followed. `on_mouse_move` fires
+                    // only while its own element is hovered, so the strip could
+                    // not track a pointer that left it; the bar can, and the
+                    // strip's recorded bounds are still what map x to a level.
+                    .on_mouse_move(cx.listener({
+                        let bounds = volume_bounds_for_drag;
+                        let dragging = dragging_for_drag;
+
+                        move |this, event: &MouseMoveEvent, _, cx| {
+                            if !dragging.get() {
+                                return;
+                            }
+
+                            let level = fraction_at(bounds.get(), event.position.x);
+                            this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
+                        }
+                    }))
                     .w_full()
                     .h(theme::PLAYER_BAR_HEIGHT)
                     .gap(BAR_GAP)
@@ -806,11 +897,17 @@ fn now_playing(
         tokens.text_on_dark_dim
     };
 
-    h_flex()
-        .flex_none()
+    let zone = h_flex()
+        // 325 is the zone's width, not a floor: NowPlaying is one of the two
+        // zones that give way so the transport can keep its 272. It shrinks to
+        // `NOW_PLAYING_MIN_WIDTH` and clips after that, which is why the title
+        // block below already truncates inside it.
+        .flex_shrink()
         .w(NOW_PLAYING_WIDTH)
+        .min_w(NOW_PLAYING_MIN_WIDTH)
+        .overflow_hidden()
         .items_center()
-        .gap(theme::SPACE_S)
+        .gap(NOW_PLAYING_GAP)
         .child(
             div()
                 .flex_none()
@@ -893,7 +990,14 @@ fn now_playing(
                         .text_color(tokens.text_on_dark_dim)
                         .child(secondary.to_string()),
                 ),
-        )
+        );
+
+    // Test-only handle on the zone's own painted box, so a test can say the
+    // three zones tile the main row rather than overlap it.
+    #[cfg(test)]
+    let zone = zone.debug_selector(|| "player-now-playing".to_string());
+
+    zone
 }
 
 /// The `⋯` beside the title, and the popup it opens.
@@ -945,12 +1049,14 @@ fn title_menu(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .opacity(0.9)
-        .hover(|this| this.opacity(1.))
+        // Full opacity at rest, like every other control on the bar: the ramp
+        // is the hover affordance and nothing else.
+        .hover(|this| this.opacity(HOVER_OPACITY))
         .child(inert_glyph(
             AppIcon::Ellipsis,
             px(16.),
             tokens.text_on_dark_dim,
+            "player-menu-glyph",
         ))
         .on_click(cx.listener({
             let row = id.clone();
@@ -996,9 +1102,13 @@ fn transport(
     // so the play button between them stays centred either way.
     let dislike = like.is_present();
 
-    h_flex()
+    let zone = h_flex()
         .flex_1()
-        .min_w_0()
+        // The floor the two side zones shrink against. `min_w_0` let the row be
+        // squeezed until its seven `flex_none` controls painted over each other
+        // and over NowPlaying; 272 is what the row measures, so below the width
+        // that leaves it the deficit is taken from the zones either side.
+        .min_w(TRANSPORT_WIDTH)
         .items_center()
         .justify_center()
         .gap(TRANSPORT_GAP)
@@ -1007,12 +1117,14 @@ fn transport(
                 AppIcon::Dislike,
                 px(19.),
                 tokens.text_on_dark_dim,
+                "player-dislike",
             ))
         })
         .child(inert_control(
             AppIcon::Shuffle,
             px(18.),
             tokens.text_on_dark_dim,
+            "player-shuffle",
         ))
         .child(
             control("skip-back", AppIcon::SkipBack, px(20.), tokens.text_on_dark)
@@ -1096,7 +1208,14 @@ fn transport(
             let heart = heart.debug_selector(|| "player-like".to_string());
 
             this.child(heart)
-        })
+        });
+
+    // Test-only handle on the zone's own painted box: "the transport is centred
+    // and never squeezed" is a claim about this box and nothing else.
+    #[cfg(test)]
+    let zone = zone.debug_selector(|| "player-transport".to_string());
+
+    zone
 }
 
 /// The bar's second row: one full-bleed track, and no label.
@@ -1299,15 +1418,18 @@ fn output_cluster(
     cx: &mut Context<Player>,
 ) -> gpui::Div {
     let bounds_for_down = volume_bounds.clone();
-    let bounds_for_move = volume_bounds.clone();
     let dragging_on_down = dragging.clone();
-    let dragging_on_move = dragging.clone();
     let dragging_on_up = dragging.clone();
     let dragging_on_track_up = dragging.clone();
 
-    h_flex()
-        .flex_none()
+    let zone = h_flex()
+        // The second zone that gives way, for the same reason NowPlaying does.
+        // The row is right-aligned, so what a clipped zone loses is the glyph
+        // furthest from the volume track — `mic-vocal` first, the volume last.
+        .flex_shrink()
         .w(OUTPUT_WIDTH)
+        .min_w(OUTPUT_MIN_WIDTH)
+        .overflow_hidden()
         .items_center()
         .justify_end()
         .gap(OUTPUT_GAP)
@@ -1318,6 +1440,7 @@ fn output_cluster(
             AppIcon::Artist,
             px(18.),
             tokens.text_on_dark_dim,
+            "player-lyrics",
         ))
         .child({
             let queue = control(
@@ -1344,8 +1467,14 @@ fn output_cluster(
             AppIcon::SlidersHorizontal,
             px(18.),
             tokens.text_on_dark_dim,
+            "player-sound-settings",
         ))
-        .child(inert_glyph(AppIcon::Volume2, px(19.), tokens.text_on_dark))
+        .child(inert_glyph(
+            AppIcon::Volume2,
+            px(19.),
+            tokens.text_on_dark,
+            "player-volume-glyph",
+        ))
         .child({
             let volume = div()
                 .id("volume")
@@ -1367,16 +1496,14 @@ fn output_cluster(
                         this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
                     }),
                 )
-                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                    if !dragging_on_move.get() {
-                        return;
-                    }
-
-                    let level = fraction_at(bounds_for_move.get(), event.position.x);
-                    this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
-                }))
-                // GPUI has no pointer capture, so a drag that leaves the 60x4
-                // rectangle would never end. The window-level up is what ends it.
+                // The move that follows the drag is handled on the *bar*, not
+                // here: `on_mouse_move` fires only while its own element is
+                // hovered (`gpui-0.2.2/src/elements/div.rs:263-273`), so a
+                // handler on this 60×4 strip stopped tracking the pointer the
+                // moment the drag left it.
+                //
+                // GPUI has no pointer capture, so a drag that leaves the strip
+                // would never end either. The window-level up is what ends it.
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(move |_, _: &MouseUpEvent, _, _| {
@@ -1397,7 +1524,14 @@ fn output_cluster(
             let volume = volume.debug_selector(|| "player-volume".to_string());
 
             volume
-        })
+        });
+
+    // Test-only handle on the zone's own painted box, beside the two the other
+    // zones carry.
+    #[cfg(test)]
+    let zone = zone.debug_selector(|| "player-output".to_string());
+
+    zone
 }
 
 /// The queue panel. An extension beyond the design, which draws the button but

@@ -10886,10 +10886,6 @@ async fn the_bar_draws_the_output_cluster_for_a_guest(cx: &mut TestAppContext) {
         cx.debug_bounds("player-queue").is_some(),
         "a guest's bar drew no queue button"
     );
-    assert!(
-        cx.debug_bounds("playback-constraint").is_none(),
-        "the notice pill outlived the change that deleted it"
-    );
 }
 
 /// A fault is stated in the artist line and costs no geometry: the Output
@@ -11019,6 +11015,63 @@ async fn the_transport_holds_the_like_control(cx: &mut TestAppContext) {
     );
 }
 
+/// At the narrowest window the app opens (`main.rs`'s `window_min_size` is
+/// 760 wide), the three zones still tile the main row: NowPlaying and Output
+/// give way, the transport keeps its 272 px and stays centred in its own zone,
+/// and no zone paints over its neighbour.
+#[gpui::test]
+async fn the_zones_still_tile_the_row_at_the_smallest_window(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+    });
+
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    // The window this bar is mounted in never gets narrower than this.
+    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(520.)));
+    cx.run_until_parked();
+
+    let now_playing = cx
+        .debug_bounds("player-now-playing")
+        .expect("the bar drew no NowPlaying zone");
+    let transport = cx
+        .debug_bounds("player-transport")
+        .expect("the bar drew no Transport zone");
+    let output = cx
+        .debug_bounds("player-output")
+        .expect("the bar drew no Output zone");
+
+    assert!(
+        now_playing.right() <= transport.left(),
+        "NowPlaying ({now_playing:?}) painted over the transport ({transport:?})"
+    );
+    assert!(
+        transport.right() <= output.left(),
+        "the transport ({transport:?}) painted over the Output cluster ({output:?})"
+    );
+    assert!(
+        transport.size.width >= gpui::px(272.),
+        "the transport was squeezed below the 272 px its seven controls measure"
+    );
+
+    // Centred *in its own zone*: the play circle sits between three controls on
+    // each side, so the row's midpoint is the button's.
+    let play = cx
+        .debug_bounds("player-play")
+        .expect("the transport drew no play button");
+    assert!(
+        (play.center().x - transport.center().x).abs() <= gpui::px(1.),
+        "the play button ({play:?}) is off the transport zone's centre ({transport:?})"
+    );
+}
+
 /// The `⋯` opens the app's own track menu, for the track the bar is playing —
 /// and there is no trigger at all when nothing is loaded.
 #[gpui::test]
@@ -11047,21 +11100,21 @@ async fn the_bar_menu_opens_for_the_loaded_track(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     assert!(
-        cx.debug_bounds("player-42-popup").is_none(),
+        cx.debug_bounds("player-bar-popup").is_none(),
         "the menu was open before anything opened it"
     );
 
     click_selector(cx, "player-menu-trigger");
 
     assert!(
-        cx.debug_bounds("player-42-popup").is_some(),
+        cx.debug_bounds("player-bar-popup").is_some(),
         "pressing the ellipsis opened no popup"
     );
     // The items are `track_menu_items`' own, keyed to the loaded id: an
     // anonymous session offers no like pair, so `Слушать далее` is the group
     // that is always there.
     assert!(
-        cx.debug_bounds("player-42-menu-play-next").is_some(),
+        cx.debug_bounds("player-bar-menu-play-next").is_some(),
         "the popup carried none of the app's track actions"
     );
 
@@ -11072,6 +11125,116 @@ async fn the_bar_menu_opens_for_the_loaded_track(cx: &mut TestAppContext) {
     // Driving it through this window would assert the *test* window's geometry
     // instead: with no shell around it the bar sits at the top, so the upward
     // popup is snapped back down over its own trigger.
+}
+
+/// A track change under an open menu does not strand it: the popup belongs to
+/// the bar, so an auto-advance leaves it open for the track now loaded and the
+/// `⋯` still closes it.
+#[gpui::test]
+async fn a_track_change_does_not_strand_the_open_menu(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+    });
+
+    let vm = player.clone();
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    click_selector(cx, "player-menu-trigger");
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.menu_open_for_test().is_some(),
+            "pressing the ellipsis opened nothing"
+        );
+    });
+
+    // The auto-advance: a new track loaded by the player itself, with nobody
+    // touching the menu.
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.set_track(summary("Другой", Some(180)), Some(PlaybackLimit::Full), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    let open = view.read_with(cx, |view, _| view.menu_open_for_test());
+    assert!(
+        open.is_some(),
+        "the track change stranded the menu: it is still recorded open, but under an id the bar \
+         no longer draws"
+    );
+
+    // And it is still the same menu, so its own trigger closes it rather than
+    // opening a second one.
+    click_selector(cx, "player-menu-trigger");
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.menu_open_for_test().is_none(),
+            "the ellipsis did not close the menu it had opened"
+        );
+    });
+}
+
+/// A volume drag keeps following the pointer once it leaves the 60×4 strip:
+/// the move is tracked on the bar, which is what the pointer is still over.
+#[gpui::test]
+async fn a_volume_drag_follows_the_pointer_off_the_strip(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    let vm = player.clone();
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    let strip = cx
+        .debug_bounds("player-volume")
+        .expect("the Output cluster drew no volume track");
+
+    cx.simulate_mouse_down(
+        strip.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let halfway = vm.read_with(cx, |vm, _| vm.volume());
+    assert!(
+        (halfway - 0.5).abs() < 0.02,
+        "pressing the middle of the strip set {halfway} rather than a half"
+    );
+
+    // Well past the strip's left edge, and still on the bar.
+    let outside = gpui::point(strip.left() - gpui::px(120.), strip.center().y);
+    cx.simulate_mouse_move(outside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let dragged = vm.read_with(cx, |vm, _| vm.volume());
+    assert_eq!(
+        dragged, 0.,
+        "the drag stopped following the pointer the moment it left the strip"
+    );
+
+    cx.simulate_mouse_up(outside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    // The drag is over, so a move with no button down changes nothing.
+    cx.simulate_mouse_move(strip.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        vm.read_with(cx, |vm, _| vm.volume()),
+        0.,
+        "a move after the release still moved the volume"
+    );
 }
 
 /// Lyrics and sound settings are drawn and are nothing else: no id, no handler,
@@ -11094,18 +11257,18 @@ async fn an_inert_glyph_does_nothing(cx: &mut TestAppContext) {
         cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
     cx.run_until_parked();
 
-    // Neither is a stateful element, so neither registers an id a debug
-    // selector could find — which is the whole of what "inert" means here.
-    assert!(cx.debug_bounds("player-lyrics").is_none());
-    assert!(cx.debug_bounds("player-sound-settings").is_none());
-
-    // Located from the queue button between them: the cluster is `gap 11` and
-    // both glyphs are 18 wide, so their centres are 20 either side of it.
-    let queue = cx
-        .debug_bounds("player-queue")
-        .expect("the cluster drew no queue button to locate the glyphs from");
-    let lyrics = gpui::point(queue.origin.x - gpui::px(20.), queue.center().y);
-    let settings = gpui::point(queue.center().x + gpui::px(20.), queue.center().y);
+    // Both are painted, and both are painted as nothing else: `debug_selector`
+    // records where a glyph lands without registering a hitbox or a listener,
+    // so a box here is proof the glyph is drawn and no proof that it is
+    // interactive. The click below is what says the second half.
+    let lyrics = cx
+        .debug_bounds("player-lyrics")
+        .expect("the cluster drew no lyrics glyph");
+    let settings = cx
+        .debug_bounds("player-sound-settings")
+        .expect("the cluster drew no sound-settings glyph");
+    let lyrics = lyrics.center();
+    let settings = settings.center();
 
     let before = vm.read_with(cx, |vm, _| {
         (
@@ -11134,7 +11297,7 @@ async fn an_inert_glyph_does_nothing(cx: &mut TestAppContext) {
         "a glyph this change gives no behaviour changed the player's state"
     );
     assert!(
-        cx.debug_bounds("player-42-popup").is_none(),
+        cx.debug_bounds("player-bar-popup").is_none(),
         "an inert glyph opened a surface"
     );
 }

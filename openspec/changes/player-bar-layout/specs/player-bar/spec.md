@@ -10,6 +10,12 @@ spanning the frame's whole inner width. The main row SHALL hold exactly three zo
 SHALL NOT derive its background from cover artwork, and no zone SHALL be replaced, resized or
 removed by any session state, playback limit or playback fault.
 
+Those widths are the widths at rest. When the window is too narrow to hold all three, NowPlaying and
+Output SHALL shrink — NowPlaying no further than **170**, Output no further than **120**, each
+clipping its own contents past that — and the Transport SHALL NOT shrink below the **272** its seven
+controls measure. At the narrowest window the app opens (`window_min_size` 760 wide) the three zones
+SHALL still tile the row with no overlap.
+
 Everything else in this requirement is unchanged: the fill, the radius, the two theme values of
 `bg-player`, the pinned play-glyph colour, and the rule that a fractional fill is a child of its
 track rather than a layer over it.
@@ -33,6 +39,16 @@ track rather than a layer over it.
   left
 - **AND** nothing is rendered in place of a zone
 
+#### Scenario: The side zones give way before the transport
+
+- **WHEN** the bar renders in a window too narrow for 325 + 272 + 240 and its gaps — down to the
+  760 px `window_min_size`
+- **THEN** NowPlaying and Output shrink, in proportion to their resting widths, and the Transport
+  keeps 272 with its controls still centred inside it
+- **AND** neither side zone shrinks past its floor — NowPlaying 170, Output 120 — and each clips its
+  own contents rather than painting over a neighbour
+- **AND** the three zones' painted boxes do not overlap
+
 #### Scenario: The bar is a dark island in both themes
 
 - **WHEN** the app theme is switched between light and dark
@@ -49,7 +65,7 @@ track rather than a layer over it.
 
 ### Requirement: Now Playing shows the current track from the API model
 
-The NowPlaying zone SHALL render, `h_flex` gap `space-s`, items centred, in order: a **50×50** cover
+The NowPlaying zone SHALL render, `h_flex` gap **8**, items centred, in order: a **50×50** cover
 at `radius-m 8`, and a `v_flex` gap 2 holding a title row and an artist line. The title row SHALL be
 `h_flex` gap 3 holding the title at **14/600** in `text-on-dark` and, when a track is loaded, an
 `ellipsis` glyph **16** in `text-on-dark-dim`. The artist line SHALL render at 12/normal in
@@ -65,6 +81,7 @@ fills, the size requested for it, and the fact that the view constructs no URL a
 - **WHEN** a track summary is loaded into the player
 - **THEN** the title renders at 14/600 in `text-on-dark` and the artists at 12/normal in
   `text-on-dark-dim`, with gap 2 between them
+- **AND** the cover and the metadata are 8 apart, which is the design's number and not `space-s 10`
 - **AND** both values come from the loaded `TrackSummary`, not from a hard-coded string
 - **AND** the literal strings `"Title"` and `"Artist"` appear nowhere in the player view
 
@@ -156,6 +173,14 @@ repeat SHALL remain interactive regardless of session state, track availability 
   place
 - **AND** because the two sit at opposite ends of the row, the play button stays centred in the
   Transport zone whether they are present or absent
+
+#### Scenario: Every glyph paints its designed tint at rest
+
+- **WHEN** any glyph on the bar renders with no pointer over it
+- **THEN** it paints its named colour at full opacity, so a wired control and an inert one beside it
+  render the same tint
+- **AND** a resting opacity ramp SHALL NOT be applied to a control; the hover affordance is the only
+  thing that moves a glyph off its designed tint
 
 #### Scenario: A guest can still use the transport
 

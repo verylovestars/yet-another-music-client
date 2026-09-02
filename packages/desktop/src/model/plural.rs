@@ -1,7 +1,8 @@
 /// The Russian noun form that agrees with `count`.
 ///
 /// Russian inflects by the last one or two digits, so a bare `format!` with one
-/// spelling reads wrong at reachable values: 21 треков, 22 трека, 25 треков.
+/// spelling reads wrong at reachable values: 21 takes `трек` and 22 takes
+/// `трека`, neither of which a single `треков` can spell.
 ///
 /// `one` is the nominative singular (1, 21, 31…), `few` the form for 2–4 (2, 22,
 /// 23…), and `many` the form for everything else, which includes the whole
