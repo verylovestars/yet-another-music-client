@@ -6,9 +6,10 @@
 //! five chances for the menus to disagree about what a track offers.
 
 use gpui::{Entity, FocusHandle, SharedString, Window};
-use ui::{AppIcon, TrackMenuItem};
+use ui::{AppIcon, MenuItem};
 use ymapi::{ContextRef, TrackSummary};
 
+use crate::copy::PLAY_NEXT;
 use crate::model::Route;
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm};
 
@@ -32,7 +33,6 @@ pub const COPY: &[&str] = &[
 
 const LIKE: &str = "Нравится";
 const DISLIKE: &str = "Не нравится";
-const PLAY_NEXT: &str = "Слушать далее";
 /// Drawn by no surface yet: nothing in `ymapi` can add a track to a playlist,
 /// and an item that reports success and changes nothing is worse than a shorter
 /// menu. Named here so the copy the design specifies is written down in one
@@ -59,7 +59,7 @@ const SHARE: &str = "Поделиться";
 /// exactly when there is something new to draw. It does not notify itself: it
 /// is a plain value with no context, held by views that each own their own.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct TrackMenuState {
+pub struct MenuState {
     open: Option<SharedString>,
     /// The row whose menu a press just dismissed, if the press has not yet been
     /// answered by that row's own trigger.
@@ -68,7 +68,7 @@ pub struct TrackMenuState {
     /// fires the popup's dismissal first and the trigger's click second. Without
     /// this, the dismissal closes the menu and the click reopens it, and the
     /// ellipsis is a control that visibly does nothing. Stamped by
-    /// [`TrackMenuState::close_row`] and consumed by the next toggle for that
+    /// [`MenuState::close_row`] and consumed by the next toggle for that
     /// same row; a toggle for any other row ignores and clears it, because that
     /// press was a dismissal of one menu *and* an opening of another.
     just_dismissed: Option<SharedString>,
@@ -82,7 +82,7 @@ pub struct TrackMenuState {
     restore: Option<FocusHandle>,
 }
 
-impl TrackMenuState {
+impl MenuState {
     pub fn is_open(&self, row: &SharedString) -> bool {
         self.open.as_ref() == Some(row)
     }
@@ -90,7 +90,7 @@ impl TrackMenuState {
     /// The trigger's own click as pure state: which row is open afterwards, and
     /// whether the press should be swallowed.
     ///
-    /// The core [`TrackMenuState::toggle_focused`] is written over. Kept
+    /// The core [`MenuState::toggle_focused`] is written over. Kept
     /// separate so the rules — the dismissal stamp, the toggle, one-at-a-time —
     /// are testable without a window, and so the focus half has nothing in it
     /// but focus.
@@ -188,7 +188,7 @@ impl TrackMenuState {
     }
 
     /// Which row's menu is open. Read by the tests that assert only one is; the
-    /// views draw from [`TrackMenuState::is_open`] instead, which asks the
+    /// views draw from [`MenuState::is_open`] instead, which asks the
     /// question one row at a time.
     #[cfg(test)]
     pub fn open_row(&self) -> Option<&SharedString> {
@@ -227,7 +227,7 @@ pub fn track_menu_items(
     row_id: &str,
     track: &TrackSummary,
     context: TrackMenuContext<'_>,
-) -> Vec<TrackMenuItem> {
+) -> Vec<MenuItem> {
     let mut items = Vec::new();
 
     // Group 1. Offered under exactly the condition the row's own heart is, so a
@@ -238,7 +238,7 @@ pub fn track_menu_items(
             ("dislike", DISLIKE, AppIcon::Dislike, false),
         ] {
             let id = track.id.clone();
-            items.push(TrackMenuItem::new(
+            items.push(MenuItem::new(
                 SharedString::from(format!("{row_id}-menu-{suffix}")),
                 icon,
                 label,
@@ -256,7 +256,7 @@ pub fn track_menu_items(
     // Group 2.
     let player = context.player.clone();
     let queued = track.clone();
-    items.push(TrackMenuItem::new(
+    items.push(MenuItem::new(
         SharedString::from(format!("{row_id}-menu-play-next")),
         AppIcon::PlayNext,
         PLAY_NEXT,
@@ -271,7 +271,7 @@ pub fn track_menu_items(
     // go anywhere, and a track the service named no album for has nowhere to go.
     if let (Some(app), Some(album)) = (context.app, track.album_id) {
         let app = app.clone();
-        items.push(TrackMenuItem::new(
+        items.push(MenuItem::new(
             SharedString::from(format!("{row_id}-menu-album")),
             AppIcon::Album,
             GO_TO_ALBUM,
@@ -317,7 +317,7 @@ mod tests {
     /// — so no view has to remember to.
     #[test]
     fn opening_a_second_menu_closes_the_first() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         let first = SharedString::from("liked-1");
         let second = SharedString::from("liked-2");
 
@@ -332,7 +332,7 @@ mod tests {
     /// The trigger is a toggle: a second click on the same ellipsis closes.
     #[test]
     fn the_trigger_toggles_its_own_row() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         let row = SharedString::from("liked-1");
 
         state.toggle(row.clone());
@@ -346,7 +346,7 @@ mod tests {
     /// reaches does not schedule a frame for it.
     #[test]
     fn closing_nothing_is_not_a_change() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         assert!(!state.close());
 
         state.toggle(SharedString::from("liked-1"));
@@ -360,7 +360,7 @@ mod tests {
     /// is the guard it is built on.
     #[test]
     fn a_row_only_closes_its_own_menu() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         let first = SharedString::from("liked-1");
         let second = SharedString::from("liked-2");
 
@@ -376,7 +376,7 @@ mod tests {
     /// anything.
     #[test]
     fn the_trigger_does_not_reopen_what_the_press_just_dismissed() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         let row = SharedString::from("liked-1");
 
         state.toggle(row.clone());
@@ -396,7 +396,7 @@ mod tests {
     /// opening of another, so the stamp must not swallow it.
     #[test]
     fn a_dismissal_of_one_row_does_not_swallow_another_rows_trigger() {
-        let mut state = TrackMenuState::default();
+        let mut state = MenuState::default();
         let first = SharedString::from("liked-1");
         let second = SharedString::from("liked-2");
 

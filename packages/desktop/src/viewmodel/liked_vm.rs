@@ -384,11 +384,20 @@ impl LikedVm {
             .update(cx, |player, cx| player.play_queue(ids, start, cx));
     }
 
-    // TODO(player-shuffle): `play_shuffled` hands `visible_ids()` to
-    // `PlayerVm::play_queue_shuffled`, which the `player-shuffle` change adds.
-    // The command is not written against a method that does not exist, and the
-    // Shuffle control in `views/liked.rs` is absent until it does — a control is
-    // drawn exactly when it does something.
+    /// Command: play the visible list in a fresh random order.
+    ///
+    /// The Shuffle button beside `Слушать`. The queue is the same
+    /// [`Self::visible_ids`] the ordinary [`Self::play`] hands over, so the two
+    /// hero actions can never disagree about what "the liked tracks" means
+    /// under a filter. Shuffling is not a mode and nothing here records it: the
+    /// randomness lives in [`PlayerVm::play_queue_shuffled`] and the next
+    /// ordinary activation plays in list order again.
+    pub fn play_shuffled(&mut self, cx: &mut Context<Self>) {
+        let ids = self.visible_ids();
+
+        self.player
+            .update(cx, |player, cx| player.play_queue_shuffled(ids, cx));
+    }
 
     /// Command: load the account's liked tracks.
     ///

@@ -7,18 +7,19 @@ use gpui::{
     Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, px, svg,
 };
+use gpui::{ClipboardItem, ElementId};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
-    FILTER_HEIGHT, FilterChip, FilterField, PageHeader, PillButton, SKELETON_ROWS, SkeletonList,
-    TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    ActionMenu, AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
+    FILTER_HEIGHT, FilterChip, FilterField, MenuItem, PageHeader, PillButton, SKELETON_ROWS,
+    SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use super::{TrackMenuContext, TrackMenuState, crumb_page, track_menu_items, windowed_crumb_page};
-use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{GenreChip, LibraryState};
+use super::{MenuState, TrackMenuContext, crumb_page, track_menu_items, windowed_crumb_page};
+use crate::copy::{CONNECTION_HINT, COPY_LINK, PLAY_NEXT, RETRY};
+use crate::model::{GenreChip, LibraryState, liked_playlist_url};
 use crate::viewmodel::{AppVm, LikedVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
@@ -27,6 +28,14 @@ const KICKER: &str = "ПЛЕЙЛИСТ";
 const HERO_TITLE: &str = "Мне нравится";
 const DESCRIPTION: &str = "Все треки, которые вам понравились — в одном плейлисте";
 const PLAY: &str = "Слушать";
+
+/// The hero's key in the screen's [`MenuState`].
+///
+/// The hero shares the rows' state rather than carrying a `bool` of its own, so
+/// "at most one menu is open on this surface" covers the hero and the rows
+/// together: opening the hero's closes an open row's, and opening a row's
+/// closes the hero's, with nothing to keep in step.
+const HERO_MENU: &str = "liked-hero";
 
 /// The filter's own placeholder. Not `ui::FILTER_PLACEHOLDER`, which is
 /// Collection's `Поиск в коллекции`: the placeholder lives in the caller's
@@ -50,6 +59,8 @@ pub(crate) const COPY: &[&str] = &[
     HERO_TITLE,
     DESCRIPTION,
     PLAY,
+    PLAY_NEXT,
+    COPY_LINK,
     FILTER_PLACEHOLDER,
     EMPTY_TITLE,
     EMPTY_DETAIL,
@@ -70,8 +81,17 @@ const HERO_SIZE: Pixels = px(152.);
 const HERO_GLYPH: Pixels = px(56.);
 /// Action pill radius (design: 17, half of the 34 px pill).
 const PILL_RADIUS: Pixels = px(17.);
-/// The filter field's designed width. Explicit rather than `flex_1` so that the
-/// genre chips beside it do not *shrink* a designed geometry as a side effect.
+
+/// The hero's two round action buttons — Shuffle and More — are 34 × 34, so
+/// width and height are one number.
+const ROUND_ACTION: Pixels = px(34.);
+
+/// The `⋯` inside the More button, 16 (design). One px larger than the Shuffle
+/// glyph, which the design draws at 15.
+const MORE_ICON: Pixels = px(16.);
+/// The filter field's designed width. Explicit rather than `flex_1` so that
+/// `liked-genre-chips`, filling the slot beside it, does not *shrink* a designed
+/// geometry as a side effect.
 const FILTER_WIDTH: Pixels = px(280.);
 
 /// The unlike-failed line's height, declared because the windowed list is told
@@ -129,7 +149,7 @@ pub struct Liked {
     ///
     /// View-owned rather than ViewModel-owned: signing out or refetching has no
     /// opinion about an open menu, and a ViewModel that carried it would have to.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter field's buffer.
     ///
     /// Owned by the view rather than by an element, so it survives the header
@@ -215,7 +235,7 @@ impl Liked {
             vm,
             app,
             player,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll_handle: ScrollHandle::new(),
@@ -394,7 +414,7 @@ impl Render for Liked {
                         // Read through rather than capture: the closure outlives
                         // this frame, and the library it should describe is
                         // whichever one is current when it runs.
-                        let (notice, filtered, rows, chips, genre, meta) = {
+                        let (notice, filtered, rows, chips, genre, ids, meta) = {
                             let vm = this.vm.read(cx);
                             (
                                 vm.notice(),
@@ -402,6 +422,7 @@ impl Render for Liked {
                                 vm.visible_rows(),
                                 vm.genre_chips(),
                                 vm.genre().map(ToString::to_string),
+                                vm.visible_ids(),
                                 vm.meta_parts(cx),
                             )
                         };
@@ -410,6 +431,7 @@ impl Render for Liked {
                             rows: &rows,
                             chips: &chips,
                             genre: genre.as_deref(),
+                            ids: &ids,
                             app: &this.app,
                             player: &this.player,
                             menu: &this.menu,
@@ -455,12 +477,16 @@ struct Visible<'a> {
     chips: &'a Rc<[GenreChip]>,
     /// The selected genre id, `None` for `"Всё"`.
     genre: Option<&'a str>,
+    /// The ids the hero's actions queue. Not derivable from `rows`: metadata is
+    /// hydrated in batches, so an unfiltered list holds every id long before it
+    /// holds every row, and `Слушать далее` queues ids.
+    ids: &'a Rc<[String]>,
     /// Borrowed for the row's menu, which routes `Перейти к альбому` at the
     /// navigator and `Слушать далее` at the player.
     app: &'a Entity<AppVm>,
     player: &'a Entity<PlayerVm>,
     /// Which row's menu is open, so the row that owns it draws its open form.
-    menu: &'a TrackMenuState,
+    menu: &'a MenuState,
     /// The focus an open menu takes.
     menu_focus: &'a FocusHandle,
 }
@@ -564,7 +590,7 @@ fn header_item(
                 .w_full()
                 .h(HERO_SIZE + BODY_GAP)
                 .items_start()
-                .child(hero(meta, cx)),
+                .child(hero(meta, view, cx)),
         )
         .child(
             // The design's own Filter Row: the field, then the genre chips.
@@ -612,8 +638,19 @@ fn header_item(
 }
 
 /// `Playlist Hero` from `Screen - Liked` (`Jl2FO`).
-fn hero(meta: &[String], cx: &mut Context<Liked>) -> AnyElement {
+fn hero(meta: &[String], view: &Visible<'_>, cx: &mut Context<Liked>) -> AnyElement {
     let tokens = theme::tokens(cx);
+    let key = SharedString::from(HERO_MENU);
+    let menu_open = view.menu.is_open(&key);
+    let menu = ActionMenu::new(HERO_MENU, hero_menu_items(view, cx))
+        .focus(view.menu_focus.clone())
+        .on_dismiss({
+            let view = cx.entity();
+            let key = key.clone();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&key, window, cx));
+            }
+        });
 
     h_flex()
         .w_full()
@@ -681,45 +718,183 @@ fn hero(meta: &[String], cx: &mut Context<Liked>) -> AnyElement {
                         .child(SharedString::from(meta.join(" · "))),
                 )
                 .child(
-                    h_flex().items_center().gap(theme::SPACE_S).child(
-                        h_flex()
-                            .id("liked-play")
-                            .flex_none()
-                            .items_center()
-                            .gap(theme::SPACE_XS)
-                            .px(px(18.))
-                            .py(px(9.))
-                            .rounded(PILL_RADIUS)
-                            .bg(tokens.accent)
-                            .cursor_pointer()
-                            .hover(|this| this.opacity(0.9))
-                            .child(
-                                svg()
-                                    .path(AppIcon::Play.path())
-                                    .size(px(15.))
-                                    .flex_none()
-                                    .text_color(theme::Tokens::light().text_primary),
-                            )
-                            .child(
+                    h_flex()
+                        .items_center()
+                        .gap(theme::SPACE_S)
+                        .child(
+                            h_flex()
+                                .id("liked-play")
+                                .flex_none()
+                                .items_center()
+                                .gap(theme::SPACE_XS)
+                                .px(px(18.))
+                                .py(px(9.))
+                                .rounded(PILL_RADIUS)
+                                .bg(tokens.accent)
+                                .cursor_pointer()
+                                .hover(|this| this.opacity(0.9))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::Play.path())
+                                        .size(px(15.))
+                                        .flex_none()
+                                        .text_color(theme::Tokens::light().text_primary),
+                                )
+                                .child(
+                                    div()
+                                        .type_scale(theme::TEXT_BODY_STRONG)
+                                        .text_color(theme::Tokens::light().text_primary)
+                                        .child(PLAY),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.update(cx, |vm, cx| vm.play(0, cx));
+                                })),
+                        )
+                        // The Shuffle button: 34 round, `bg-sunken`, the
+                        // `shuffle` glyph at 15 in `text-primary`. A fresh
+                        // random start every time — never a toggle, so it is
+                        // drawn in no selected state and carries no active
+                        // rendering.
+                        .child(
+                            div()
+                                .id("liked-shuffle")
+                                .flex_none()
+                                .size(ROUND_ACTION)
+                                .rounded_full()
+                                .bg(tokens.bg_sunken)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|this| this.opacity(0.9))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::Shuffle.path())
+                                        .size(px(15.))
+                                        .flex_none()
+                                        .text_color(tokens.text_primary),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.update(cx, |vm, cx| vm.play_shuffled(cx));
+                                })),
+                        )
+                        // The More button, and the popup it opens. Drawn only
+                        // when the menu has something in it: a trigger that
+                        // opens an empty popup is the same defect as a control
+                        // that does nothing, which is why the playlist hero
+                        // ships without one at all.
+                        .when(!menu.is_empty(), |this| {
+                            this.child(
                                 div()
-                                    .type_scale(theme::TEXT_BODY_STRONG)
-                                    .text_color(theme::Tokens::light().text_primary)
-                                    .child(PLAY),
+                                    .id("liked-more")
+                                    .debug_selector(|| "liked-more-trigger".to_string())
+                                    .relative()
+                                    .flex_none()
+                                    .size(ROUND_ACTION)
+                                    .rounded_full()
+                                    .bg(tokens.bg_sunken)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|this| this.opacity(0.9))
+                                    .child(
+                                        svg()
+                                            .path(AppIcon::Ellipsis.path())
+                                            .size(MORE_ICON)
+                                            .flex_none()
+                                            .text_color(tokens.text_secondary),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_menu(HERO_MENU.into(), window, cx);
+                                    }))
+                                    // The anchor point, and nothing else: a
+                                    // zero-sized box at the button's
+                                    // bottom-right, so the popup's top-right
+                                    // lands on the button's right edge just
+                                    // below it. Every other decision about the
+                                    // popup is `ActionMenu`'s.
+                                    .when(menu_open, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .right_0()
+                                                .bottom_0()
+                                                .w(px(0.))
+                                                .h(px(0.))
+                                                .child(menu),
+                                        )
+                                    }),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.vm.update(cx, |vm, cx| vm.play(0, cx));
-                            })),
-                    ), // TODO(player-shuffle): the Shuffle button — 34 round,
-                       // `bg-sunken`, `shuffle` at 15 in `text-primary` — goes
-                       // here, wired to the player's shuffled-start command.
-                       // `PlayerVm::play_queue_shuffled` and `AppIcon::Shuffle`
-                       // arrive with the `player-shuffle` change; until then the
-                       // control is **absent**, not dimmed and not
-                       // handler-less, because a control is drawn exactly when
-                       // it does something.
+                        }),
                 ),
         )
         .into_any_element()
+}
+
+/// The hero's own actions, in the order the design draws them.
+///
+/// Both are conditional, and an unavailable one is *absent* rather than drawn
+/// inert — the rule the track menu already follows and the reason the playlist
+/// hero draws no `⋯` at all. Everything a reference client puts on a playlist's
+/// menu and this app cannot perform — `Поделиться`, `Добавить в плейлист`,
+/// `Скачать`, `Удалить` — is absent for the same reason.
+fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    let key = SharedString::from(HERO_MENU);
+
+    // Group 1. Needs something to queue: the ids the hero's `Слушать` plays.
+    if !view.ids.is_empty() {
+        let view_entity = cx.entity();
+        let key = key.clone();
+        items.push(MenuItem::new(
+            ElementId::Name("liked-hero-play-next".into()),
+            AppIcon::PlayNext,
+            PLAY_NEXT,
+            1,
+            move |_, window, cx| {
+                let key = key.clone();
+                view_entity.update(cx, |this, cx| {
+                    let ids = this.vm.read(cx).visible_ids();
+                    this.player
+                        .update(cx, |player, cx| player.play_next_all(ids, cx));
+                    this.close_menu(&key, window, cx);
+                });
+            },
+        ));
+    }
+
+    // Group 2. Needs a login: the liked playlist's public address is keyed by
+    // it, and a blank one composes `users//playlists/3`, which is not a link.
+    if let Some(url) = SessionVm::global(cx)
+        .read(cx)
+        .account_login()
+        .and_then(liked_playlist_url)
+    {
+        let view_entity = cx.entity();
+        items.push(MenuItem::new(
+            ElementId::Name("liked-hero-copy-link".into()),
+            AppIcon::Link,
+            COPY_LINK,
+            2,
+            move |_, window, cx| {
+                let key = key.clone();
+                let url = url.clone();
+                view_entity.update(cx, |this, cx| {
+                    // Silent, and stated as such: the app has no toast, no
+                    // snackbar and no banner outside a screen's own notice row,
+                    // and inventing one under a menu item would be a new
+                    // cross-cutting surface arriving as a side effect. Closing
+                    // the menu is the same feedback the platform's own menus
+                    // give for a copy.
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    this.close_menu(&key, window, cx);
+                });
+            },
+        ));
+    }
+
+    items
 }
 
 /// One liked track, wired exactly as the `Треки` tab wires it.

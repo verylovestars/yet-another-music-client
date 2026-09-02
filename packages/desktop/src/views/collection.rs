@@ -16,7 +16,7 @@ use ui::{
 };
 use ymapi::{CoverSize, TrackSummary};
 
-use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
+use super::{MenuState, TrackMenuContext, route_page, track_menu_items, windowed_route_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, LibraryState, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LikedVm, LikesVm, PlayerVm, SessionVm};
@@ -94,7 +94,7 @@ pub struct Collection {
     /// `CollectionVm` because it is not part of the library: signing out or
     /// refetching does not have an opinion about an open menu, and a ViewModel
     /// that carried it would have to.
-    menu: TrackMenuState,
+    menu: MenuState,
     /// The filter field's buffer.
     ///
     /// Owned by the view rather than by an element, so it survives the header
@@ -237,7 +237,7 @@ impl Collection {
             liked,
             player,
             app,
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             input,
             scroll_handle: ScrollHandle::new(),
@@ -454,7 +454,7 @@ impl Render for Collection {
         // branches.
         let player = self.player.clone();
         let app = self.app.clone();
-        let closed = TrackMenuState::default();
+        let closed = MenuState::default();
         let menu_focus = self.menu_focus.clone();
 
         route_page(
@@ -499,7 +499,7 @@ struct Visible<'a> {
     player: &'a Entity<PlayerVm>,
     app: &'a Entity<AppVm>,
     /// Which row's menu is open, so the row that owns it draws its open form.
-    menu: &'a TrackMenuState,
+    menu: &'a MenuState,
     /// The focus an open menu takes.
     menu_focus: &'a FocusHandle,
 }

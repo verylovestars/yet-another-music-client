@@ -17,7 +17,7 @@ use ymapi::{CoverSize, TrackSummary};
 
 // The failure detail is shared: the remedy is the same on every surface that
 // can fail, so `copy.rs` owns the sentence and this view names it locally.
-use super::{TrackMenuContext, TrackMenuState, track_menu_items};
+use super::{MenuState, TrackMenuContext, track_menu_items};
 use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
 use crate::model::{self, MoreState, SearchHistoryEntry, SearchHistoryStore, SearchState};
 use crate::viewmodel::{LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm};
@@ -147,7 +147,7 @@ pub struct Search {
     /// The focus an open row menu takes, so Escape reaches it.
     menu_focus: FocusHandle,
     /// Which result row's context menu is open.
-    menu: TrackMenuState,
+    menu: MenuState,
     history: Entity<SearchHistoryVm>,
     input: Entity<InputState>,
     /// Where an activated result goes. Search does not decide what playing
@@ -267,7 +267,7 @@ impl Search {
         });
 
         Self {
-            menu: TrackMenuState::default(),
+            menu: MenuState::default(),
             menu_focus: cx.focus_handle(),
             vm,
             history,

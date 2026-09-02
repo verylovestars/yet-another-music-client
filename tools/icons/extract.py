@@ -58,6 +58,10 @@ SPRITE_ICONS = {
     # A microphone, which is what the design asked for by naming `mic-vocal`.
     "artist_xxs": "artist",
     "share_xxs": "share",
+    # The Liked hero's `Копировать ссылку` (design: Screen - Liked). Same `_xxs`
+    # size as the rest of the menu-scale set, and it carries a `<clipPath>` the
+    # extractor pulls back in the way `close_xxs` needs one.
+    "link_xxs": "link",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined

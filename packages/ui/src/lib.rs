@@ -51,8 +51,8 @@ pub use search_field::{SEARCH_PLACEHOLDER, SearchField, shortcut_hint};
 mod shelf_card;
 pub use shelf_card::ShelfCard;
 
-mod track_row_menu;
-pub use track_row_menu::{MENU_WIDTH as TRACK_MENU_WIDTH, TrackMenuItem, TrackRowMenu};
+mod action_menu;
+pub use action_menu::{ActionMenu, MENU_WIDTH, MenuItem};
 
 mod track_row;
 pub use track_row::{

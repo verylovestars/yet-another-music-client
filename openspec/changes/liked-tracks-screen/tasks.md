@@ -75,15 +75,17 @@
       13/600) wired to `LikedVm::play(0, ..)`, and rows wired to `LikedVm::play(index, ..)`. Verify by
       running the app: activating the pill queues the whole visible list and the transport advances;
       activating the fourth row starts at that row with the rest behind it.
-- [ ] 5.4 **Depends on `player-shuffle`.** Add the Shuffle button (34 round, `bg-sunken`, `shuffle` at
+- [x] 5.4 **Depends on `player-shuffle`.** Add the Shuffle button (34 round, `bg-sunken`, `shuffle` at
       15 in `text-primary`) after `Слушать`, wired to `LikedVm::play_shuffled`. If `player-shuffle`
       has not landed, leave this task open and render no control — verify by inspection that no
       dimmed, greyed or handler-less variant exists in the tree.
-      **Left open, gated as specified.** `player-shuffle` has not landed, so neither
-      `PlayerVm::play_queue_shuffled` nor `AppIcon::Shuffle` exists. No control is rendered — the
-      actions row holds `Слушать` and nothing else — and the placement is recorded as a
-      `// TODO(player-shuffle)` in `views/liked.rs`'s hero and in `viewmodel/liked_vm.rs` beside
-      `play`, where `play_shuffled` will go. §4.2's shuffle half is gated with it.
+      **Done, now that `player-shuffle` has landed.** `LikedVm::play_shuffled` hands `visible_ids()`
+      to `PlayerVm::play_queue_shuffled`, and the hero draws the button after `Слушать` with the
+      `.id("liked-shuffle")` selector. Both `// TODO(player-shuffle)` markers are gone, as are the
+      two `#[cfg_attr(not(test), allow(dead_code))]` the shuffle change left on `Queue::shuffled` and
+      `PlayerVm::play_queue_shuffled` — this is the first surface that calls them. §4.2's shuffle
+      half is closed with it, and `headless::liked_shuffle_queues_exactly_the_visible_rows` pins that
+      Shuffle queues exactly the ids `Слушать` would.
 
 ## 5b. Notes on §5's verification
 

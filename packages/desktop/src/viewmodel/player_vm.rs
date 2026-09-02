@@ -431,13 +431,6 @@ impl PlayerVm {
     /// An empty list is a silent no-op for the same reason `play_queue`'s is:
     /// the caller is a list that may still be loading its ids, and starting
     /// nothing is correct.
-    ///
-    /// No surface calls this yet — the buttons that will are specified by
-    /// `collection-overview-tab` and `liked-tracks-screen`, and the allow
-    /// goes when the first of them lands. The command, the model and the
-    /// glyph land first so both of those changes stay independently
-    /// applicable.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
         let Some(queue) = Queue::shuffled(ids, &mut rand::rng()) else {
             return;
@@ -495,6 +488,39 @@ impl PlayerVm {
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
         cx.notify();
+    }
+
+    /// Command: queue a whole list immediately after the one playing.
+    ///
+    /// The Liked hero's `Слушать далее`. The list arrives as ids rather than as
+    /// summaries because a hero has ids — metadata is hydrated in pages and may
+    /// not have landed for every track — and because the queue is ids anyway.
+    ///
+    /// The same exception [`Self::play_next`] makes, for the same reason: with
+    /// an empty queue there is no current entry for the list to be next after,
+    /// so it *starts* the list instead of reporting a success that changed
+    /// nothing.
+    ///
+    /// The queue panel's metadata is dropped rather than patched, exactly as
+    /// [`Self::play_next`] drops it: it is a page cache of `upcoming()`, and an
+    /// insertion makes every entry after it describe a track that is no longer
+    /// coming.
+    pub fn play_next_all(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
+        if !self.queue.insert_next_all(ids.iter().cloned()) {
+            self.play_queue(ids, 0, cx);
+            return;
+        }
+
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+
+        // Only refill if someone is looking, the way [`Self::go_to`] does:
+        // `fetch_queue_metadata` is unreachable for a closed panel, so an open
+        // one would sit on the emptied cache until it was scrolled.
+        if self.queue_visible {
+            self.load_queue_metadata(cx);
+        }
     }
 
     /// Command: move to the next queue entry.

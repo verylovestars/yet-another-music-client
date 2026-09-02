@@ -4507,6 +4507,134 @@ async fn the_queue_panel_lists_the_shuffled_order(cx: &mut TestAppContext) {
     }
 }
 
+/// `Слушать далее` on a whole list interrupts nothing.
+///
+/// What is playing keeps playing, at the position it was at, and the inserted
+/// ids are what the transport reaches next — in the order they were handed
+/// over, which is the claim a loop over `play_next` would break.
+#[gpui::test]
+async fn queueing_a_list_next_does_not_interrupt_what_is_playing(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let playing = offered_ids(&backend, 3);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(playing.clone(), 0, cx)));
+    cx.run_until_parked();
+
+    let held = player.read_with(cx, |player, _| {
+        (
+            player.track().map(|track| track.id.clone()),
+            player.position(),
+            player.play_state(),
+        )
+    });
+    let resolved_before = backend.asked().len();
+
+    let inserted: Rc<[String]> = Rc::from(["x".to_string(), "y".to_string()]);
+    for id in inserted.iter() {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_next_all(inserted.clone(), cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked().len(),
+        resolved_before,
+        "queueing a list next resolved a track, so it started something"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            (
+                player.track().map(|track| track.id.clone()),
+                player.position(),
+                player.play_state()
+            ),
+            held,
+            "queueing a list next moved the transport"
+        );
+        assert_eq!(
+            player.upcoming_count(),
+            4,
+            "the inserted list is not in the queue"
+        );
+    });
+
+    // In order, and in front of what was going to follow.
+    for expected in ["x", "y", "t1"] {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last().map(String::as_str),
+            Some(expected),
+            "the insertion did not land in front of the rest of the queue, in its own order"
+        );
+    }
+}
+
+/// With nothing playing there is no entry for the list to be *next* after, so
+/// it starts instead — the same exception `play_next` makes, and for the same
+/// reason: a menu item that reports success and changes nothing is a defect.
+#[gpui::test]
+async fn queueing_a_list_next_with_an_empty_queue_starts_it(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 3);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_next_all(ids.clone(), cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec![ids[0].clone()],
+        "an empty queue did not start the list at its first track"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.upcoming_count(), ids.len() - 1);
+    });
+}
+
+/// The panel's metadata is a page cache of `upcoming()`, so an insertion in the
+/// middle of it invalidates every entry after the insertion point. It is
+/// dropped and refetched rather than shown against the wrong tracks.
+#[gpui::test]
+async fn queueing_a_list_next_refetches_the_open_queue_panel(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let playing = offered_ids(&backend, 4);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(playing.clone(), 0, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.metadata_requests(),
+        vec![playing[1..].to_vec()],
+        "the panel did not fetch the list's tail to begin with"
+    );
+
+    let inserted: Rc<[String]> = Rc::from(["x".to_string(), "y".to_string()]);
+    cx.update(|cx| player.update(cx, |player, cx| player.play_next_all(inserted, cx)));
+    cx.run_until_parked();
+
+    let requests = backend.metadata_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the open panel did not refetch after the insertion, so it is listing stale titles"
+    );
+    assert_eq!(
+        requests[1],
+        vec![
+            "x".to_string(),
+            "y".to_string(),
+            "t1".to_string(),
+            "t2".to_string(),
+            "t3".to_string()
+        ],
+        "the refetch did not describe the queue the insertion produced"
+    );
+}
+
 /// A track that has stopped — here, the end of a preview — is not "held" any
 /// more: the next click on it must start it over rather than resume nothing.
 #[gpui::test]
@@ -8309,7 +8437,7 @@ async fn a_row_paints_a_menu_trigger_only_where_a_menu_was_wired(cx: &mut TestAp
 /// inside a 54 px row and be clipped to it.
 #[gpui::test]
 async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8361,7 +8489,7 @@ async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
 /// carries for it.
 #[gpui::test]
 async fn a_closed_menu_paints_no_popup(cx: &mut TestAppContext) {
-    let items = vec![ui::TrackMenuItem::new(
+    let items = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8408,14 +8536,14 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
         let liked = liked.clone();
         let queued = queued.clone();
         vec![
-            ui::TrackMenuItem::new(
+            ui::MenuItem::new(
                 "row-menu-like",
                 ui::AppIcon::Heart,
                 "Нравится",
                 1,
                 move |_, _, _| liked.set(liked.get() + 1),
             ),
-            ui::TrackMenuItem::new(
+            ui::MenuItem::new(
                 "row-menu-play-next",
                 ui::AppIcon::PlayNext,
                 "Слушать далее",
@@ -8467,7 +8595,7 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
 /// rule that separated it rather than leaving one at the edge.
 #[gpui::test]
 async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
-    let single = vec![ui::TrackMenuItem::new(
+    let single = vec![ui::MenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -8475,14 +8603,14 @@ async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
         |_, _, _| {},
     )];
     let two_groups = vec![
-        ui::TrackMenuItem::new(
+        ui::MenuItem::new(
             "other-menu-like",
             ui::AppIcon::Heart,
             "Нравится",
             1,
             |_, _, _| {},
         ),
-        ui::TrackMenuItem::new(
+        ui::MenuItem::new(
             "other-menu-play-next",
             ui::AppIcon::PlayNext,
             "Слушать далее",
@@ -8942,6 +9070,436 @@ async fn the_liked_actions_queue_exactly_the_visible_rows(cx: &mut TestAppContex
             player.upcoming_count(),
             1,
             "the rest of the list did not follow the row that was activated"
+        );
+    });
+}
+
+/// Shuffle queues the **visible** list, in some order, and starts it.
+///
+/// The permutation is deliberately not asserted — that is the randomness. What
+/// is pinned is that Shuffle takes exactly the ids `Слушать` would take, so a
+/// track the filter hid cannot arrive through the other hero action, and that
+/// it starts the transport rather than toggling a mode.
+#[gpui::test]
+async fn liked_shuffle_queues_exactly_the_visible_rows(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_shuffled(cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Playing,
+            "Shuffle did not move the transport"
+        );
+        assert_eq!(
+            player.upcoming_count(),
+            2,
+            "the shuffled queue is not the length of the visible list"
+        );
+    });
+
+    // Filtered, Shuffle takes the match set and nothing else — the same list
+    // `Слушать` takes.
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.filter_changed("трек 2".to_string(), cx);
+
+            assert_eq!(
+                vm.visible_ids().as_ref(),
+                ["2".to_string()],
+                "the filter left something other than the row it matched"
+            );
+
+            vm.play_shuffled(cx);
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.upcoming_count(),
+            0,
+            "a track the filter excluded was shuffled into the queue"
+        );
+    });
+}
+
+/// An account the service named nothing for, so its login is the blank string
+/// `AccountSummary` documents.
+fn account_without_login() -> Account {
+    Account::new(
+        AccountSummary {
+            display_name: Some("Ada".to_string()),
+            login: Some("   ".to_string()),
+            has_plus: true,
+            service_available: true,
+        },
+        AccessToken::new("y0_AgAAAABtest"),
+    )
+}
+
+/// A trigger that opens an empty popup is the defect this codebase keeps
+/// removing, so the `⋯` is absent until it has something to offer.
+///
+/// Anonymous is both halves at once: no login for the link and no ids for the
+/// queue.
+#[gpui::test]
+async fn the_liked_hero_draws_no_more_button_with_nothing_to_offer(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (_view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("liked-more-trigger").is_none(),
+        "an anonymous screen drew a More button"
+    );
+
+    // Signed in, but the ids have not landed and the login is blank: still
+    // neither action, so still no trigger.
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account_without_login(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("liked-more-trigger").is_none(),
+        "a loading screen with no login drew a More button that would open nothing"
+    );
+}
+
+/// One available action draws the `⋯` with one item and no rule; two draw two
+/// items with a rule between them, because the two are in different groups.
+#[gpui::test]
+async fn the_liked_heros_menu_holds_exactly_the_available_actions(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (_view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    // A blank login, so `Слушать далее` is the only action.
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account_without_login(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-more-trigger");
+    assert!(
+        cx.debug_bounds("liked-hero-popup").is_some(),
+        "the More button opened no popup"
+    );
+    assert!(
+        cx.debug_bounds("liked-hero-play-next").is_some(),
+        "`Слушать далее` is missing from a menu that has a list to queue"
+    );
+    assert!(
+        cx.debug_bounds("liked-hero-copy-link").is_none(),
+        "a blank login drew a link item that would copy `users//playlists/3`"
+    );
+
+    let one_item = cx
+        .debug_bounds("liked-hero-popup")
+        .expect("the popup vanished between two reads");
+
+    // Close it, then name the account so both actions are available.
+    click_selector(cx, "liked-more-trigger");
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-more-trigger");
+    let play_next = cx
+        .debug_bounds("liked-hero-play-next")
+        .expect("`Слушать далее` was not drawn");
+    let copy_link = cx
+        .debug_bounds("liked-hero-copy-link")
+        .expect("`Копировать ссылку` was not drawn");
+    let two_items = cx
+        .debug_bounds("liked-hero-popup")
+        .expect("the popup vanished between two reads");
+
+    assert!(
+        copy_link.origin.y > play_next.origin.y,
+        "the two items are not in the design's order"
+    );
+    // The rule between the groups: the second popup is taller than the first by
+    // more than one item, which is the rule and its own padding.
+    assert!(
+        two_items.size.height > one_item.size.height + play_next.size.height,
+        "the two groups were drawn with no rule between them"
+    );
+}
+
+/// The hero shares the rows' `MenuState`, so "at most one menu is open on this
+/// surface" covers the hero and the rows together, in both directions.
+#[gpui::test]
+async fn the_liked_hero_and_its_rows_share_one_open_menu(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-2-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("liked-2")
+        );
+    });
+
+    // The hero's trigger is above every row, so no open popup is sitting on it.
+    click_selector(cx, "liked-more-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("liked-hero"),
+            "opening the hero's menu did not close the row's"
+        );
+    });
+    click_selector(cx, "liked-1-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("liked-1"),
+            "opening a row's menu did not close the hero's"
+        );
+    });
+}
+
+/// The hero's popup dismisses the way every menu in the app dismisses — which
+/// is the point of the shared widget: the row's rules become the hero's with no
+/// second implementation to keep in step.
+#[gpui::test]
+async fn the_liked_heros_menu_closes_on_an_outside_press(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-more-trigger");
+    assert!(cx.debug_bounds("liked-hero-popup").is_some());
+
+    // A press in the top-left corner, which no popup covers.
+    cx.simulate_click(
+        gpui::point(gpui::px(4.), gpui::px(4.)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.open_menu_row().is_none(),
+            "a press outside the popup did not close it"
+        );
+    });
+}
+
+/// Escape closes the hero's menu, and focus goes back where it was — the same
+/// pair the rows get, because both come from the shared widget and the one
+/// `MenuState` the screen holds.
+///
+/// Its own test rather than a second half of the one above: `close_row` stamps
+/// the row it closed and the next toggle for that row consumes the stamp, so
+/// reopening the hero after a dismissal in one test would assert the stamp
+/// rather than the dismissal.
+#[gpui::test]
+async fn the_liked_heros_menu_closes_on_escape(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    // Something focused to come back to. With nothing focused there is nothing
+    // to restore, and the assertion below would pass on an empty claim.
+    let focused_before = cx.update(|window, cx| {
+        let handle = cx.focus_handle();
+        window.focus(&handle);
+        handle
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-more-trigger");
+    view.read_with(cx, |view, _| assert!(view.open_menu_row().is_some()));
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.open_menu_row().is_none(),
+            "Escape did not close the hero's menu"
+        );
+    });
+    assert_eq!(
+        cx.update(|window, cx| window.focused(cx)),
+        Some(focused_before),
+        "closing the hero's menu did not give focus back, so the filter field \
+         above the list is silently dead"
+    );
+}
+
+/// `Копировать ссылку` puts the liked playlist's public address on the
+/// clipboard, and closes the menu. Silent by design: the app has no toast, and
+/// no request is issued for a string it composed itself.
+#[gpui::test]
+async fn copying_the_liked_link_writes_the_accounts_address(cx: &mut TestAppContext) {
+    let (vm, session, player, backend) = liked_vm(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+    let fetches = backend.fetches.get();
+
+    click_selector(cx, "liked-more-trigger");
+    click_selector(cx, "liked-hero-copy-link");
+
+    let copied = cx.update(|_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    });
+    assert_eq!(
+        copied, "https://music.yandex.ru/users/ada@ya.ru/playlists/3",
+        "the copied address is not the account's liked playlist"
+    );
+    assert_eq!(
+        backend.fetches.get(),
+        fetches,
+        "copying a link issued a request"
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.open_menu_row().is_none(), "copying left the menu open");
+    });
+}
+
+/// `Слушать далее` queues the hero's own list behind what is playing, and the
+/// menu closes. It is the one hero action that starts nothing.
+#[gpui::test]
+async fn the_liked_heros_play_next_queues_the_visible_list(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let player = player.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Liked::new(vm, player, app, window, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    let (ids, rows) = liked(&["1", "2", "3"]);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+    cx.run_until_parked();
+
+    // Something playing, so the insertion has a current entry to land behind.
+    cx.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(Rc::from(["x".to_string()]), 0, cx)
+        })
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "liked-more-trigger");
+    click_selector(cx, "liked-hero-play-next");
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            3,
+            "`Слушать далее` did not queue the hero's list behind what is playing"
+        );
+    });
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.open_menu_row().is_none(),
+            "queueing left the menu open"
         );
     });
 }
