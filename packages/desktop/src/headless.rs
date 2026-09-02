@@ -786,6 +786,180 @@ async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
     all_tabs_present(cx, "the playlists grid");
 }
 
+/// The Overview's preview, drawn and hydrated: six liked ids, six real rows.
+///
+/// The metadata is handed over rather than fetched — `CollectionVm` asks the
+/// service for it, and these tests are about what the *rows* do once it is
+/// there.
+fn preview_page<'a>(
+    cx: &'a mut TestAppContext,
+    ids: &[&str],
+) -> (
+    Entity<Collection>,
+    Entity<PlayerVm>,
+    Rc<FakeLikes>,
+    &'a mut VisualTestContext,
+) {
+    let (vm, library, player, session, likes, _snapshots) = collection_globals(cx);
+    likes.answer_with(ids);
+
+    let (view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        let player = player.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let rows: Vec<TrackSummary> = ids
+        .iter()
+        .map(|id| track_with_id(id, Duration::from_secs(204)))
+        .collect();
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.hydrate_for_test(rows, cx);
+            // The real metadata request is in flight against a service that is
+            // not there; dropping it keeps the test off the network.
+            vm.clear_task_for_test();
+        })
+    });
+    cx.run_until_parked();
+
+    (view, player, likes, cx)
+}
+
+/// A preview row is a real `ui::TrackRow`, and activating one starts the whole
+/// liked list from *that* row — the same queue the card's `Слушать` starts, at a
+/// different index.
+///
+/// The card previews six of a longer list, so "the queue is the liked set" and
+/// "the start is this row" are two separate claims: the upcoming count answers
+/// the first and could only be right for one index.
+#[gpui::test]
+async fn a_preview_row_plays_the_liked_queue_from_its_own_index(cx: &mut TestAppContext) {
+    let (_view, player, _likes, cx) = preview_page(cx, &["1", "2", "3", "4", "5", "6", "7", "8"]);
+
+    // The fifth row: the second column's second entry, which no off-by-one over
+    // the column chunking can reach by accident.
+    click_selector(cx, "collection-preview-5-activate");
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            3,
+            "the row did not start the whole liked list from its own index"
+        );
+    });
+
+    // And the first row starts the same list from the top, which is what the
+    // card's own `Слушать` does.
+    click_selector(cx, "collection-preview-1-activate");
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            7,
+            "the first preview row did not start the list from the top"
+        );
+    });
+}
+
+/// The heart is drawn filled — every preview row is a liked track by
+/// construction — and pressing it routes to `LikesVm`, so the row leaves the
+/// preview with no bookkeeping of its own.
+#[gpui::test]
+async fn a_preview_rows_heart_toggles_through_the_likes_viewmodel(cx: &mut TestAppContext) {
+    let (_view, _player, likes, cx) = preview_page(cx, &["1", "2", "3"]);
+
+    let second_row = cx
+        .debug_bounds("collection-preview-2-trailing")
+        .expect("a preview row drew no trailing control, so it is not a real TrackRow");
+
+    click_selector(cx, "collection-preview-2-trailing");
+
+    assert_eq!(
+        likes.mutations(),
+        vec![("2".to_string(), false)],
+        "the heart did not ask `LikesVm` to unlike this track"
+    );
+
+    // The derive is the removal: the unliked id leaves the set, so the row below
+    // it takes its place with nothing having removed anything.
+    cx.update(|_, cx| {
+        assert_eq!(
+            LikesVm::global(cx).read(cx).state().shared_ids().as_ref(),
+            ["1".to_string(), "3".to_string()],
+            "the unlike never reached the liked set"
+        );
+    });
+    cx.run_until_parked();
+
+    let promoted = cx
+        .debug_bounds("collection-preview-3-trailing")
+        .expect("the row below the unliked one left the preview too");
+    assert_eq!(
+        promoted.origin, second_row.origin,
+        "the unliked row is still holding its place in the preview"
+    );
+}
+
+/// The preview's menus obey the shared `MenuState`: at most one is open, a
+/// second row's opening moves the slot, and a row's own trigger closes it.
+#[gpui::test]
+async fn a_preview_rows_menu_opens_and_closes_under_the_shared_state(cx: &mut TestAppContext) {
+    let (view, _player, _likes, cx) = preview_page(cx, &["1", "2", "3", "4"]);
+
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row(),
+            None,
+            "a preview menu was open before anything was clicked"
+        );
+    });
+
+    // The lower row first: an open popup occludes what is under it, so the
+    // second trigger has to be one the first popup is not sitting on.
+    click_selector(cx, "collection-preview-3-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("collection-preview-3"),
+            "the trigger did not open its own row's menu"
+        );
+    });
+    assert!(
+        cx.debug_bounds("collection-preview-3-popup").is_some(),
+        "the trigger opened no popup"
+    );
+
+    click_selector(cx, "collection-preview-1-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row().as_ref().map(|row| row.as_ref()),
+            Some("collection-preview-1"),
+            "opening a second row's menu did not move the open slot to it"
+        );
+    });
+
+    // The trigger is a toggle, so the same row closes rather than reopening.
+    click_selector(cx, "collection-preview-1-trigger");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.open_menu_row(),
+            None,
+            "clicking the open row's own trigger did not close its menu"
+        );
+    });
+}
+
 // --- The `Артисты` tab ------------------------------------------------------
 
 /// The whole Collection route, wired to fakes and handed a `LibraryVm` whose

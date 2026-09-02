@@ -261,3 +261,12 @@ Recorded so the next change reads the code rather than the plan.
 - **§1.3, §5.2–§5.6, §6.2, §6.3, §7.1, §7.2 and §8.3 could not be verified by running the app.**
   This change was implemented under an instruction not to launch the GUI. Everything checkable
   headlessly is checked; the manual passes those tasks name remain outstanding.
+- **The preview is six real `ui::TrackRow`s, not the design's mini rows.** The plan draws a 26 px
+  cover with a 12/500 title in a 205 px column whose only action is opening the Liked screen. The
+  user asked for the row the Liked screen itself draws, with every control wired the same way:
+  activation plays the whole liked queue from that row's index, the heart goes through `LikesVm`,
+  and the `⋯` opens the shared track menu under a `MenuState` the `Collection` view now owns. A
+  54 px row does not fit a 205 px column beside a 40 px cover and a trailing control, so each
+  preview column is `flex_1 min_w_0` and `PREVIEW_COLUMN` / `PREVIEW_COVER` are gone. `ui::TrackRow`
+  gained one thing for it: a `{id}-activate` debug selector, so a test can press the activation
+  region — the trailing control already had one, and activation had none.

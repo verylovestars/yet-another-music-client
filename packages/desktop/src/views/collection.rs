@@ -2,14 +2,14 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px, svg,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px, svg,
 };
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex};
 use ui::{
     AppIcon, ArtistCard, BorderedButton, EmptyState, PageContainer, PageContent, PageHeader,
-    PillButton, ShelfCard, Skeleton, TypeScaleExt as _, format_duration, theme,
+    PillButton, ShelfCard, Skeleton, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary};
 
@@ -18,6 +18,8 @@ use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, 
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
 use crate::views::CollectionPlaylists;
 use crate::windowed::ItemSizes;
+
+use super::{MenuState, TrackMenuContext, track_menu_items};
 
 use super::collection_albums::{self, AlbumsGrid};
 use super::collection_artists::{self, ArtistsGridState};
@@ -46,10 +48,12 @@ const CARD_GLYPH: Pixels = px(40.);
 const PILL_RADIUS: Pixels = px(16.);
 const SHUFFLE_SIZE: Pixels = px(32.);
 
-/// The preview: two columns of three rows, each row a 26 px cover.
-const PREVIEW_COLUMN: Pixels = px(205.);
+/// The preview: two columns of up to three `ui::TrackRow`s.
+///
+/// No width of its own. A `TrackRow` is a full 54 px row with a 40 px cover and
+/// a trailing control, so a column pinned to the design's 205 px would squeeze
+/// it; each column takes an equal share of whatever the card has left instead.
 const PREVIEW_COLUMN_ROWS: usize = 3;
-const PREVIEW_COVER: Pixels = px(26.);
 
 /// The two shelves. The maxima are the design's, not the data's: the snapshot
 /// can name hundreds, and the tab each `Показать все` selects is where all of
@@ -114,6 +118,14 @@ pub struct Collection {
     /// can observe it.
     #[cfg(test)]
     pub(super) artists_built_rows: std::cell::Cell<usize>,
+    /// The focus an open preview-row menu takes, so Escape reaches it.
+    menu_focus: FocusHandle,
+    /// Which preview row's context menu is open.
+    ///
+    /// View-owned rather than ViewModel-owned, for the reason `Liked` records:
+    /// a snapshot landing or a session change has no opinion about an open
+    /// menu, and a ViewModel that carried it would have to.
+    menu: MenuState,
     /// The `Альбомы` grid's render-local state — its own scroll position and its
     /// item-size memo. Held here because it has to survive a frame; everything
     /// else about that tab lives in `views/collection_albums.rs`.
@@ -179,6 +191,8 @@ impl Collection {
             scroll_handle: ScrollHandle::new(),
             artists_scroll: VirtualListScrollHandle::new(),
             artists_sizes: ItemSizes::default(),
+            menu_focus: cx.focus_handle(),
+            menu: MenuState::default(),
             #[cfg(test)]
             artists_built_rows: std::cell::Cell::new(0),
             albums: AlbumsGrid::new(),
@@ -237,12 +251,38 @@ impl Collection {
 
     /// Navigate to the liked tracks.
     ///
-    /// Named because three separate regions call it — the card's cover, its text
-    /// column and every preview row — and none of them is an ancestor of the
-    /// actions (`design.md` decision 6).
+    /// Named because two separate regions call it — the card's cover and its
+    /// text column — and neither is an ancestor of the actions (`design.md`
+    /// decision 6). The preview rows no longer call it: a `TrackRow` activates
+    /// by playing, exactly as it does on the Liked screen.
     fn open_liked(&mut self, cx: &mut Context<Self>) {
         self.app
             .update(cx, |app, cx| app.navigate(Route::Liked, cx));
+    }
+
+    /// Command: a preview row's `⋯` was pressed, which is a toggle.
+    ///
+    /// Takes the window because opening moves focus to the popup: Escape is
+    /// dispatched from the focused element outwards, and a row nested in the
+    /// card is not on that path otherwise.
+    fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.menu_focus.clone();
+        if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close this row's menu, for a press outside it or an Escape.
+    fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Which preview row's menu is open, for the test that asserts one at a time.
+    #[cfg(test)]
+    pub(crate) fn open_menu_row(&self) -> Option<SharedString> {
+        self.menu.open_row().cloned()
     }
 
     /// Move the body's offset, so a test can prove a reset happened.
@@ -306,8 +346,16 @@ struct Overview {
     /// from the view inside a builder: `render` is already a `&mut` borrow of
     /// the view, and reading its own entity underneath that borrow panics.
     app: Entity<AppVm>,
+    /// The player the preview rows activate and their menus queue into. Carried
+    /// for the same reason `app` is.
+    player: Entity<PlayerVm>,
     likes: LikedTracks,
     preview: Vec<TrackSummary>,
+    /// Which preview row's menu is open, and the focus it takes. Copied out of
+    /// the view because the card is built by free functions that are handed a
+    /// context, not the view.
+    menu: MenuState,
+    menu_focus: FocusHandle,
     artists: HydrationState<ArtistSummary>,
     playlists: HydrationState<PlaylistSummary>,
 }
@@ -339,8 +387,11 @@ impl Render for Collection {
 
         let overview = Overview {
             app: self.app.clone(),
+            player: self.player.clone(),
             likes: LikesVm::global(cx).read(cx).state().clone(),
             preview: self.vm.read(cx).preview(cx),
+            menu: self.menu.clone(),
+            menu_focus: self.menu_focus.clone(),
             artists: self.library.read(cx).artists().clone(),
             playlists: self.library.read(cx).own_playlists().clone(),
         };
@@ -620,7 +671,7 @@ fn liked_card(
         // `Liked Preview` (`i7SPh`) is a *sibling* of the info block on the
         // card's row, beside the text column rather than beneath the actions.
         .when(!overview.preview.is_empty(), |this| {
-            this.child(preview_columns(&overview.preview, tokens, cx))
+            this.child(preview_columns(overview, cx))
         })
         .into_any_element()
 }
@@ -716,106 +767,123 @@ fn card_actions(
         )
 }
 
-/// The 2×3 preview of the first six liked tracks.
+/// The 2×3 preview of the first six liked tracks, as real rows.
+///
+/// Not mini rows of its own: these are `ui::TrackRow`s wired exactly as the
+/// Liked screen wires them — activation plays the liked queue from this row, the
+/// heart routes to `LikesVm`, and the `⋯` opens the shared track menu — so the
+/// preview and the screen it previews cannot offer different things.
 ///
 /// No placeholder row is drawn for a missing sixth: the derive stops at the
 /// first id whose metadata has not landed, and a shorter preview is what that
 /// looks like.
-fn preview_columns(
-    rows: &[TrackSummary],
-    tokens: &theme::Tokens,
-    cx: &mut Context<Collection>,
-) -> impl IntoElement + use<> {
+fn preview_columns(overview: &Overview, cx: &mut Context<Collection>) -> impl IntoElement + use<> {
+    // The whole liked set, not the six that are drawn: a preview row starts the
+    // same queue the card's `Слушать` does, from its own place in it.
+    let ids = overview.likes.shared_ids();
+
     h_flex()
-        .flex_none()
+        // A share of the card, not a designed width. A `TrackRow` is 54 px tall
+        // with a 40 px cover and a trailing control, so each column takes an
+        // equal part of what the card has left and shrinks with it.
+        .flex_1()
+        .min_w_0()
         .items_start()
         .gap(theme::SPACE_L)
         .children(
-            rows.chunks(PREVIEW_COLUMN_ROWS)
-                .map(|column| {
-                    v_flex()
-                        .flex_none()
-                        .w(PREVIEW_COLUMN)
-                        .gap(theme::SPACE_S)
-                        .children(
-                            column
-                                .iter()
-                                .map(|track| preview_row(track, tokens, cx))
-                                .collect::<Vec<_>>(),
-                        )
+            overview
+                .preview
+                .chunks(PREVIEW_COLUMN_ROWS)
+                .enumerate()
+                .map(|(column, rows)| {
+                    v_flex().flex_1().min_w_0().gap(theme::SPACE_XS).children(
+                        rows.iter()
+                            .enumerate()
+                            .map(|(row, track)| {
+                                // The preview is `take(6).map_while(..)` over
+                                // the id list, so a row's place in the preview
+                                // *is* its place in the liked ids.
+                                let index = column * PREVIEW_COLUMN_ROWS + row;
+                                preview_row(track, index, &ids, overview, cx)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                 })
                 .collect::<Vec<_>>(),
         )
 }
 
+/// One preview row: a `ui::TrackRow` with every control the Liked screen gives
+/// it.
 fn preview_row(
     track: &TrackSummary,
-    tokens: &theme::Tokens,
+    index: usize,
+    ids: &Rc<[String]>,
+    overview: &Overview,
     cx: &mut Context<Collection>,
-) -> impl IntoElement + use<> {
-    h_flex()
-        .id(ElementId::Name(SharedString::from(format!(
-            "collection-preview-{}",
-            track.id
-        ))))
-        .w_full()
-        .items_center()
-        .gap(theme::SPACE_S)
-        .cursor_pointer()
-        .child(
-            div()
-                .flex_none()
-                .size(PREVIEW_COVER)
-                .rounded(theme::RADIUS_S)
-                // The clip on the box and the radius on the image both, for the
-                // reason `ShelfCard` writes down at length: a box's `rounded()`
-                // shapes its quad and clips nothing.
-                .overflow_hidden()
-                .bg(tokens.cover_placeholder)
-                .when_some(
-                    track
-                        .cover_uri
-                        .as_deref()
-                        .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
-                    |this, url| {
-                        this.child(
-                            img(url)
-                                .size_full()
-                                .rounded(theme::RADIUS_S)
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    },
-                ),
+) -> AnyElement {
+    let row_id = SharedString::from(format!("collection-preview-{}", track.id));
+    // Every row here is a liked track the user is signed in to have liked, so
+    // the menu's like pair is offered under exactly the condition the heart is.
+    let menu = track_menu_items(
+        &row_id,
+        track,
+        TrackMenuContext {
+            likeable: true,
+            player: &overview.player,
+            app: Some(&overview.app),
+        },
+    );
+    let like_id = track.id.clone();
+    let queue = Rc::clone(ids);
+    let menu_row = row_id.clone();
+    let dismiss_row = row_id.clone();
+
+    TrackRow::new(row_id.clone(), track.title.clone())
+        .artist(track.artists.clone())
+        .duration(track.duration)
+        // `Row` (100×100) covers the 40 px box at 2×.
+        .cover(
+            track
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
         )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .type_scale(theme::TEXT_SMALL)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(tokens.text_primary)
-                        .child(track.title.clone()),
-                )
-                .child(
-                    div()
-                        .type_scale(theme::TEXT_MICRO)
-                        .text_color(tokens.text_tertiary)
-                        .child(track.artists.clone()),
-                ),
-        )
-        .when_some(track.duration, |this, duration| {
-            this.child(
-                div()
-                    .flex_none()
-                    .type_scale(theme::TEXT_MICRO)
-                    .text_color(tokens.text_tertiary)
-                    .child(format_duration(duration)),
-            )
+        // By construction: the preview is derived from the liked ids, so the
+        // outlined heart appears nowhere in it.
+        .liked(true)
+        // The whole liked list follows, exactly as the card's `Слушать` starts
+        // it — from this row's index rather than from zero.
+        .on_activate(cx.listener(move |this, _, _, cx| {
+            // A refcount bump: `cx.listener` hands back an `Fn`, so the handle
+            // cannot be moved out of the closure.
+            let ids = Rc::clone(&queue);
+            this.player
+                .update(cx, |player, cx| player.play_queue(ids, index, cx));
+        }))
+        // The heart is not this page's command. `LikesVm` owns the answer to
+        // "is this liked" for the whole app, so the toggle goes there and the
+        // preview re-derives when the event comes back.
+        .on_trailing_click(cx.listener(move |_, _, _, cx| {
+            let id = like_id.clone();
+            LikesVm::global(cx).update(cx, |likes, cx| likes.toggle(&id, cx));
+        }))
+        .menu(menu)
+        .menu_open(overview.menu.is_open(&row_id))
+        .menu_focus(overview.menu_focus.clone())
+        .on_menu(cx.listener(move |this, _, window, cx| {
+            this.toggle_menu(menu_row.clone(), window, cx);
+        }))
+        // A press outside the popup closes it and is swallowed there, so it does
+        // not also activate the row it landed on. Not `cx.listener`: a dismissal
+        // carries no click event.
+        .on_menu_dismiss({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
+            }
         })
-        .on_click(cx.listener(|this, _, _, cx| this.open_liked(cx)))
+        .into_any_element()
 }
 
 // --- The two shelves -------------------------------------------------------

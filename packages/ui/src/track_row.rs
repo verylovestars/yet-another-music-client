@@ -415,6 +415,10 @@ impl RenderOnce for TrackRow {
         // Cloned rather than formatted here because the closure below is never
         // called outside a test build, so the string is never built in the app.
         let selector_id = self.id.clone();
+        // The activate target's own handle, for the same reason the trailing
+        // control has one: activation is a *region* — the cover and the text,
+        // never the whole row — and only a test with a window can press it.
+        let activate_selector = self.id.clone();
         // Same purpose as the trailing control's selector: absence is a claim
         // this widget makes -- a row with no menu paints no trigger at all --
         // and only a test with a window can observe a box that is not there.
@@ -459,6 +463,7 @@ impl RenderOnce for TrackRow {
                 // the row's hover fill whenever the pointer crossed it.
                 h_flex()
                     .id(activate_id)
+                    .debug_selector(move || format!("{activate_selector}-activate"))
                     .flex_1()
                     .min_w_0()
                     .items_center()

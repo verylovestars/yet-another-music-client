@@ -59,12 +59,29 @@ count SHALL NOT be derived from hydrated rows and SHALL NOT climb as metadata ar
 duration the design shows (`"7 ч 44 мин"`) SHALL be **omitted**: this capability hydrates six
 tracks, not the library, and a value the app has not computed is left out rather than estimated.
 
-The preview SHALL be two columns of three rows, each column `v_flex gap 10` at 205 px, drawing
-the first six liked ids in the service's order: a 26 px cover at radius 6, the title 12/500
-`text-primary` over the artists 11/normal `text-tertiary`, and the duration `m:ss` 11/normal
-`text-tertiary` at the trailing edge. A row SHALL be drawn only once its metadata is at hand; the
-metadata for the six ids SHALL be requested as one batch through `YMApi::tracks`, never one request
-per track. Fewer than six liked tracks SHALL draw fewer rows and no placeholder rows.
+The preview SHALL be six `ui::TrackRow`s in two columns of up to three, drawing the first six liked
+ids in the service's order. They SHALL be real rows and not a reduced form of one: each carries the
+row's 40 px cover at `CoverSize::Row`, its title and artists, its duration, its filled heart — every
+preview row is a liked track by construction — and its `⋯` context menu. Each column SHALL be
+`flex_1 min_w_0` rather than a fixed width, so a 54 px row fits whatever the card has left, and the
+preview SHALL remain a sibling of the info column on the card's `h_flex`. A row SHALL be drawn only
+once its metadata is at hand; the metadata for the six ids SHALL be requested as one batch through
+`YMApi::tracks`, never one request per track. Fewer than six liked tracks SHALL draw fewer rows and
+no placeholder rows.
+
+A preview row SHALL offer exactly what the same track's row on the Liked screen offers:
+
+- activating it SHALL call `PlayerVm::play_queue` with **every** liked id in the service's order and
+  this row's index in them, so the whole liked list follows exactly as the card's `"Слушать"` starts
+  it, from a different place;
+- its heart SHALL call `LikesVm::toggle` for the track's id, and nothing else — the preview is a
+  derive over the liked ids, so the row leaves it on the next frame with no removal bookkeeping;
+- its `⋯` SHALL open the shared track menu built by `track_menu_items` with the like pair offered
+  (`likeable: true`), the player for `"Слушать далее"` and the navigator for `"Перейти к альбому"`;
+- the open menu SHALL be held in the shared `MenuState` on the Collection view, keyed
+  `collection-preview-{id}`, so at most one menu is open across the page, a second row's trigger
+  moves the open slot, a row's own trigger closes it, and a press outside or Escape dismisses it and
+  gives focus back.
 
 #### Scenario: The card and its count
 
@@ -75,12 +92,33 @@ per track. Fewer than six liked tracks SHALL draw fewer rows and no placeholder 
   треков"`
 - **AND** the meta line carries no duration
 
-#### Scenario: The preview draws the first six liked tracks
+#### Scenario: The preview draws the first six liked tracks as real rows
 
 - **WHEN** the six-id metadata batch resolves
-- **THEN** two columns of three rows render the first six liked ids in the service's order
-- **AND** each row shows the track's cover at 26, its title, its artists and its duration
+- **THEN** two columns of up to three `ui::TrackRow`s render the first six liked ids in the
+  service's order
+- **AND** each row shows the track's cover, its title, its artists, its duration, a filled heart and
+  a `⋯` trigger
 - **AND** exactly one metadata request was issued for the preview
+
+#### Scenario: A preview row plays the liked list from its own index
+
+- **WHEN** the user activates the fifth preview row of an eight-id liked set
+- **THEN** `PlayerVm::play_queue` is called with every liked id in order and a start index of 4
+- **AND** the route does not change
+
+#### Scenario: A preview row's heart unlikes the track
+
+- **WHEN** the user presses the heart on a preview row
+- **THEN** `LikesVm::toggle` is called with that track's id
+- **AND** the id leaves the liked set and the next liked id takes the freed place
+
+#### Scenario: A preview row's menu is the page's only open menu
+
+- **WHEN** the user presses one preview row's `⋯` and then another's
+- **THEN** the first menu closes and the second opens
+- **AND** pressing the open row's own `⋯` again closes it
+- **AND** no two preview menus are open at once
 
 #### Scenario: The count does not wait for the preview
 
@@ -109,9 +147,10 @@ theme's `text-primary` — and the shuffle button, a 32 px round button filled `
 `shuffle` glyph at 14 `text-secondary`. Activating the pill SHALL call `PlayerVm::play_queue` with
 the liked ids in the service's order and a start index of 0. Activating the shuffle button SHALL
 call `PlayerVm::play_queue_shuffled` with the same ids. Both queue the whole liked set, including
-ids whose metadata this capability never fetched. Activating the card anywhere else — the cover, the
-title, a preview row — SHALL call `AppVm::navigate(Route::Liked)`. An action inside the card SHALL
-NOT also activate the card.
+ids whose metadata this capability never fetched. Activating the card's cover or its title SHALL
+call `AppVm::navigate(Route::Liked)`. A preview row SHALL NOT navigate: it is a `ui::TrackRow` and
+activating it plays, as the requirement above states. An action inside the card SHALL NOT also
+activate the card.
 
 Both actions SHALL be absent, not disabled, while there is nothing to play: the liked set has zero
 ids, is loading, or has failed.
@@ -130,9 +169,10 @@ ids, is loading, or has failed.
 
 #### Scenario: Opening the Liked screen
 
-- **WHEN** the user activates the card's cover, title or a preview row
+- **WHEN** the user activates the card's cover or its title
 - **THEN** `AppVm::navigate(Route::Liked)` is called
 - **AND** no player command is issued
+- **AND** activating a preview row instead plays rather than navigating
 
 #### Scenario: Nothing to play
 
