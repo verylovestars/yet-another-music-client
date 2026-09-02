@@ -62,6 +62,12 @@ SPRITE_ICONS = {
     # size as the rest of the menu-scale set, and it carries a `<clipPath>` the
     # extractor pulls back in the way `close_xxs` needs one.
     "link_xxs": "link",
+    # The `Создать плейлист` card's glyph (design: Screen - Collection,
+    # Section - Playlists). `add_l` rather than `add_xxs`: the card draws it at
+    # 26, and the 40x40 symbol is a single evenodd path with no `<clipPath>` to
+    # pull back in, while the 20x20 one carries one. The sprite's own `plus` is
+    # the Yandex Plus wordmark and not a `+` at all.
+    "add_l": "plus",
 }
 
 # gravity-ui icons, taken from the iconify export the Dioxus build inlined

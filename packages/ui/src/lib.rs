@@ -51,6 +51,9 @@ pub use search_field::{SEARCH_PLACEHOLDER, SearchField, shortcut_hint};
 mod shelf_card;
 pub use shelf_card::ShelfCard;
 
+mod create_card;
+pub use create_card::CreateCard;
+
 mod action_menu;
 pub use action_menu::{ActionMenu, MENU_WIDTH, MenuItem};
 

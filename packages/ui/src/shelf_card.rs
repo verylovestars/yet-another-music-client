@@ -107,7 +107,36 @@ impl ShelfCard {
     pub fn is_activatable(&self) -> bool {
         self.on_activate.is_some()
     }
+
+    /// The total height a card of this width occupies.
+    ///
+    /// Declared rather than measured, because a **windowed** grid of cards has
+    /// to state its row height before it builds a row: `v_virtual_list` takes one
+    /// `Size` per item and lays the item out at it. A row whose height depended
+    /// on its cards' text could not be windowed at all, so this is the number
+    /// that makes the grid possible.
+    ///
+    /// It is the square, the gap under it, and **both** caption lines — the
+    /// subtitle's line box is counted whether or not this particular card has a
+    /// subtitle, so a row mixing captioned and uncaptioned cards is one height
+    /// rather than two. Reading the same constants the render body uses is what
+    /// keeps the declaration and the drawing from drifting; the test below
+    /// pins that they agree.
+    #[must_use]
+    pub fn height(width: Pixels) -> Pixels {
+        width
+            + CAPTION_GAP
+            + theme::TEXT_BODY_STRONG.leading()
+            + CAPTION_LINE_GAP
+            + theme::TEXT_SMALL.leading()
+    }
 }
+
+/// Between the cover square and the caption block.
+const CAPTION_GAP: Pixels = theme::SPACE_S;
+/// Between the caption's two lines. A literal, because 2 is not on the design's
+/// spacing scale — the smallest token is `SPACE_XS` at 7.
+const CAPTION_LINE_GAP: Pixels = px(2.);
 
 impl RenderOnce for ShelfCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -118,7 +147,7 @@ impl RenderOnce for ShelfCard {
             .id(self.id)
             .flex_none()
             .w(self.width)
-            .gap(theme::SPACE_S)
+            .gap(CAPTION_GAP)
             // Only a card that actually does something claims to be a button.
             // The player bar's like indicator takes the same line: no handler
             // means no cursor and no hover, so it does not present itself as a
@@ -244,7 +273,7 @@ impl RenderOnce for ShelfCard {
                     // taffy's automatic minimum; with an absolute width above,
                     // that minimum has nothing left to override.
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(CAPTION_LINE_GAP)
                     .overflow_hidden()
                     .child(
                         div()
@@ -331,5 +360,24 @@ mod tests {
         let card = ShelfCard::new("c", "Плейлист дня").subtitle(None::<&str>);
 
         assert!(card.subtitle.is_none());
+    }
+
+    /// The declared height is the square plus the whole caption block, and it
+    /// does **not** depend on whether a card has a subtitle. A windowed grid
+    /// lays every row out at this number, so a row of uncaptioned cards and a
+    /// row of captioned ones must be the same height or the grid's own geometry
+    /// disagrees with what it paints.
+    #[test]
+    fn the_declared_height_is_the_square_and_both_caption_lines() {
+        assert_eq!(
+            ShelfCard::height(px(128.)),
+            px(128.) + px(10.) + px(13. * 1.35) + px(2.) + px(12. * 1.35)
+        );
+
+        // The square is the card's width, so height follows width one for one.
+        assert_eq!(
+            ShelfCard::height(px(158.)) - ShelfCard::height(px(128.)),
+            px(30.)
+        );
     }
 }
