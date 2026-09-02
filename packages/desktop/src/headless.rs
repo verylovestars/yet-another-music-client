@@ -149,6 +149,12 @@ impl FakeBackend {
         self.qualities.borrow().clone()
     }
 
+    /// The ids of every `tracks` call, in order. Which ids the panel asked for
+    /// is what a shuffled queue's panel has to be judged on.
+    fn metadata_requests(&self) -> Vec<Vec<String>> {
+        self.metadata_requests.borrow().clone()
+    }
+
     /// How many ids each `tracks` call carried.
     fn metadata_request_sizes(&self) -> Vec<usize> {
         self.metadata_requests
@@ -4068,6 +4074,239 @@ async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mu
         assert_eq!(player.play_state(), PlayState::Paused);
         assert_eq!(player.upcoming_count(), 1);
     });
+}
+
+/// The ids the design's list surfaces hand over, offered by the backend so
+/// every one of them resolves.
+fn offered_ids(backend: &FakeBackend, count: usize) -> Rc<[String]> {
+    let ids: Vec<String> = (0..count).map(|n| format!("t{n}")).collect();
+    for id in &ids {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+
+    Rc::from(ids)
+}
+
+/// A shuffle starts the list: every id is still in the queue, one of them is
+/// resolved, and the transport is playing.
+///
+/// Which one is deliberately not asserted — that is the randomness — so what is
+/// pinned is that it came from the list and that nothing was dropped.
+#[gpui::test]
+async fn a_shuffled_list_starts_playing_one_of_its_tracks(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 8);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(ids.clone(), cx)));
+    cx.run_until_parked();
+
+    let asked = backend.asked();
+    assert_eq!(asked.len(), 1, "a shuffle resolved more than one track");
+    assert!(
+        ids.contains(&asked[0]),
+        "the shuffle started {}, which is not in the list",
+        asked[0]
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.upcoming_count(),
+            ids.len() - 1,
+            "the shuffled queue is not the length of the list"
+        );
+    });
+}
+
+/// Shuffle is a fresh start, never a toggle.
+///
+/// A one-id list makes the held track certainly first, which is the case that
+/// would pause the music if this went through `play_queue`'s `holds` branch.
+/// It must resolve again and play instead.
+#[gpui::test]
+async fn a_shuffle_restarts_the_held_track_instead_of_pausing_it(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+
+    let ids: Rc<[String]> = Rc::from(["a".to_string()]);
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(ids, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string(), "a".to_string()],
+        "the shuffle toggled the held track instead of starting it over"
+    );
+    assert!(
+        !engine.calls().contains(&audio::Call::Pause),
+        "the shuffle paused the music"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.position(), Duration::ZERO);
+    });
+}
+
+/// An empty list is a silent no-op: the caller is a list whose ids may still be
+/// loading, and starting nothing is correct.
+#[gpui::test]
+async fn a_shuffle_of_nothing_changes_nothing(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 4);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+
+    let before = backend.asked();
+    let held = player.read_with(cx, |player, _| player.track().map(|track| track.id.clone()));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(Rc::from([]), cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), before, "an empty shuffle issued a request");
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.track().map(|track| track.id.clone()), held);
+        assert_eq!(player.upcoming_count(), ids.len() - 1);
+        assert_eq!(player.play_state(), PlayState::Playing);
+    });
+}
+
+/// The shuffled order *is* the queue: the arrows walk it, repeat wraps to its
+/// own first entry rather than to the list's, and it is not reshuffled on the
+/// way round.
+///
+/// The order is read back through the activations rather than through a test-only
+/// accessor — what the backend was asked for, in sequence, is the order the user
+/// hears.
+#[gpui::test]
+async fn the_transport_walks_the_shuffled_order(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 6);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(ids.clone(), cx)));
+    cx.run_until_parked();
+
+    // Forwards to the end. Each step resolves the entry it lands on, so `asked`
+    // spells out the shuffled order.
+    for _ in 1..ids.len() {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+    }
+
+    let order = backend.asked();
+    assert_eq!(order.len(), ids.len(), "the walk did not visit every entry");
+
+    let mut sorted = order.clone();
+    sorted.sort();
+    let mut expected = ids.to_vec();
+    expected.sort();
+    assert_eq!(sorted, expected, "the shuffled order is not the list");
+
+    // Backwards: the previous entry of the shuffled order, not of the list.
+    cx.update(|cx| player.update(cx, |player, cx| player.previous_track(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.asked().last(),
+        order.get(order.len() - 2),
+        "the back arrow left the shuffled order"
+    );
+
+    // At the last entry with repeat on, the wrap goes to the shuffled first
+    // entry — and the order is not chosen again on the way round.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.next_track(cx);
+            player.cycle_repeat(cx);
+            assert_eq!(player.repeat(), RepeatMode::All);
+            player.next_track(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        backend.asked().last(),
+        order.first(),
+        "repeat wrapped to something other than the shuffled first entry"
+    );
+
+    for step in 1..ids.len() {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last(),
+            order.get(step),
+            "the second lap walked a different order, so the queue was reshuffled"
+        );
+    }
+
+    // Shuffle is not a mode: the next ordinary activation queues the list in
+    // the order it was handed.
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+    for step in 1..ids.len() {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last(),
+            ids.get(step),
+            "an ordinary activation after a shuffle did not play in list order"
+        );
+    }
+}
+
+/// The panel lists the shuffled order, and the metadata it held for the order
+/// before is discarded rather than shown against the wrong tracks.
+#[gpui::test]
+async fn the_queue_panel_lists_the_shuffled_order(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 6);
+
+    // A list started in order, with the panel open: the cache now describes the
+    // list's own tail.
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.metadata_requests(),
+        vec![ids[1..].to_vec()],
+        "the panel did not fetch the list's tail to begin with"
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.close_queue(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(ids.clone(), cx)));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.queue().is_empty(),
+            "the panel kept metadata describing an order that no longer exists"
+        );
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+
+    let requests = backend.metadata_requests();
+    assert_eq!(requests.len(), 2, "the panel did not refetch after a shuffle");
+    let listed = requests[1].clone();
+    assert_eq!(listed.len(), ids.len() - 1);
+
+    // What it listed is what the transport then plays, entry for entry. That,
+    // rather than "not the original order", is the claim — the shuffle is
+    // allowed to land on any permutation.
+    for entry in &listed {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last(),
+            Some(entry),
+            "the panel listed an order the transport does not walk"
+        );
+    }
 }
 
 /// A track that has stopped — here, the end of a preview — is not "held" any

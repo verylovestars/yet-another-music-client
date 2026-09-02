@@ -25,16 +25,16 @@
 
 ## 3. `packages/desktop` — the command
 
-- [ ] 3.1 Factor the tail of `PlayerVm::play_queue` (`viewmodel/player_vm.rs:393-417`) into a private
+- [x] 3.1 Factor the tail of `PlayerVm::play_queue` (`viewmodel/player_vm.rs:393-417`) into a private
       `start_queue(&mut self, queue: Queue, cx)` that adopts the queue, resets `queue_tracks` /
       `queue_requested` and calls `activate` on the current id; `play_queue` keeps its `holds` →
       `toggle_play` branch in front of it. Verify `cargo test -p desktop` — every existing
       `play_queue` headless test stays green unchanged, including the "same track from a list toggles"
       case at `headless.rs:4060`.
-- [ ] 3.2 Add `pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>)`:
+- [x] 3.2 Add `pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>)`:
       `Queue::shuffled(ids, &mut rand::rng())` then `start_queue`, a silent no-op for an empty list.
       Verify `cargo clippy -p desktop --all-targets` clean.
-- [ ] 3.3 Headless tests against `wired_player` (`headless.rs:3690`), named:
+- [x] 3.3 Headless tests against `wired_player` (`headless.rs:3690`), named:
       `a_shuffled_list_starts_playing_one_of_its_tracks` (the activated id is in the list, the queue
       length equals the list length, `PlayState::Playing`);
       `a_shuffle_restarts_the_held_track_instead_of_pausing_it` (load `"a"`, then shuffle a
@@ -45,13 +45,13 @@
       `queue.upcoming()[0]`, and with `RepeatMode::All` the last entry wraps to the shuffled first);
       `the_queue_panel_lists_the_shuffled_order` (opening the panel fetches metadata for the
       shuffled `upcoming()`, none for the original order). Verify `cargo test -p desktop`.
-- [ ] 3.4 Confirm no persistent shuffle state exists: `PlayerVm` gains no field, `player_view.rs` is
+- [x] 3.4 Confirm no persistent shuffle state exists: `PlayerVm` gains no field, `player_view.rs` is
       untouched, and a subsequent `play_queue(ids, 0)` queues `ids` in list order (assert in the
       walk test). Verify by `git diff --stat` showing only the files this change names.
 
 ## 4. Verification
 
-- [ ] 4.1 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green.
+- [x] 4.1 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green.
 - [ ] 4.2 `cargo run -p desktop` starts and plays a list from Collection exactly as before — this
       change adds no button, so the manual check is that nothing regressed; the shuffle buttons are
       exercised by `collection-overview-tab` and `liked-tracks-screen` when they land.

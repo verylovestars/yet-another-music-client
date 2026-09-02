@@ -58,6 +58,12 @@ impl Queue {
     ///
     /// Copies the list once — the same trade [`Queue::insert_next`] records. The
     /// sharing exists to keep row building free, not to forbid a copy per click.
+    ///
+    /// Reachable in the shipped binary only through
+    /// `PlayerVm::play_queue_shuffled`, which no surface calls yet: the
+    /// buttons belong to `collection-overview-tab` and `liked-tracks-screen`.
+    /// The allow goes when the first of them lands.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn shuffled(ids: Rc<[String]>, rng: &mut impl Rng) -> Option<Self> {
         if ids.is_empty() {
             return None;
