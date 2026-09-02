@@ -40,7 +40,7 @@ mod empty_state;
 pub use empty_state::EmptyState;
 
 mod skeleton;
-pub use skeleton::{SKELETON_ROWS, Skeleton, SkeletonList, pulse};
+pub use skeleton::{SKELETON_ROWS, Skeleton, SkeletonCards, SkeletonList, pulse};
 
 mod spinner;
 pub use spinner::{LoadingLine, SPINNER_SIZE, SPINNER_SIZE_SMALL, Spinner};
