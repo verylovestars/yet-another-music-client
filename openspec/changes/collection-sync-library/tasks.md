@@ -1,13 +1,32 @@
 ## 1. `ymapi` — the snapshot
 
-- [ ] 1.1 Probe the live service once, signed in, and record the answers: `POST collection/sync` with
+- [x] 1.1 Probe the live service once, signed in, and record the answers: `POST collection/sync` with
       the four sections (albums, artists, playlists, tracks) requested and
       `allValuesRequired: true`; `GET artists/{id}`; the batch album `POST albums` with `album-ids`;
       `GET users/{uid}/playlists/list`. Note each status, byte size and whether
       `serde_json::from_value::<Collection>` succeeds. Redact and pin the bodies as
       `packages/ymapi/fixtures/{collection_sync,artist,albums,own_playlists}.json`. Verify by a test
       that deserialises each fixture through the path production uses.
-- [ ] 1.2 Add `packages/ymapi/src/library.rs` with `CollectionSnapshot { liked_artist_ids: Vec<u64>,
+      **Done, 2026-09-02.** `client::tests::probe_what_the_collection_endpoints_answer`, run
+      signed in against the live service. Every one answered HTTP 200 and **every vendor model
+      read it**, so the escape hatch in 1.2 is not taken:
+      `collection/sync` 121 870 B, four sections requested and exactly four answered
+      (`likedAlbums` 1 096 B, `likedArtists` 1 552 B, `likedPlaylists` 265 B, `likedTracks`
+      **118 707 B** — 97% of the answer, for one timestamp; the design's stated cost, measured);
+      `serde_json::from_value::<Collection>` ok, 25 artists / 18 albums / 2 playlists / 1 473
+      tracks. `artists/{id}` 213 302 B, vendor `ArtistInfo` ok. `POST albums` 2 144 B, vendor
+      `Vec<Album>` ok — and one of the three answered `{ "id": …, "error": "not-found" }`, a
+      real skipped-entity case now pinned by a test. `users/{uid}/playlists/list` 14 538 B,
+      vendor `Vec<Playlist>` ok, 11 playlists of kinds 102 and 1000..=1009 — **kind 3 was not
+      among them**, which answers the design's open question: a surface drawing this list does
+      not have to filter `Мне нравится` out. The sections' entries are *not* newest-first on the
+      wire (albums and artists arrive oldest-first), which is why the reduction sorts.
+      Fixtures pinned as `fixtures/{collection_sync,artist,albums,own_playlists}.json`: real
+      bodies, trimmed to a few entries per section and with the artist answer's bulk lists
+      emptied, otherwise verbatim. `serde_json` is a new *dev*-dependency of `ymapi` (already in
+      the graph through `yandex-music`) so the fixtures can be driven through the production
+      path from inside this crate.
+- [x] 1.2 Add `packages/ymapi/src/library.rs` with `CollectionSnapshot { liked_artist_ids: Vec<u64>,
       liked_album_ids: Vec<u64>, liked_playlists: Vec<PlaylistRef>, liked_tracks_updated_at:
       Option<DateTime<Utc>> }`, `PlaylistRef { uid: u64, kind: u64 }` with `From<PlaylistRef> for
       ContextRef`, and the reduction from the vendor's `Collection`. Ids sorted newest-first by their
@@ -17,32 +36,32 @@
       `shelf.rs` and `detail.rs` do, reducing an unreadable section to an empty list. Verify by unit
       tests over the fixture: expected counts, newest-first order, absent section → empty list,
       no liked track ids reachable from the snapshot.
-- [ ] 1.3 Add `YMApi::collection_snapshot(&self) -> Result<CollectionSnapshot, ApiError>` with
+- [x] 1.3 Add `YMApi::collection_snapshot(&self) -> Result<CollectionSnapshot, ApiError>` with
       `require_account()?` first. Verify by a test asserting an anonymous client returns
       `ApiError::RequiresAccount` and issues no request.
-- [ ] 1.4 Export `CollectionSnapshot` and `PlaylistRef` from `lib.rs`. Verify `cargo check -p ymapi`.
+- [x] 1.4 Export `CollectionSnapshot` and `PlaylistRef` from `lib.rs`. Verify `cargo check -p ymapi`.
 
 ## 2. `ymapi` — the hydrations
 
-- [ ] 2.1 Add `ArtistSummary { id: u64, name: String, cover_uri: Option<String> }` and
+- [x] 2.1 Add `ArtistSummary { id: u64, name: String, cover_uri: Option<String> }` and
       `YMApi::artists(&self, ids: &[u64]) -> Result<Vec<ArtistSummary>, ApiError>`, issuing one
       `get_artist` per id concurrently inside a single `run(..)` with `tokio::spawn` plus awaited
       handles (no new dependency), dropping any id whose request failed or whose answer has no name,
       and returning the survivors in the requested id order. Verify by unit tests over the fixture:
       order preserved, a nameless artist skipped, an empty slice → no request and an empty `Vec`.
-- [ ] 2.2 Add `AlbumSummary { context: ContextRef, title: String, artists: String, cover_uri:
+- [x] 2.2 Add `AlbumSummary { context: ContextRef, title: String, artists: String, cover_uri:
       Option<String> }` and `YMApi::albums(&self, ids: &[u64])` through `get_albums`, converting each
       `u64` to `u32` with a checked cast and skipping an id that does not fit, joining artist names
       the way `TrackSummary::from` does (`packages/ymapi/src/track.rs:40-46`), and re-ordering the
       answer to the requested id order as `YMApi::tracks` does (`client.rs:323-343`). Verify by unit
       tests: out-of-order answer re-sorted, an unanswered id dropped, an out-of-range id skipped.
-- [ ] 2.3 Add `PlaylistSummary { context: ContextRef, title: String, cover_uri: Option<String>,
+- [x] 2.3 Add `PlaylistSummary { context: ContextRef, title: String, cover_uri: Option<String>,
       track_count: Option<u64> }` and `YMApi::own_playlists(&self)` through `get_all_playlists`, with
       `require_account()?` and the `Auth::Account { uid: Some(uid) }` guard `liked_track_ids` uses
       (`client.rs:294-300`), skipping a playlist with no title. Verify by a test asserting an
       authenticated client that has not read account status returns `ApiError::RequiresAccount`
       without issuing a request.
-- [ ] 2.4 Export the three summary types from `lib.rs`. Verify `cargo clippy -p ymapi --all-targets`
+- [x] 2.4 Export the three summary types from `lib.rs`. Verify `cargo clippy -p ymapi --all-targets`
       is clean.
 
 ## 3. `packages/desktop` — the framework-free state

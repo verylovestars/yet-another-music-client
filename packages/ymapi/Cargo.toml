@@ -25,6 +25,11 @@ percent-encoding = "2.3"
 
 keyring = "4.1"
 
+# The timestamps `collection/sync` states on every liked entry. Already in the
+# graph at 0.4.45 through `yandex-music`, which types those fields as
+# `DateTime<Utc>`, so naming it here adds an edge and no package.
+chrono = { version = "0.4", features = ["serde"] }
+
 # reqwest needs a tokio reactor and GPUI's executor is not one, so this crate
 # owns a small runtime and bridges results back — see `runtime.rs`.
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "sync"] }
@@ -32,3 +37,8 @@ serde = { version = "1.0.228", features = ["derive"] }
 
 [dev-dependencies]
 tokio = { version = "1.48.0", features = ["rt", "macros"] }
+
+# Only the fixture tests and the live probes need a JSON parser: production
+# code here either goes through the vendor's models or through `reqwest`'s own
+# `json()`. Already in the graph through `yandex-music`.
+serde_json = "1.0"
