@@ -13,6 +13,10 @@ pub use home::Home;
 
 mod collection;
 pub use collection::Collection;
+
+/// The `Артисты` tab's body. Private to `views`: the route is the only caller,
+/// and it reaches it through the one dispatch point in `collection.rs`.
+mod collection_artists;
 #[cfg(test)]
 pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
