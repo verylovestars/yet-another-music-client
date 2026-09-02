@@ -741,10 +741,6 @@ impl Render for Player {
         let vm_handle = self.vm.clone();
 
         let root_bounds = self.root_bounds.clone();
-        // Taken here for the same reason: the drag handler on the bar's own
-        // frame must not borrow `self` for the life of the element tree.
-        let volume_bounds_for_drag = self.volume_bounds.clone();
-        let dragging_for_drag = self.dragging_volume.clone();
 
         v_flex()
             .relative()
@@ -763,6 +759,7 @@ impl Render for Player {
                     let this = cx.entity().downgrade();
 
                     move |_, _, window, _| {
+                        let for_move = this.clone();
                         let this = this.clone();
 
                         // GPUI delivers `MouseExitEvent` to every window-level
@@ -779,11 +776,51 @@ impl Render for Player {
                             // Consumes nothing: the exit is not "handled", it is
                             // only observed, so no `stop_propagation`.
                             this.update(cx, |player, cx| {
-                                if player.seek_hover.take().is_some() {
+                                // The drag ends with the pointer: the window
+                                // never hears the release that happened outside
+                                // it, so a drag left standing here came back on
+                                // the next hover still rewriting the volume.
+                                let was_dragging = player.dragging_volume.replace(false);
+
+                                if player.seek_hover.take().is_some() || was_dragging {
                                     cx.notify();
                                 }
                             })
                             .ok();
+                        });
+
+                        // The volume drag's own move. Registered at the window
+                        // rather than on the bar frame because a window-level
+                        // listener is dispatched with no hit testing at all
+                        // (`gpui-0.2.2/src/window.rs:3676-3714`), so it hears a
+                        // pointer that has left the 70 px bar — which the frame's
+                        // `on_mouse_move` could not, that firing only while its
+                        // own element is hovered.
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+
+                            // A mouse-up swallowed by another surface leaves
+                            // `dragging_volume` set. Without the button check
+                            // every later move over the window would rewrite the
+                            // volume, so the button — not the flag alone — is
+                            // what says a drag is live.
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+
+                            for_move
+                                .update(cx, |player, cx| {
+                                    if !player.dragging_volume.get() {
+                                        return;
+                                    }
+
+                                    let level =
+                                        fraction_at(player.volume_bounds.get(), event.position.x);
+                                    player.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
+                                })
+                                .ok();
                         });
                     }
                 })
@@ -796,23 +833,10 @@ impl Render for Player {
                 // `PLAYER_BAR_HEIGHT`, so the shell's mount is unchanged.
                 v_flex()
                     .id("player")
-                    // Where a volume drag is followed. `on_mouse_move` fires
-                    // only while its own element is hovered, so the strip could
-                    // not track a pointer that left it; the bar can, and the
-                    // strip's recorded bounds are still what map x to a level.
-                    .on_mouse_move(cx.listener({
-                        let bounds = volume_bounds_for_drag;
-                        let dragging = dragging_for_drag;
-
-                        move |this, event: &MouseMoveEvent, _, cx| {
-                            if !dragging.get() {
-                                return;
-                            }
-
-                            let level = fraction_at(bounds.get(), event.position.x);
-                            this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
-                        }
-                    }))
+                    // No move handler here: the drag is followed by the
+                    // window-level listener registered in the canvas above,
+                    // because a handler on this frame stopped at the bar's own
+                    // 70 px edge exactly as the strip's stopped at 60 px.
                     .w_full()
                     .h(theme::PLAYER_BAR_HEIGHT)
                     .gap(BAR_GAP)
@@ -1342,6 +1366,15 @@ fn progress_row(
         // the row notifies once and then not again: a notify repaints the whole
         // window.
         .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            // A volume drag owns the pointer for its whole duration. Without
+            // this the drag's own moves — which pass over this row on their way
+            // across the bar — raised the seek hover, so the progress track
+            // thickened and both pills painted while the user was setting the
+            // volume.
+            if this.dragging_volume.get() {
+                return;
+            }
+
             if this.seek_hover != Some(event.position.x) {
                 this.seek_hover = Some(event.position.x);
                 cx.notify();

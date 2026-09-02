@@ -11485,9 +11485,10 @@ async fn the_transport_holds_the_like_control(cx: &mut TestAppContext) {
 }
 
 /// At the narrowest window the app opens (`main.rs`'s `window_min_size` is
-/// 760 wide), the three zones still tile the main row: NowPlaying and Output
-/// give way, the transport keeps its 272 px and stays centred in its own zone,
-/// and no zone paints over its neighbour.
+/// 760 wide, less the shell's 17 px of horizontal inset), the three zones still
+/// tile the main row: NowPlaying and Output give way, the transport keeps its
+/// 272 px and stays centred in its own zone, and neither the zones nor the
+/// controls inside them paint over a neighbour.
 #[gpui::test]
 async fn the_zones_still_tile_the_row_at_the_smallest_window(cx: &mut TestAppContext) {
     let (player, _engine, _backend) = wired_player(cx);
@@ -11503,8 +11504,10 @@ async fn the_zones_still_tile_the_row_at_the_smallest_window(cx: &mut TestAppCon
 
     let (_, cx) =
         cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
-    // The window this bar is mounted in never gets narrower than this.
-    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(520.)));
+    // The *bar* at the narrowest window, not the window: the shell insets it by
+    // `SPACE_XS` on the left and `SPACE_S` on the right, so 760 - 7 - 10 = 743
+    // is the width the bar really gets and 760 gave it 17 px it never has.
+    cx.simulate_resize(gpui::size(gpui::px(743.), gpui::px(520.)));
     cx.run_until_parked();
 
     let now_playing = cx
@@ -11539,6 +11542,35 @@ async fn the_zones_still_tile_the_row_at_the_smallest_window(cx: &mut TestAppCon
         (play.center().x - transport.center().x).abs() <= gpui::px(1.),
         "the play button ({play:?}) is off the transport zone's centre ({transport:?})"
     );
+
+    // The controls, not only the zone boxes. A flex zone box is clipped to its
+    // own share of the row whatever its children do, so the three boxes above
+    // never overlapped even while the transport's own glyphs were painting over
+    // the neighbours — the overlap this test is named for is only visible on
+    // what the user actually sees.
+    let shuffle = cx
+        .debug_bounds("player-shuffle")
+        .expect("the transport drew no shuffle toggle");
+
+    // The heart is absent in an anonymous session, so it is asserted only when
+    // it is there — the two controls above are drawn in every session state and
+    // are the leftmost and the widest.
+    let controls = [
+        Some(("player-shuffle", shuffle)),
+        Some(("player-play", play)),
+        cx.debug_bounds("player-like").map(|it| ("player-like", it)),
+    ];
+
+    for (name, control) in controls.into_iter().flatten() {
+        assert!(
+            control.left() >= now_playing.right(),
+            "{name} ({control:?}) painted over the NowPlaying zone ({now_playing:?})"
+        );
+        assert!(
+            control.right() <= output.left(),
+            "{name} ({control:?}) painted over the Output cluster ({output:?})"
+        );
+    }
 }
 
 /// The `⋯` opens the app's own track menu, for the track the bar is playing —
@@ -11640,6 +11672,13 @@ async fn a_track_change_does_not_strand_the_open_menu(cx: &mut TestAppContext) {
         "the track change stranded the menu: it is still recorded open, but under an id the bar \
          no longer draws"
     );
+    // The user-visible half of the claim. `open.is_some()` was exactly the state
+    // the bug left behind — an id recorded open that nothing renders — so only
+    // the painted popup proves the menu survived the auto-advance.
+    assert!(
+        cx.debug_bounds("player-bar-popup").is_some(),
+        "the menu is recorded open but its popup no longer paints after the track change"
+    );
 
     // And it is still the same menu, so its own trigger closes it rather than
     // opening a second one.
@@ -11652,8 +11691,10 @@ async fn a_track_change_does_not_strand_the_open_menu(cx: &mut TestAppContext) {
     });
 }
 
-/// A volume drag keeps following the pointer once it leaves the 60×4 strip:
-/// the move is tracked on the bar, which is what the pointer is still over.
+/// A volume drag keeps following the pointer once it leaves the 60×4 strip —
+/// and once it leaves the 70 px bar as well. The move is heard at the window,
+/// which is dispatched with no hit testing at all, so nothing about where the
+/// pointer is can stop the drag.
 #[gpui::test]
 async fn a_volume_drag_follows_the_pointer_off_the_strip(cx: &mut TestAppContext) {
     let (player, _engine, _backend) = wired_player(cx);
@@ -11662,8 +11703,11 @@ async fn a_volume_drag_follows_the_pointer_off_the_strip(cx: &mut TestAppContext
     let _likes = likes_for_search(cx);
 
     let vm = player.clone();
-    let (_, cx) =
+    let (view, cx) =
         cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    // A window taller than the bar, so there is somewhere off the bar to drag
+    // to that is still inside the window.
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
     cx.run_until_parked();
 
     let strip = cx
@@ -11682,26 +11726,78 @@ async fn a_volume_drag_follows_the_pointer_off_the_strip(cx: &mut TestAppContext
         "pressing the middle of the strip set {halfway} rather than a half"
     );
 
-    // Well past the strip's left edge, and still on the bar.
-    let outside = gpui::point(strip.left() - gpui::px(120.), strip.center().y);
-    cx.simulate_mouse_move(outside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // Off the strip, still on the bar: the case the bar-frame handler used to
+    // carry.
+    let three_quarters = gpui::point(
+        strip.left() + strip.size.width * 0.75,
+        strip.center().y - gpui::px(20.),
+    );
+    cx.simulate_mouse_move(
+        three_quarters,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     cx.run_until_parked();
-
     let dragged = vm.read_with(cx, |vm, _| vm.volume());
-    assert_eq!(
-        dragged, 0.,
-        "the drag stopped following the pointer the moment it left the strip"
+    assert!(
+        (dragged - 0.75).abs() < 0.02,
+        "a drag off the strip but still on the bar set {dragged} rather than three quarters"
     );
 
-    cx.simulate_mouse_up(outside, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // And off the *bar*: 400 px below a 70 px bar is past every element the
+    // player paints, which is exactly where the bar-frame handler went deaf.
+    let off_the_bar = gpui::point(
+        strip.left() + strip.size.width * 0.25,
+        strip.center().y + gpui::px(400.),
+    );
+    cx.simulate_mouse_move(
+        off_the_bar,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let dragged = vm.read_with(cx, |vm, _| vm.volume());
+    assert!(
+        (dragged - 0.25).abs() < 0.02,
+        "the drag stopped following the pointer the moment it left the bar: it set {dragged}"
+    );
+
+    // The drag owns the pointer, so the progress row it was dragged across
+    // raised no seek hover.
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.seek_hover_for_test(),
+            None,
+            "the volume drag raised the seek hover on its way across the progress row"
+        );
+    });
+
+    // A move with no button held is not a drag, whatever the flag says: this is
+    // the swallowed mouse-up, which used to leave the whole bar rewriting the
+    // volume on plain hover.
+    cx.simulate_mouse_move(
+        gpui::point(strip.right(), strip.center().y),
+        None,
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        (vm.read_with(cx, |vm, _| vm.volume()) - 0.25).abs() < 0.02,
+        "an unpressed move rewrote the volume, so a swallowed mouse-up leaves the bar dragging"
+    );
+
+    cx.simulate_mouse_up(
+        off_the_bar,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
     cx.run_until_parked();
 
     // The drag is over, so a move with no button down changes nothing.
     cx.simulate_mouse_move(strip.center(), None, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(
-        vm.read_with(cx, |vm, _| vm.volume()),
-        0.,
+    assert!(
+        (vm.read_with(cx, |vm, _| vm.volume()) - 0.25).abs() < 0.02,
         "a move after the release still moved the volume"
     );
 }
@@ -11914,10 +12010,13 @@ async fn hovering_the_progress_row_shows_the_seek_popups(cx: &mut TestAppContext
         centred <= gpui::px(1.),
         "the current-time pill's centre is {centred:?} from the pointer, not on it"
     );
-    assert_eq!(
-        total.right(),
-        track.right(),
-        "the end-time pill is not right-aligned to the track"
+    // Within a pixel, not exactly: both edges come out of float layout, so an
+    // `assert_eq!` on two `f32` is a knife edge that says nothing about the
+    // alignment being right.
+    let aligned = (total.right() - track.right()).abs();
+    assert!(
+        aligned <= gpui::px(1.),
+        "the end-time pill's right edge is {aligned:?} off the track's, not aligned to it"
     );
 }
 
