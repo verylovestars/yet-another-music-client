@@ -436,6 +436,13 @@ INLINE_ICONS = {
     "cloud-off": ("0 0 16 16", CLOUD_OFF),
     "loader-arc": ("0 0 16 16", LOADER_ARC),
     "sliders-horizontal": ("0 0 16 16", SLIDERS_HORIZONTAL),
+    # The sprite has `arrowLeft`, `arrowRight` and `arrowDown`, and no up. A
+    # stem with a chevron head, in the weight of `arrow-left`.
+    "arrow-up": (
+        "0 0 16 16",
+        "M8 1.6L13.6 7.2L12.5 8.3L8.8 4.6V14.4H7.2V4.6L3.5 8.3L2.4 7.2Z",
+        "nonzero",
+    ),
 }
 
 

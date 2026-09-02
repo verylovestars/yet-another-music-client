@@ -2,10 +2,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    svg,
+    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
+    px, svg,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
 use crate::{AppIcon, TypeScaleExt as _, theme};
@@ -281,13 +282,15 @@ impl RenderOnce for PageHeader {
 /// The body of a page, below [`PageHeader`].
 ///
 /// Takes the route's own element id, so two routes cannot share one scroll
-/// position, and — in the scrolling form — the route's own `ScrollHandle`, so
-/// the position survives navigating away and back: GPUI drops the element state
-/// of an element it did not render last frame, and the handle is where the
-/// offset lives instead.
+/// position, and the `ScrollHandle` that owns the body's offset, so the position
+/// survives navigating away and back: GPUI drops the element state of an
+/// element it did not render last frame, and the handle is where the offset
+/// lives instead.
 ///
-/// The handle is *only* that. Nothing derives a visual state from the offset —
-/// the header is a sibling of this body, so there is no sticky mode to feed.
+/// The handle feeds exactly two things besides scrolling: the scrollbar's thumb
+/// and the return-to-top control's presence (design §13). Nothing derives a
+/// *header* state from it — the header is a sibling of this body, so there is
+/// no sticky mode to feed.
 ///
 /// # Two forms
 ///
@@ -300,18 +303,24 @@ impl RenderOnce for PageHeader {
 /// windows its rows. The two must never be nested: GPUI's scroll listener is
 /// bubble-phase and does not stop propagation (`div.rs`
 /// `paint_scroll_listener`), so a self-scrolling list inside a scrolling
-/// ancestor receives one wheel event and applies its delta twice.
+/// ancestor receives one wheel event and applies its delta twice. The framing
+/// form takes the child's handle for the two overlays only, and installs no
+/// scrolling of its own.
 ///
 /// Both forms owe the same contract — filling the remaining height, clipping to
-/// their own bounds, one scroll position per route. What differs is only where
-/// the spacing and the scrolling live: in the framing form the child carries
-/// [`BODY_GAP`], [`BODY_PADDING_X`] and [`BODY_PADDING_BOTTOM`] itself.
+/// their own bounds, one scroll position per route, a thumb at the right edge
+/// and a way back to the top. What differs is only where the spacing and the
+/// scrolling live: in the framing form the child carries [`BODY_GAP`],
+/// [`BODY_PADDING_X`] and [`BODY_PADDING_BOTTOM`] itself.
 #[derive(IntoElement)]
 pub struct PageContent {
     id: ElementId,
-    /// `None` in the framing form, where the child owns the scrolling. The
-    /// absence *is* the mode: there is no second flag to keep in step with it.
-    scroll_handle: Option<ScrollHandle>,
+    /// The handle that owns the body's offset: this body's own in the scrolling
+    /// form, the child's in the framing form.
+    scroll_handle: ScrollHandle,
+    /// Whether this body installs the scroll listener. `false` is the framing
+    /// form, where the child does.
+    scrolls_itself: bool,
     children: Vec<AnyElement>,
 }
 
@@ -320,19 +329,23 @@ impl PageContent {
     pub fn new(id: impl Into<ElementId>, scroll_handle: &ScrollHandle) -> Self {
         Self {
             id: id.into(),
-            scroll_handle: Some(scroll_handle.clone()),
+            scroll_handle: scroll_handle.clone(),
+            scrolls_itself: true,
             children: Vec::new(),
         }
     }
 
     /// A frame around one self-scrolling child.
     ///
-    /// Takes no handle: the child owns its scroll position, and handing one here
-    /// would install a second scroll listener over the same bounds.
-    pub fn framed(id: impl Into<ElementId>) -> Self {
+    /// Takes the child's handle — a `VirtualListScrollHandle` derefs to one —
+    /// for the scrollbar and the return-to-top control, and for nothing else:
+    /// the child owns its scroll position, and tracking the handle here would
+    /// install a second scroll listener over the same bounds.
+    pub fn framed(id: impl Into<ElementId>, scroll_handle: &ScrollHandle) -> Self {
         Self {
             id: id.into(),
-            scroll_handle: None,
+            scroll_handle: scroll_handle.clone(),
+            scrolls_itself: false,
             children: Vec::new(),
         }
     }
@@ -341,7 +354,7 @@ impl PageContent {
     /// installs no scrolling of its own.
     #[must_use]
     pub fn scrolls_itself(&self) -> bool {
-        self.scroll_handle.is_some()
+        self.scrolls_itself
     }
 }
 
@@ -352,13 +365,16 @@ impl ParentElement for PageContent {
 }
 
 impl RenderOnce for PageContent {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        v_flex()
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = theme::tokens(cx);
+        let handle = self.scroll_handle;
+
+        let body = v_flex()
             .id(self.id)
             .flex_1()
             .min_h_0()
             .w_full()
-            .when_some(self.scroll_handle, |this, handle| {
+            .when(self.scrolls_itself, |this| {
                 this.overflow_y_scroll()
                     .track_scroll(&handle)
                     .gap(BODY_GAP)
@@ -367,8 +383,102 @@ impl RenderOnce for PageContent {
                     .px(BODY_PADDING_X)
                     .pb(BODY_PADDING_BOTTOM)
             })
-            .children(self.children)
+            .children(self.children);
+
+        // Read once, before the handle moves into the control: the bounds are
+        // last frame's, which is the only frame there is to read during a build.
+        let offset_y = handle.offset().y;
+        let viewport_height = handle.bounds().size.height;
+
+        // The overlays are later siblings of the body, which is how GPUI stacks
+        // without a `z-index`: paint order is child order. `relative()` so the
+        // absolute layers measure against this frame and not the window.
+        //
+        // A flex column, not a bare `div()`: GPUI's `div()` is `display: block`,
+        // and a block wrapper resolves the body's percentage width against an
+        // indefinite size on the first layout pass — the Collection card drew
+        // at its content width until a resize forced a second pass. As a flex
+        // item of a flex column the body keeps the geometry it always had.
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .child(body)
+            // The library's scrollbar, over the body's right edge. Its colours
+            // are the theme's, which the theme command sets from the tokens.
+            .vertical_scrollbar(&handle)
+            .when(to_top_visible(offset_y, viewport_height), |this| {
+                this.child(to_top_control(handle, &tokens))
+            })
     }
+}
+
+/// The return-to-top control's size, from `ScrollToTop` (`UbeiB`).
+const TO_TOP_SIZE: Pixels = px(40.);
+/// Its glyph's size, from the same frame.
+const TO_TOP_ICON_SIZE: Pixels = px(18.);
+
+/// Whether the return-to-top control is drawn (design §13).
+///
+/// One viewport down: at that point the top is no longer a flick away and the
+/// header's context is gone. Expressed in the viewport's own height rather than
+/// a pixel constant, so a short window and a tall one agree on when the reader
+/// is *far*. A body that has not been laid out reports a zero-height viewport
+/// and shows nothing — the alternative would draw the control on the first
+/// frame of every route.
+///
+/// `offset_y` is negative when scrolled down, which is the direction a scrolled
+/// list carries its content.
+#[must_use]
+pub fn to_top_visible(offset_y: Pixels, viewport_height: Pixels) -> bool {
+    viewport_height > px(0.) && -offset_y >= viewport_height
+}
+
+/// The design's `ScrollToTop` (`UbeiB`): a raised disc at the body's
+/// bottom-right, `SPACE_L` from both edges — the body's own inset, so it sits
+/// over the padding rather than over a row's trailing controls.
+fn to_top_control(handle: ScrollHandle, tokens: &theme::Tokens) -> impl IntoElement + use<> {
+    div()
+        .id("page-to-top")
+        .absolute()
+        .right(theme::SPACE_L)
+        .bottom(theme::SPACE_L)
+        .size(TO_TOP_SIZE)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(tokens.bg_surface)
+        .border_1()
+        .border_color(tokens.border_hairline)
+        // The context menu's shadow, because it is the one raised surface the
+        // design draws over a list of rows (`Board - Context Menus`), and this
+        // is the second.
+        .shadow(vec![gpui::BoxShadow {
+            color: tokens.menu_shadow,
+            offset: point(px(0.), theme::MENU_SHADOW_OFFSET_Y),
+            blur_radius: theme::MENU_SHADOW_BLUR,
+            spread_radius: px(0.),
+        }])
+        .cursor_pointer()
+        // A flat fill change, like every other hover in this package.
+        .hover(|this| this.bg(tokens.bg_sunken))
+        .child(
+            svg()
+                .path(AppIcon::ArrowUp.path())
+                .size(TO_TOP_ICON_SIZE)
+                // An SVG rasterises to an alpha mask tinted by the text colour.
+                .text_color(tokens.text_primary),
+        )
+        .on_click(move |_, window, _| {
+            // The vertical offset only: a body that also scrolled sideways keeps
+            // its column. `refresh` because a `RenderOnce` has no entity to
+            // notify, and the write alone schedules nothing.
+            let offset = handle.offset();
+            handle.set_offset(point(offset.x, px(0.)));
+            window.refresh();
+        })
 }
 
 #[cfg(test)]
@@ -388,7 +498,30 @@ mod tests {
         let handle = ScrollHandle::new();
 
         assert!(PageContent::new("route", &handle).scrolls_itself());
-        assert!(!PageContent::framed("route").scrolls_itself());
+        assert!(!PageContent::framed("route", &handle).scrolls_itself());
+    }
+
+    /// The control is absent at the top and for anything under one viewport,
+    /// present from exactly one viewport on, and never drawn before layout.
+    #[test]
+    fn the_return_to_top_control_appears_one_viewport_down() {
+        let viewport = px(500.);
+
+        assert!(!to_top_visible(px(0.), viewport), "drawn at the top");
+        assert!(
+            !to_top_visible(px(-499.), viewport),
+            "drawn under one viewport"
+        );
+        assert!(
+            to_top_visible(px(-500.), viewport),
+            "absent at one viewport"
+        );
+        assert!(to_top_visible(px(-4000.), viewport), "absent far down");
+
+        assert!(
+            !to_top_visible(px(-4000.), px(0.)),
+            "drawn before the body has a viewport to measure against"
+        );
     }
 
     /// The spacing the `page-header` capability requires. Public so a body that

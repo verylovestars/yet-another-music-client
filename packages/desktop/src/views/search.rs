@@ -1202,7 +1202,7 @@ impl Render for Search {
 
             return PageContainer::new()
                 .child(header)
-                .child(PageContent::framed("search-body").child(body))
+                .child(PageContent::framed("search-body", &self.scroll_handle).child(body))
                 .into_any_element();
         }
 

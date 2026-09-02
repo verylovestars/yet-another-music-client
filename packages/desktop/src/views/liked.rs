@@ -399,60 +399,66 @@ impl Render for Liked {
             let list_scroll = self.list_scroll.clone();
             let input = self.input.clone();
 
-            return windowed_crumb_page(header, "liked-body", cx, move |cx: &mut Context<Self>| {
-                v_virtual_list(
-                    cx.entity(),
-                    "liked-tracks",
-                    sizes,
-                    move |this, range, _window, cx| {
-                        // Test-only, and not observable state: the window bound
-                        // is what windowing exists to deliver, and nothing else
-                        // can see it. Index 0 is the header item, so only
-                        // indices past it are rows.
-                        #[cfg(test)]
-                        this.built_rows
-                            .set(range.clone().filter(|index| *index > 0).count());
+            return windowed_crumb_page(
+                header,
+                "liked-body",
+                &self.list_scroll,
+                cx,
+                move |cx: &mut Context<Self>| {
+                    v_virtual_list(
+                        cx.entity(),
+                        "liked-tracks",
+                        sizes,
+                        move |this, range, _window, cx| {
+                            // Test-only, and not observable state: the window bound
+                            // is what windowing exists to deliver, and nothing else
+                            // can see it. Index 0 is the header item, so only
+                            // indices past it are rows.
+                            #[cfg(test)]
+                            this.built_rows
+                                .set(range.clone().filter(|index| *index > 0).count());
 
-                        // Read through rather than capture: the closure outlives
-                        // this frame, and the library it should describe is
-                        // whichever one is current when it runs.
-                        let (notice, filtered, rows, chips, genre, ids, meta) = {
-                            let vm = this.vm.read(cx);
-                            (
-                                vm.notice(),
-                                vm.is_filtered(),
-                                vm.visible_rows(),
-                                vm.genre_chips(),
-                                vm.genre().map(ToString::to_string),
-                                vm.visible_ids(),
-                                vm.meta_parts(cx),
-                            )
-                        };
-                        let view = Visible {
-                            filtered,
-                            rows: &rows,
-                            chips: &chips,
-                            genre: genre.as_deref(),
-                            ids: &ids,
-                            app: &this.app,
-                            player: &this.player,
-                            menu: &this.menu,
-                            menu_focus: &this.menu_focus,
-                        };
+                            // Read through rather than capture: the closure outlives
+                            // this frame, and the library it should describe is
+                            // whichever one is current when it runs.
+                            let (notice, filtered, rows, chips, genre, ids, meta) = {
+                                let vm = this.vm.read(cx);
+                                (
+                                    vm.notice(),
+                                    vm.is_filtered(),
+                                    vm.visible_rows(),
+                                    vm.genre_chips(),
+                                    vm.genre().map(ToString::to_string),
+                                    vm.visible_ids(),
+                                    vm.meta_parts(cx),
+                                )
+                            };
+                            let view = Visible {
+                                filtered,
+                                rows: &rows,
+                                chips: &chips,
+                                genre: genre.as_deref(),
+                                ids: &ids,
+                                app: &this.app,
+                                player: &this.player,
+                                menu: &this.menu,
+                                menu_focus: &this.menu_focus,
+                            };
 
-                        range
-                            .map(|index| item(index, notice, &meta, &view, &input, cx))
-                            .collect::<Vec<_>>()
-                    },
-                )
-                // The padding a scrolling column would have applied. It lives on
-                // the list so the list's own scrollbar sits at the edge of the
-                // card rather than inside the inset.
-                .px(BODY_PADDING_X)
-                .pb(BODY_PADDING_BOTTOM)
-                .track_scroll(&list_scroll)
-                .into_any_element()
-            })
+                            range
+                                .map(|index| item(index, notice, &meta, &view, &input, cx))
+                                .collect::<Vec<_>>()
+                        },
+                    )
+                    // The padding a scrolling column would have applied. It lives on
+                    // the list so the list's own scrollbar sits at the edge of the
+                    // card rather than inside the inset.
+                    .px(BODY_PADDING_X)
+                    .pb(BODY_PADDING_BOTTOM)
+                    .track_scroll(&list_scroll)
+                    .into_any_element()
+                },
+            )
             .into_any_element();
         }
 

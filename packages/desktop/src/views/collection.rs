@@ -441,12 +441,9 @@ impl Render for Collection {
                 let (leading, rest, row) = collection_artists::row_heights(rows.len());
                 let sizes = self.artists_sizes.get(&[leading], rest, row, &[]);
 
-                PageContent::framed("collection-body").child(collection_artists::grid(
-                    cx.entity(),
-                    &self.artists_scroll,
-                    sizes,
-                    rows,
-                ))
+                PageContent::framed("collection-body", &self.artists_scroll).child(
+                    collection_artists::grid(cx.entity(), &self.artists_scroll, sizes, rows),
+                )
             } else {
                 // The four states are each a fixed amount of content, so they
                 // take the ordinary scrolling column. The invitation is the
@@ -479,9 +476,11 @@ impl Render for Collection {
         let content = match tab {
             // `Плейлисты` windows its grid, so it takes the **framing** form for
             // the reason the `Артисты` grid above does.
-            CollectionTab::Playlists => PageContent::framed("collection-body")
-                .child(self.playlists.clone())
-                .into_any_element(),
+            CollectionTab::Playlists => {
+                let list_scroll = self.playlists.read(cx).list_scroll().clone();
+                PageContent::framed("collection-body", &list_scroll).child(self.playlists.clone())
+            }
+            .into_any_element(),
             _ => PageContent::new("collection-body", &self.scroll_handle)
                 .children(body(tab, signed_in, &overview, card_layout, cx))
                 .into_any_element(),

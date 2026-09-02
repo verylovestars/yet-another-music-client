@@ -251,7 +251,7 @@ impl Render for Playlist {
             return PageContainer::new()
                 .child(self.header(title))
                 .child(
-                    PageContent::framed("playlist-body").child(
+                    PageContent::framed("playlist-body", &self.scroll).child(
                         v_flex()
                             .size_full()
                             .px(BODY_PADDING_X)
@@ -296,7 +296,7 @@ impl Render for Playlist {
         PageContainer::new()
             .child(self.header(title))
             .child(
-                PageContent::framed("playlist-body").child(
+                PageContent::framed("playlist-body", &self.scroll).child(
                     v_virtual_list(cx.entity(), "playlist-tracks", sizes, {
                         let visible = Rc::clone(&visible);
                         let detail = Rc::clone(&detail);

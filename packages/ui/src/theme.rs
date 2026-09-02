@@ -223,6 +223,14 @@ pub struct Tokens {
     /// ground already darker than it is, where it does almost nothing and is
     /// not meant to.
     pub menu_shadow: Hsla,
+    /// The scrollbar thumb, and the same thumb under the pointer (design §13).
+    ///
+    /// Themed: a thumb is drawn over `bg_surface`, so it is black at an alpha
+    /// in light and white at the same alpha in dark. Not `toggle_off`, whose
+    /// alphas happen to be close — that token is a switch's off state, and a
+    /// thumb that borrowed it would move the day the switch was retuned.
+    pub scrollbar_thumb: Hsla,
+    pub scrollbar_thumb_hover: Hsla,
     pub surface_raise: Hsla,
     pub chip_surface: Hsla,
     pub toggle_off: Hsla,
@@ -255,6 +263,8 @@ impl Tokens {
             card_control: rgba(0x1A1A1AE6).into(),
             card_control_open: rgb(0x1A1A1A).into(),
             menu_shadow: rgba(0x00000033).into(),
+            scrollbar_thumb: rgba(0x00000033).into(),
+            scrollbar_thumb_hover: rgba(0x00000059).into(),
             surface_raise: rgba(0x00000014).into(),
             chip_surface: rgba(0xFFFFFF99).into(),
             toggle_off: rgba(0x00000026).into(),
@@ -287,6 +297,8 @@ impl Tokens {
             card_control: rgba(0x1A1A1AE6).into(),
             card_control_open: rgb(0x1A1A1A).into(),
             menu_shadow: rgba(0x00000033).into(),
+            scrollbar_thumb: rgba(0xFFFFFF33).into(),
+            scrollbar_thumb_hover: rgba(0xFFFFFF59).into(),
             surface_raise: rgba(0xFFFFFF1A).into(),
             chip_surface: rgba(0x00000059).into(),
             toggle_off: rgba(0xFFFFFF29).into(),
@@ -369,6 +381,8 @@ mod tests {
             (light.hover_overlay, dark.hover_overlay),
             (light.cover_placeholder, dark.cover_placeholder),
             (light.surface_raise, dark.surface_raise),
+            (light.scrollbar_thumb, dark.scrollbar_thumb),
+            (light.scrollbar_thumb_hover, dark.scrollbar_thumb_hover),
             (light.chip_surface, dark.chip_surface),
             (light.toggle_off, dark.toggle_off),
             (light.hero_a, dark.hero_a),

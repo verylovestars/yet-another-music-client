@@ -105,6 +105,13 @@ impl CollectionPlaylists {
         }
     }
 
+    /// The windowed grid's handle, for the frame around this view: the frame
+    /// draws the scrollbar and the return-to-top control from it, and tracks
+    /// nothing with it.
+    pub fn list_scroll(&self) -> &VirtualListScrollHandle {
+        &self.list_scroll
+    }
+
     /// Send both bodies back to the top.
     ///
     /// Called by `Collection` on a tab switch and on a session change, which are

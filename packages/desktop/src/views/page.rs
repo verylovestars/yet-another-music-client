@@ -65,13 +65,17 @@ pub fn crumb_page<V: 'static>(
 /// Collection's windowed track list, which was its last caller. The three
 /// unbuilt Collection tabs each bring a windowed grid of their own, and the one
 /// that lands first re-adds it in two lines.
+///
+/// Takes the windowed child's handle for the frame's scrollbar and return-to-top
+/// control; the frame tracks nothing with it.
 pub fn windowed_crumb_page<V: 'static>(
     header: PageHeader,
     id: &'static str,
+    scroll_handle: &ScrollHandle,
     cx: &mut Context<V>,
     windowed: impl FnOnce(&mut Context<V>) -> AnyElement,
 ) -> impl IntoElement {
     PageContainer::new()
         .child(header)
-        .child(PageContent::framed(id).child(windowed(cx)))
+        .child(PageContent::framed(id, scroll_handle).child(windowed(cx)))
 }

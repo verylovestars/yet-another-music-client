@@ -187,7 +187,7 @@ pub(super) fn albums_page(
         return PageContainer::new()
             .child(header)
             .child(
-                PageContent::framed("collection-body").child(
+                PageContent::framed("collection-body", &grid.list_scroll).child(
                     v_virtual_list(
                         cx.entity(),
                         "collection-albums",

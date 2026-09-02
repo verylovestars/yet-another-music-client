@@ -118,7 +118,8 @@ impl ThemeVm {
     /// `gpui_component`'s own palette follows ours rather than the other way
     /// round; its `ThemeMode` has two variants and could not express `System`.
     fn apply(&mut self, cx: &mut App) {
-        ui::theme::publish_tokens(self.tokens(), cx);
+        let tokens = self.tokens();
+        ui::theme::publish_tokens(tokens, cx);
 
         gpui_component::Theme::change(
             if self.appearance.is_dark() {
@@ -129,6 +130,15 @@ impl ThemeVm {
             None,
             cx,
         );
+
+        // After `change`, not before: `change` re-applies the library's own
+        // palette for the mode, and would put its default thumb back over ours.
+        // The scrollbar is the library's element, so the design's thumb colours
+        // (design §13) reach it only through the library's theme.
+        let theme = gpui_component::Theme::global_mut(cx);
+        theme.scrollbar = tokens.transparent;
+        theme.scrollbar_thumb = tokens.scrollbar_thumb;
+        theme.scrollbar_thumb_hover = tokens.scrollbar_thumb_hover;
     }
 }
 

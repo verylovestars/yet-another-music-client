@@ -4783,7 +4783,7 @@ async fn the_results_body_installs_no_scroll_container_of_its_own(cx: &mut TestA
         );
     });
     assert!(
-        !ui::PageContent::framed("search-body").scrolls_itself(),
+        !ui::PageContent::framed("search-body", &gpui::ScrollHandle::new()).scrolls_itself(),
         "the framing form grew a scroller of its own"
     );
 }

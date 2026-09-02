@@ -45,6 +45,8 @@ Themed values are `light / dark`. Single values are theme-independent.
 | `hero-a` | `#FFE6A0` | `#4A3F14` |
 | `hero-b` | `#F3F1EC` | `#1C1B19` |
 | `transparent` | `#00000000` | — same |
+| `scrollbar-thumb` | `#00000033` | `#FFFFFF33` |
+| `scrollbar-thumb-hover` | `#00000059` | `#FFFFFF59` |
 
 `like-active` is the liked state of the like control and nothing else — it is not a general
 "error" or "attention" red, and no other surface draws it.
@@ -568,3 +570,30 @@ SVG to an alpha mask and a stroked lucide outline would paint nothing.
 The spinner is a third file, `loader-arc`: the §12.2 ring drawn as a filled annulus sector —
 270° of a ring whose inner radius is 0.8 of its outer — rotated by an animation rather than
 by redrawing it.
+
+---
+
+## 13. Scroll affordances
+
+Source: `ScrollToTop` component (`UbeiB`) and `Screen - Liked (Scrolled)` (`Zd9CE`), which shows
+the Liked list one screen down with the thumb (`zSEUR`) and the button (`To Top`, `KkZWB`) placed.
+
+Every `Scroll Area` — the scrolling column and the frame around a windowed list alike — carries
+two overlays. Neither is in the column's flow; both are absolutely positioned over it, so §4's
+gap and padding hold.
+
+**Scrollbar.** Vertical, at the content card's right edge — *outside* the 21 inset, which is why a
+windowed list carries the padding itself. Track transparent. Thumb 6 wide, radius 3, inset 4 from
+the edge, `scrollbar-thumb`; `scrollbar-thumb-hover` under the pointer. Length and position follow
+the offset. Nothing is drawn when the content fits. Whether it stays or fades after idle is the
+OS's "show scroll bars" preference, not the design's.
+
+**ScrollToTop.** 40×40, radius 20, fill `bg-surface`, 1px `border-hairline` inner, shadow
+`#00000033` at (0, 10) blur 28 — the context menu's shadow, §`Board - Context Menus`. Icon
+`arrow-up` 18×18 in `text-primary`. Hover: fill `bg-sunken`, flat. Placed `space-l` from the
+scroll area's right and bottom edges, over the row inset.
+
+Visibility rule: present exactly when the body has scrolled **at least one viewport height** from
+the top, absent otherwise. A click returns the body to the top; the header never moved, being a
+sibling of the scroll area (§3).
+
