@@ -1,10 +1,10 @@
 ## 1. `packages/ui` — the glyph
 
-- [ ] 1.1 Add `"shuffle_xs": "shuffle"` to `SPRITE_ICONS` in `tools/icons/extract.py` beside
+- [x] 1.1 Add `"shuffle_xs": "shuffle"` to `SPRITE_ICONS` in `tools/icons/extract.py` beside
       `repeat_xs`, run `python3 tools/icons/extract.py`, and verify `packages/ui/assets/icons/shuffle.svg`
       appears as a single filled `evenodd` path with no `<clipPath>`, and that a second run leaves
       `git status` clean.
-- [ ] 1.2 Add `AppIcon::Shuffle` in all three places `packages/ui/src/icon.rs`'s tests require —
+- [x] 1.2 Add `AppIcon::Shuffle` in all three places `packages/ui/src/icon.rs`'s tests require —
       the enum, `ALL`, and `path()` → `"icons/shuffle.svg"`. Verify `cargo test -p ui`
       (`every_icon_resolves_to_an_embedded_file`, `no_two_icons_share_a_file`,
       `every_embedded_file_has_a_name` all green).

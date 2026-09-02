@@ -32,6 +32,7 @@ SPRITE_ICONS = {
     "arrowRight_xxs": "arrow-right",
     "search_xs": "search",
     "repeat_xs": "repeat",
+    "shuffle_xs": "shuffle",
     "volume_xs": "volume-2",
     "playQueue_xs": "list-music",
     "arrowDown_xs": "chevron-down",
