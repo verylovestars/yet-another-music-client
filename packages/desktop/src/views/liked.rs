@@ -405,7 +405,7 @@ impl Render for Liked {
                 &self.list_scroll,
                 cx,
                 move |cx: &mut Context<Self>| {
-                    v_virtual_list(
+                    let mut list = v_virtual_list(
                         cx.entity(),
                         "liked-tracks",
                         sizes,
@@ -455,8 +455,20 @@ impl Render for Liked {
                     // card rather than inside the inset.
                     .px(BODY_PADDING_X)
                     .pb(BODY_PADDING_BOTTOM)
-                    .track_scroll(&list_scroll)
-                    .into_any_element()
+                    .track_scroll(&list_scroll);
+
+                    // Vertical only. `v_virtual_list` installs `overflow_scroll`
+                    // on *both* axes and measures item 0 at min-content width
+                    // (`virtual_list.rs:365`, `:310`) to size its content — and
+                    // the header item's min-content is the field plus every
+                    // `flex_none` chip, wider than a narrow window. Left as is,
+                    // a horizontal wheel over the chips dragged the whole list
+                    // sideways by that excess. There is no fluent setter for one
+                    // axis of an existing refinement, so it is written directly,
+                    // as the Home rail writes `restrict_scroll_to_axis`.
+                    list.style().overflow.x = Some(gpui::Overflow::Hidden);
+
+                    list.into_any_element()
                 },
             )
             .into_any_element();
@@ -537,18 +549,22 @@ const ALL_GENRES: &str = "Всё";
 
 /// The design's Genre Chips (`Jl2FO`), drawn only when there is a genre to name.
 ///
-/// `min_w_0().overflow_hidden()` behind `flex_none` chips: a pathological title
-/// clips inside the row rather than pushing the Filter Row past the content
-/// card. The cap is a count rather than a measurement, for the reason
-/// [`crate::model::GENRE_CHIP_CAP`] records.
+/// `min_w_0()` behind `flex_none` chips, and the row scrolls **itself** along
+/// x: on a window too narrow for every chip the overflow clips inside the row
+/// rather than pushing the Filter Row past the content card, and a horizontal
+/// wheel over the row brings the clipped chips in — the same shape as the Home
+/// rail. `restrict_scroll_to_axis`, for the reason the rail records: without
+/// it GPUI turns a vertical notch over the row into sideways travel, and the
+/// list beneath scrolls too. The cap is a count rather than a measurement, for
+/// the reason [`crate::model::GENRE_CHIP_CAP`] records.
 fn genre_row(
     chips: &Rc<[GenreChip]>,
     selected: Option<&str>,
     cx: &mut Context<Liked>,
 ) -> impl IntoElement {
     let mut row = h_flex()
+        .id("genre-chips")
         .min_w_0()
-        .overflow_hidden()
         .h(CHIP_ROW_HEIGHT)
         .items_center()
         .gap(theme::SPACE_XS)
@@ -578,7 +594,8 @@ fn genre_row(
         );
     }
 
-    row
+    row.style().restrict_scroll_to_axis = Some(true);
+    row.overflow_x_scroll()
 }
 
 /// The hero and the filter row, plus whatever else item 0 is carrying.
