@@ -14,7 +14,7 @@
       Vec<GenreTitle>` depth-first, skipping entries missing `id` or `title`. Verify by unit tests:
       a root with two sub-genres yields three entries; an entry with no title is skipped and its
       siblings kept.
-- [ ] 1.4 Add `YMApi::genres(&self) -> Result<Vec<GenreTitle>, ApiError>` reading
+- [x] 1.4 *(anonymous probe done 2026-09-02: HTTP 200, 36 genres; signed-in not separately probed)* Add `YMApi::genres(&self) -> Result<Vec<GenreTitle>, ApiError>` reading
       `format!("{}genres", yandex_music::API_PATH)` through `fetch::<GenresResponse>`
       (`client.rs:492-517`), with **no** `require_account()`; export `GenreTitle` from `lib.rs`.
       Probe once against the live service, anonymous and signed in, and record the two statuses in

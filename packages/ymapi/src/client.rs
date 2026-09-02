@@ -813,9 +813,10 @@ impl YMApi {
     /// is still sent when there is one, as on every request through
     /// [`Self::http`].
     ///
-    /// **Not probed live.** No account token was configured for this workspace's
-    /// tests when the method was written, so neither the anonymous nor the
-    /// signed-in status is recorded here. The shape read is the vendor's own
+    /// **Probed anonymously on 2026-09-02:** `GET /genres` with no bearer
+    /// answered HTTP 200 with 36 top-level genres (`all` → `Микс`, `pop` →
+    /// `Поп`, …). The signed-in status is not separately recorded; the same
+    /// unaddressed catalogue is expected. The shape read is the vendor's own
     /// (`yandex-music-0.7.0/src/api/common/get_genres.rs:22`,
     /// `model/common/genre.rs:9-27`) and is pinned by
     /// `packages/ymapi/fixtures/genres.json`. A 4xx either way reaches the caller

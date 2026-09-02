@@ -134,7 +134,7 @@ GUI was not run for this change.
 - [ ] 6.5 Force a failure (airplane mode), confirm the failure body, the retry, and that back still
       works; then sign out with the screen open and confirm the invitation replaces the list with no
       row from the previous account left behind.
-- [ ] 6.6 Confirm the `Треки` tab on the Collection route still behaves exactly as it did before this
+- [x] 6.6 *(moot: `collection-overview-tab` removed the `Треки` tab)* Confirm the `Треки` tab on the Collection route still behaves exactly as it did before this
       change, since `collection-overview-tab` has not yet removed it. The headless suite covers the
       behaviour half — every Collection test moved to the shared `LikedVm` and passes unchanged — so
       what is left open here is the pixel half.
