@@ -23,12 +23,31 @@ pub struct Queue {
     /// The order `ids` was in when the queue was adopted, kept while the
     /// upcoming entries are shuffled and `None` otherwise.
     ///
-    /// The invariant: `ids` and `original` are permutations of one another that
-    /// share the prefix `[0..=index]`, so the index means the same position in
-    /// both and the round trip needs no search. That is what keeps a list
-    /// holding the same id twice from jumping backwards to the first
-    /// occurrence when the order is put back.
-    original: Option<Rc<[String]>>,
+    /// The invariant: `original.positions[i]` is where `ids[i]` sits in
+    /// `original.ids`, for every `i`, at every moment — not only at the instant
+    /// of the shuffle. So [`Queue::restore_order`] puts the queue back at
+    /// `positions[index]`, wherever the index has wandered to in between: an
+    /// advance, a wrap under [`RepeatMode::All`], a step back, a click in the
+    /// panel, an insertion. The map is positional, so a list holding the same
+    /// id twice restores to *its* occurrence rather than to the first match an
+    /// id search would find.
+    original: Option<AdoptedOrder>,
+}
+
+/// The order a queue was adopted in, plus where each live entry came from.
+///
+/// Kept as one value rather than two fields on [`Queue`] because the two are
+/// one fact: a list and a bijection onto its positions. `positions` always has
+/// the length of the live `ids` and holds each index of `ids` exactly once, and
+/// every method that changes one changes the other in the same statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AdoptedOrder {
+    /// The ids in the order the queue was adopted in.
+    ids: Rc<[String]>,
+    /// `positions[i]` is the index in [`AdoptedOrder::ids`] of the entry that
+    /// the live queue holds at `i` — the permutation map, live order to
+    /// adopted order.
+    positions: Vec<usize>,
 }
 
 impl Queue {
@@ -133,14 +152,26 @@ impl Queue {
         ids.insert(at, id.clone());
         self.ids = Rc::from(ids);
 
-        // The same id at the same position in the remembered order: the two
-        // share the prefix `[0..=index]`, so `index + 1` means the same place
-        // in both. Dropping the memory instead would make the shuffle control
-        // silently stop working after an unrelated menu action.
-        if let Some(original) = &self.original {
-            let mut ids = original.to_vec();
-            ids.insert(at, id);
-            self.original = Some(Rc::from(ids));
+        // Into the remembered order too, immediately after the entry that is
+        // playing *there* — `positions[index] + 1`, which is not `index + 1`
+        // once the queue has been shuffled and walked. Dropping the memory
+        // instead would make the shuffle control silently stop working after
+        // an unrelated menu action.
+        if let Some(order) = &mut self.original {
+            let into = order.positions[self.index] + 1;
+
+            let mut ids = order.ids.to_vec();
+            ids.insert(into, id);
+            order.ids = Rc::from(ids);
+
+            // Everything that sat at or after the hole moved up one, and the
+            // new live entry at `at` is the entry now at `into`.
+            for position in &mut order.positions {
+                if *position >= into {
+                    *position += 1;
+                }
+            }
+            order.positions.insert(at, into);
         }
 
         true
@@ -170,12 +201,22 @@ impl Queue {
         queue.splice(at..at, inserted.iter().cloned());
         self.ids = Rc::from(queue);
 
-        // Spliced into the remembered order too, at the same place and in the
-        // same order — see [`Queue::insert_next`].
-        if let Some(original) = &self.original {
-            let mut ids = original.to_vec();
-            ids.splice(at..at, inserted);
-            self.original = Some(Rc::from(ids));
+        // Spliced into the remembered order too, in the same order, after the
+        // entry that is playing there — see [`Queue::insert_next`].
+        if let Some(order) = &mut self.original {
+            let into = order.positions[self.index] + 1;
+            let count = inserted.len();
+
+            let mut ids = order.ids.to_vec();
+            ids.splice(into..into, inserted);
+            order.ids = Rc::from(ids);
+
+            for position in &mut order.positions {
+                if *position >= into {
+                    *position += count;
+                }
+            }
+            order.positions.splice(at..at, into..into + count);
         }
 
         true
@@ -188,44 +229,90 @@ impl Queue {
     /// keeps playing at the same index and the back arrow still walks the
     /// history the user actually heard. Shuffle changes what is *coming*.
     ///
-    /// The memory is recorded only when there is none: two shuffles in a row do
-    /// not stack, so `original` is always "the order this queue was adopted
-    /// in" and [`Queue::restore_order`] always undoes the whole of it.
+    /// The permutation map moves with the ids: the same positions are permuted
+    /// in `original.positions`, so the invariant "`positions[i]` is where
+    /// `ids[i]` sits in the adopted order" survives this call.
     ///
-    /// An empty queue, or one at its last entry, has nothing to permute — but
-    /// the memory is still taken, so the queue reports [`Queue::is_shuffled`]
-    /// and a later restore is well defined.
+    /// The adopted order is recorded only when there is none, so it is always
+    /// "the order this queue was adopted in" however many times the mode is
+    /// turned on. A second shuffle **composes**: it permutes what is coming
+    /// again and updates the map, rather than forgetting the order to go back
+    /// to — which is what makes shuffle → advance → off → on a queue that can
+    /// still be restored.
+    ///
+    /// An empty queue records nothing: there is no entry for a map to be about,
+    /// and reporting [`Queue::is_shuffled`] for a queue that holds nothing
+    /// would make [`Queue::restore_order`] claim work it did not do. A queue at
+    /// its last entry has nothing to permute but is still recorded, because a
+    /// wrap under [`RepeatMode::All`] moves the index back into a queue that
+    /// must then restore.
     ///
     /// The randomness arrives as a seed rather than being read from the clock
     /// here, so this stays a pure function a test can pin.
     pub fn shuffle_upcoming(&mut self, seed: u64) {
-        if self.original.is_none() {
-            self.original = Some(Rc::clone(&self.ids));
-        }
-
-        let after = self.index.saturating_add(1).min(self.ids.len());
-        let upcoming = self.ids.get(after..).unwrap_or_default();
-        if upcoming.len() < 2 {
+        if self.ids.is_empty() {
             return;
         }
 
+        if self.original.is_none() {
+            self.original = Some(AdoptedOrder {
+                ids: Rc::clone(&self.ids),
+                positions: (0..self.ids.len()).collect(),
+            });
+        }
+
+        let after = self.index.saturating_add(1).min(self.ids.len());
+        let count = self.ids.len() - after;
+        if count < 2 {
+            return;
+        }
+
+        let Some(order) = self.original.as_mut() else {
+            return;
+        };
+
+        // Permute *offsets* rather than the ids, so the same permutation can be
+        // applied to the ids and to the map in one pass. Applying `shuffled`
+        // twice, once to each, would give two different orders and break the
+        // invariant silently.
+        let permutation = crate::model::shuffled(&(0..count).collect::<Vec<usize>>(), seed);
+
         let mut ids = self.ids[..after].to_vec();
-        ids.extend(crate::model::shuffled(upcoming, seed));
+        let mut positions = order.positions[..after].to_vec();
+        for offset in permutation {
+            ids.push(self.ids[after + offset].clone());
+            positions.push(order.positions[after + offset]);
+        }
+
         self.ids = Rc::from(ids);
+        order.positions = positions;
     }
 
     /// Put the remembered order back, reporting whether there was one.
     ///
-    /// The index is left alone: both orders share the prefix `[0..=index]`, so
-    /// the entry that is playing is still the entry at that index.
+    /// The index moves to `positions[index]` — where the entry that is playing
+    /// sits in the adopted order. That is the whole point of the map: the index
+    /// may have walked anywhere since the shuffle (forward, a wrap under
+    /// [`RepeatMode::All`], back, a click in the panel), and the entry that is
+    /// playing must still be the current entry afterwards. Being positional, it
+    /// is exact for a list holding the same id twice, where a search for the
+    /// current id would jump to the first occurrence.
     pub fn restore_order(&mut self) -> bool {
-        match self.original.take() {
-            Some(ids) => {
-                self.ids = ids;
-                true
-            }
-            None => false,
-        }
+        let Some(order) = self.original.take() else {
+            return false;
+        };
+
+        // `positions` has the length of `ids` and the index is in range
+        // whenever the queue is non-empty, so the fallback is unreachable; it
+        // is a clamp rather than a panic because a panic here would take the
+        // whole player down over a reordering.
+        self.index = order
+            .positions
+            .get(self.index)
+            .copied()
+            .unwrap_or(self.index);
+        self.ids = order.ids;
+        true
     }
 
     /// Whether this queue is holding an order to go back to.
@@ -576,15 +663,17 @@ mod tests {
         assert_eq!(queue.upcoming(), ["x", "2", "3", "4", "5", "6", "7"]);
     }
 
-    /// Nothing to permute is not nothing to remember: the queue is still
-    /// shuffled, so turning the mode off is well defined.
+    /// An empty queue holds nothing for a map to be about, so it records
+    /// nothing and reports no order to go back to. The last entry has nothing
+    /// to permute but is still recorded: a wrap under `RepeatMode::All` moves
+    /// the index back into a queue that must then restore.
     #[test]
-    fn shuffling_an_empty_queue_or_the_last_entry_changes_nothing_and_still_restores() {
+    fn shuffling_an_empty_queue_remembers_nothing_and_the_last_entry_still_restores() {
         let mut empty = Queue::default();
         empty.shuffle_upcoming(2);
         assert!(empty.is_empty());
-        assert!(empty.is_shuffled());
-        assert!(empty.restore_order());
+        assert!(!empty.is_shuffled());
+        assert!(!empty.restore_order());
         assert!(empty.is_empty());
 
         let mut last = Queue::new(ids(3), 2).expect("index 2 of three exists");
@@ -596,9 +685,9 @@ mod tests {
         assert_eq!(last.index(), 2);
     }
 
-    /// The reason the prefix is kept rather than the current id searched for:
-    /// a list may hold the same id twice, and restoring by id would silently
-    /// jump the queue back to the first occurrence.
+    /// The reason the restore is positional rather than an id search: a list
+    /// may hold the same id twice, and restoring by id would silently jump the
+    /// queue back to the first occurrence.
     #[test]
     fn duplicate_ids_restore_to_the_same_position() {
         let input: Rc<[String]> = Rc::from([
@@ -618,6 +707,198 @@ mod tests {
         assert_eq!(queue.ids.to_vec(), input.to_vec());
         assert_eq!(queue.index(), 2, "the restore moved to the first `a`");
         assert_eq!(queue.upcoming(), ["c", "d", "e"]);
+    }
+
+    /// The claim the permutation map exists for: the index moves after the
+    /// shuffle, and the restore still lands on the entry that is playing.
+    #[test]
+    fn restoring_after_advancing_lands_on_the_track_that_is_playing() {
+        let input = ids(16);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("index 0 of sixteen exists");
+
+        queue.shuffle_upcoming(0xBEEF);
+        for step in 1..=3 {
+            assert!(queue.go_to(step).is_some(), "the advance ran off the queue");
+        }
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(
+            queue.index(),
+            input.iter().position(|id| *id == playing).expect("in the list"),
+            "the restore landed somewhere other than the playing entry"
+        );
+        assert_eq!(queue.upcoming(), &input[queue.index() + 1..]);
+    }
+
+    /// The same claim after the wrap `RepeatMode::All` performs: the index goes
+    /// back to 0 and then forward again through the shuffled order.
+    #[test]
+    fn restoring_after_a_repeat_wrap_lands_on_the_track_that_is_playing() {
+        let input = ids(8);
+        let mut queue = Queue::new(Rc::clone(&input), 2).expect("index 2 of eight exists");
+
+        queue.shuffle_upcoming(0xC0FFEE);
+        queue.go_to(7);
+        assert_eq!(queue.next_index(RepeatMode::All), Some(0), "no wrap to take");
+        queue.go_to(0);
+        queue.go_to(4);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(queue.upcoming(), &input[queue.index() + 1..]);
+    }
+
+    /// Backwards moves the index too, and the back arrow is the one direction
+    /// the shared-prefix reading got right by accident.
+    #[test]
+    fn restoring_after_stepping_back_lands_on_the_track_that_is_playing() {
+        let input = ids(12);
+        let mut queue = Queue::new(Rc::clone(&input), 1).expect("index 1 of twelve exists");
+
+        queue.shuffle_upcoming(5);
+        queue.go_to(6);
+        let back = queue.previous_index().expect("something behind the sixth");
+        queue.go_to(back);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(queue.upcoming(), &input[queue.index() + 1..]);
+    }
+
+    /// Positional, not by id: the queue lands on the occurrence it was on, even
+    /// when an identical id sits earlier in the adopted order.
+    #[test]
+    fn restoring_after_advancing_onto_a_duplicate_keeps_that_occurrence() {
+        let input: Rc<[String]> = Rc::from([
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "a".to_string(),
+            "d".to_string(),
+            "e".to_string(),
+        ]);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("a queue of six");
+
+        queue.shuffle_upcoming(17);
+        // Walk to whichever position now holds the *second* `a` — the entry the
+        // adopted order keeps at index 3.
+        let landing = (1..queue.len())
+            .find(|position| queue.ids[*position] == "a")
+            .expect("the duplicate is still queued");
+        queue.go_to(landing);
+        assert_eq!(queue.current_id(), Some("a"));
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.index(), 3, "the restore jumped to the first `a`");
+        assert_eq!(queue.upcoming(), ["d", "e"]);
+    }
+
+    /// Shuffle, walk, restore, shuffle again: the second press is a working
+    /// control, not a no-op, and it can be undone in its turn.
+    #[test]
+    fn a_shuffle_after_a_restore_works_again() {
+        let input = ids(16);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("index 0 of sixteen exists");
+
+        queue.shuffle_upcoming(0xAB);
+        queue.go_to(4);
+        assert!(queue.restore_order());
+
+        let restored = queue.index();
+        queue.shuffle_upcoming(0xCD);
+
+        assert!(queue.is_shuffled());
+        assert_ne!(
+            queue.upcoming(),
+            &input[restored + 1..],
+            "the second shuffle left the order alone"
+        );
+
+        queue.go_to(restored + 2);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+    }
+
+    /// A shuffle on top of a shuffled queue composes: what is coming is
+    /// permuted again, and the order to go back to is still the adopted one.
+    #[test]
+    fn a_second_shuffle_after_advancing_still_restores_the_adopted_order() {
+        let input = ids(16);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("index 0 of sixteen exists");
+
+        queue.shuffle_upcoming(2);
+        queue.go_to(5);
+        queue.shuffle_upcoming(9);
+        queue.go_to(9);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.ids.to_vec(), input.to_vec());
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(queue.upcoming(), &input[queue.index() + 1..]);
+    }
+
+    /// «Слушать далее» after the queue has moved: the inserted track lands next
+    /// in the live order *and* next in the adopted one, so the restore keeps it
+    /// there rather than dropping it somewhere the user never asked for.
+    #[test]
+    fn a_track_queued_next_after_advancing_survives_the_restore() {
+        let input = ids(16);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("index 0 of sixteen exists");
+
+        queue.shuffle_upcoming(31);
+        queue.go_to(6);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+        assert!(queue.insert_next("x".to_string()));
+        assert_eq!(queue.upcoming().first().map(String::as_str), Some("x"));
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(queue.upcoming().first().map(String::as_str), Some("x"));
+        assert_eq!(queue.len(), input.len() + 1);
+
+        let mut sorted = queue.ids.to_vec();
+        sorted.sort();
+        let mut expected = input.to_vec();
+        expected.push("x".to_string());
+        expected.sort();
+        assert_eq!(sorted, expected, "the round trip lost or invented an id");
+    }
+
+    /// The list form of the same claim, and the one that would come back
+    /// reversed if the splice tracked no offset.
+    #[test]
+    fn a_list_queued_next_after_advancing_survives_the_restore() {
+        let input = ids(16);
+        let mut queue = Queue::new(Rc::clone(&input), 0).expect("index 0 of sixteen exists");
+
+        queue.shuffle_upcoming(41);
+        queue.go_to(3);
+        let playing = queue.current_id().map(str::to_string).expect("an entry");
+        assert!(queue.insert_next_all(["x".to_string(), "y".to_string()]));
+
+        assert!(queue.restore_order());
+
+        assert_eq!(queue.current_id(), Some(playing.as_str()));
+        assert_eq!(queue.upcoming()[..2], ["x".to_string(), "y".to_string()]);
+        assert_eq!(queue.len(), input.len() + 2);
     }
 
     #[test]

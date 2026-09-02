@@ -45,8 +45,16 @@ track it happens to hold.
 - **WHEN** the queue has been shuffled by the mode and the shuffle command is activated again
 - **THEN** the queue holds its entries in the order it was adopted in
 - **AND** the track that is playing is still the current entry and keeps playing
+- **AND** that holds however the current entry moved while the mode was on — the forward arrow, the
+  end-of-track advance, a wrap under repeat, the back arrow, a click in the queue panel, a track
+  queued to play next — because the queue tracks where each of its entries sits in the order it was
+  adopted in rather than assuming the index means the same thing in both
+- **AND** the entries after it are the adopted order's own entries after it
 - **AND** the round trip loses, duplicates and invents no id, even when the list holds the same id
-  more than once
+  more than once, where the current entry is the occurrence that was playing and not an earlier one
+  carrying the same id
+- **AND** turning the mode on again afterwards randomises what is coming again, and can be turned
+  off again in its turn
 
 #### Scenario: A new list started while the mode is on
 

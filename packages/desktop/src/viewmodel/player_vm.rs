@@ -116,6 +116,15 @@ pub struct PlayerVm {
     /// queue does not survive a restart for a remembered mode to apply to, and
     /// `repeat` does not persist either.
     shuffle: bool,
+    /// A pinned seed for the permutation, or the clock when there is none.
+    ///
+    /// `None` in every production path — [`Self::set_shuffle_seed_for_test`] is
+    /// the only writer and it is test-only. It exists because a shuffle
+    /// asserted against `seed_from_clock` is a coin toss: "the order came back
+    /// different" is true with probability `1 - 1/n!`, which is a test that
+    /// fails for nobody's bug once a year. Pinning the seed makes those
+    /// assertions facts.
+    shuffle_seed: Option<u64>,
     /// What plays next: ids and an index, so a list activated before its
     /// metadata arrives still has a queue.
     queue: Queue,
@@ -167,6 +176,7 @@ impl PlayerVm {
             volume: DEFAULT_VOLUME,
             repeat: RepeatMode::default(),
             shuffle: false,
+            shuffle_seed: None,
             queue: Queue::default(),
             queue_tracks: Rc::from([]),
             queue_requested: 0,
@@ -217,6 +227,19 @@ impl PlayerVm {
 
     pub fn shuffle(&self) -> bool {
         self.shuffle
+    }
+
+    /// The seed the next permutation runs on: the pinned one if a test set it,
+    /// the clock otherwise. The one line of this feature the clock enters.
+    fn shuffle_seed(&self) -> u64 {
+        self.shuffle_seed.unwrap_or_else(seed_from_clock)
+    }
+
+    /// Test-only. Pins every permutation this player makes — the mode's, and
+    /// the one-shot's — so an order can be asserted rather than sampled.
+    #[cfg(test)]
+    pub fn set_shuffle_seed_for_test(&mut self, seed: u64) {
+        self.shuffle_seed = Some(seed);
     }
 
     /// The tracks queued after the current one, as far as their metadata is
@@ -476,7 +499,7 @@ impl PlayerVm {
     /// the caller is a list that may still be loading its ids, and starting
     /// nothing is correct.
     pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
-        let Some(queue) = Queue::new(shuffled(&ids, seed_from_clock()).into(), 0) else {
+        let Some(queue) = Queue::new(shuffled(&ids, self.shuffle_seed()).into(), 0) else {
             return;
         };
 
@@ -499,7 +522,7 @@ impl PlayerVm {
         // asked to start does not move — `shuffle_upcoming` keeps the prefix —
         // so `play_queue(ids, 4)` still plays the row the user clicked.
         if self.shuffle {
-            self.queue.shuffle_upcoming(seed_from_clock());
+            self.queue.shuffle_upcoming(self.shuffle_seed());
         }
     }
 
@@ -657,7 +680,10 @@ impl PlayerVm {
     /// Nothing is resolved, activated, sought or stopped — the track that is
     /// playing keeps playing, from the position it had, because
     /// [`Queue::shuffle_upcoming`] leaves the current entry and its history
-    /// where they are. With an empty queue this is the flag and nothing else.
+    /// where they are, and [`Queue::restore_order`] puts the queue back at
+    /// whatever is playing then however far the index has moved. With an empty
+    /// queue this is the flag and nothing else: no order to permute, no cache
+    /// to drop, and no page of an empty `upcoming()` to fetch.
     ///
     /// The panel's page cache is dropped and refetched-if-open for the reason
     /// [`Self::play_next_all`] drops it: it is a page of `upcoming()` for an
@@ -665,8 +691,13 @@ impl PlayerVm {
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
         self.shuffle = !self.shuffle;
 
+        if self.queue.is_empty() {
+            cx.notify();
+            return;
+        }
+
         if self.shuffle {
-            self.queue.shuffle_upcoming(seed_from_clock());
+            self.queue.shuffle_upcoming(self.shuffle_seed());
         } else {
             self.queue.restore_order();
         }

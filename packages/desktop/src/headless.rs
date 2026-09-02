@@ -5976,6 +5976,22 @@ async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mu
     });
 }
 
+/// A seed for every permutation the player under test makes.
+///
+/// `seed_from_clock` would make "the order came back different" true with
+/// probability `1 - 1/n!` — a test that fails for nobody's bug, rarely enough
+/// that the failure is never reproduced. Pinning the seed turns those
+/// assertions into facts about a known permutation.
+const PINNED_SHUFFLE_SEED: u64 = 0x5EED_0F5A_1B2C_3D4E;
+
+fn pin_shuffle_seed(cx: &mut TestAppContext, player: &Entity<PlayerVm>) {
+    cx.update(|cx| {
+        player.update(cx, |player, _| {
+            player.set_shuffle_seed_for_test(PINNED_SHUFFLE_SEED)
+        })
+    });
+}
+
 /// The ids the design's list surfaces hand over, offered by the backend so
 /// every one of them resolves.
 fn offered_ids(backend: &FakeBackend, count: usize) -> Rc<[String]> {
@@ -6278,6 +6294,7 @@ async fn playing_a_long_list(
     Rc<[String]>,
 ) {
     let (player, engine, backend) = wired_player(cx);
+    pin_shuffle_seed(cx, &player);
     let ids = offered_ids(&backend, 32);
 
     cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
@@ -6373,12 +6390,79 @@ async fn turning_shuffle_off_restores_the_adopted_order_at_the_current_track(
     });
 }
 
+/// The claim the whole permutation map exists for: the index moves between the
+/// two presses, and the restore still lands on the track that is playing.
+///
+/// Toggling on and off in one update — the case above — only ever exercises the
+/// instant of the shuffle. Here the transport walks two entries into the
+/// shuffled order first, so the queue's index means nothing in the adopted
+/// order until the map translates it.
+#[gpui::test]
+async fn turning_shuffle_off_after_advancing_restores_the_order_at_the_track_playing(
+    cx: &mut TestAppContext,
+) {
+    let (player, _engine, backend, ids) = playing_a_long_list(cx).await;
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+    }
+
+    let playing = player
+        .read_with(cx, |player, _| {
+            player.track().map(|track| track.id.clone())
+        })
+        .expect("two steps into the shuffled order there is a track");
+    assert_eq!(
+        backend.asked().last(),
+        Some(&playing),
+        "the transport is not holding the entry it last resolved"
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    let at = ids
+        .iter()
+        .position(|id| *id == playing)
+        .expect("the entry playing came from the list");
+    player.read_with(cx, |player, _| {
+        assert!(!player.shuffle());
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.track().map(|track| track.id.clone()),
+            Some(playing.clone()),
+            "the restore moved the queue off the track that is playing"
+        );
+
+        let queued = player.queue_ids_for_test();
+        assert_eq!(
+            queued.first(),
+            Some(&playing),
+            "the queue's current entry is not the track the bar is holding"
+        );
+        assert_eq!(
+            queued,
+            ids[at..].to_vec(),
+            "the restore did not put the list order back at the entry playing"
+        );
+    });
+    assert_eq!(
+        backend.asked().last(),
+        Some(&playing),
+        "the round trip resolved a track"
+    );
+}
+
 /// The row the user clicked must never be random. Everything after it is.
 #[gpui::test]
 async fn a_list_started_while_shuffle_is_on_plays_the_row_that_was_clicked(
     cx: &mut TestAppContext,
 ) {
     let (player, _engine, backend) = wired_player(cx);
+    pin_shuffle_seed(cx, &player);
     let ids = offered_ids(&backend, 32);
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
@@ -6417,6 +6501,7 @@ async fn a_list_started_while_shuffle_is_on_plays_the_row_that_was_clicked(
 #[gpui::test]
 async fn the_transport_walks_the_shuffled_order_under_the_mode(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
+    pin_shuffle_seed(cx, &player);
     let ids = offered_ids(&backend, 6);
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
@@ -6477,6 +6562,7 @@ async fn the_transport_walks_the_shuffled_order_under_the_mode(cx: &mut TestAppC
 #[gpui::test]
 async fn the_queue_panel_refetches_after_the_mode_is_toggled(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
+    pin_shuffle_seed(cx, &player);
     let ids = offered_ids(&backend, 8);
 
     cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
@@ -6603,6 +6689,7 @@ async fn a_track_queued_next_survives_turning_shuffle_off(cx: &mut TestAppContex
 #[gpui::test]
 async fn the_one_shot_shuffle_is_unaffected_by_the_mode(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
+    pin_shuffle_seed(cx, &player);
     let ids = offered_ids(&backend, 16);
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));

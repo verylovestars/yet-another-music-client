@@ -116,3 +116,52 @@
       requirement intact, and record in that change's proposal that `player-shuffle-mode`
       supersedes the non-goal. Verify `openspec validate player-shuffle --strict` and
       `openspec validate player-shuffle-mode --strict`.
+
+## 7. Review fix — the restore follows the track that is playing
+
+Review of `3304e89` found the shared-prefix reading of §2 was true only at the instant of the
+shuffle: once the index moved (an advance, an end-of-track, a wrap under `RepeatMode::All`, the
+back arrow, a click in the panel), `restore_order` swapped the ids wholesale and left the index
+alone, so the current entry became an unrelated track while `PlayerVm::track` kept holding the one
+that was playing — and a re-shuffle after a restore had nothing to restore. Design §1–§3 now record
+the permutation map instead.
+
+- [x] 7.1 Replace `original: Option<Rc<[String]>>` with `original: Option<AdoptedOrder>` in
+      `packages/desktop/src/model/queue.rs` — the adopted ids plus `positions: Vec<usize>`, where
+      `positions[i]` is where `ids[i]` sits in the adopted order. Doc-comment the invariant as
+      holding *at every moment*, not only at the shuffle. Verify `cargo check -p desktop` and that
+      `Queue` still derives `Debug, Clone, Default, PartialEq, Eq`.
+- [x] 7.2 `shuffle_upcoming` permutes offsets once and applies the same permutation to `ids` and to
+      `positions`, so a second shuffle composes rather than forgetting the adopted order; an empty
+      queue records nothing (a queue holding nothing must not report `is_shuffled()`), the last
+      entry still records. `restore_order` moves the index to `positions[index]`. Verify
+      `cargo test -p desktop queue::`.
+- [x] 7.3 `insert_next` / `insert_next_all` splice into the adopted order at `positions[index] + 1`
+      — not `index + 1`, which is only the same number inside the vanished shared prefix — shift
+      every position at or after the hole, and give the new live entries the positions it opened.
+      Verify the existing insertion tests stay green unchanged.
+- [x] 7.4 Model tests, seeded with literal `u64`s:
+      `restoring_after_advancing_lands_on_the_track_that_is_playing`;
+      `restoring_after_a_repeat_wrap_lands_on_the_track_that_is_playing`;
+      `restoring_after_stepping_back_lands_on_the_track_that_is_playing`;
+      `restoring_after_advancing_onto_a_duplicate_keeps_that_occurrence`;
+      `a_shuffle_after_a_restore_works_again`;
+      `a_second_shuffle_after_advancing_still_restores_the_adopted_order`;
+      `a_track_queued_next_after_advancing_survives_the_restore`;
+      `a_list_queued_next_after_advancing_survives_the_restore`; and
+      `shuffling_an_empty_queue_remembers_nothing_and_the_last_entry_still_restores` replacing the
+      old empty-queue case. Verify `cargo test -p desktop queue::`.
+- [x] 7.5 `PlayerVm` gains `shuffle_seed: Option<u64>` and a `#[cfg(test)]`
+      `set_shuffle_seed_for_test`, read by one private `shuffle_seed()` that falls back to
+      `seed_from_clock()`; `toggle_shuffle`, `adopt_queue` and `play_queue_shuffled` all take their
+      seed from it. `toggle_shuffle` leaves after the flag when the queue is empty — no permutation,
+      no cache drop, no page of an empty `upcoming()`. Verify `cargo clippy -p desktop
+      --all-targets` clean.
+- [x] 7.6 Headless: pin the seed (`pin_shuffle_seed`) in every shuffle test that asserts an order,
+      so `assert_ne!` is a fact rather than a `1 - 1/n!` probability; add
+      `turning_shuffle_off_after_advancing_restores_the_order_at_the_track_playing` — advance twice
+      inside the shuffled order between the two presses, then assert the loaded track is the queue's
+      current entry and the queue is the list order from that entry on. Verify
+      `cargo test -p desktop`.
+- [x] 7.7 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green;
+      `openspec validate player-shuffle-mode --strict` passes.

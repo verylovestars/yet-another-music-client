@@ -47,9 +47,17 @@ one-shot behaviour or the buttons that call it. Any geometry: sizes, gaps and gl
 pub struct Queue {
     ids: Rc<[String]>,
     index: usize,
-    /// The order `ids` was in before `shuffle_upcoming`. `None` when the queue
-    /// is in the order it was adopted in.
-    original: Option<Rc<[String]>>,
+    /// The order `ids` was in when the queue was adopted, and where each live
+    /// entry sits in it. `None` when the queue is in the order it was adopted
+    /// in.
+    original: Option<AdoptedOrder>,
+}
+
+struct AdoptedOrder {
+    ids: Rc<[String]>,
+    /// `positions[i]` is the index in `ids` of the entry the live queue holds
+    /// at `i` — the permutation map, live order to adopted order.
+    positions: Vec<usize>,
 }
 
 /// Permute the entries after the current one, remembering the order replaced.
@@ -70,55 +78,72 @@ precisely what deserves a `#[test]`.
 puts a two-field invariant in the layer that cannot be unit-tested and splits one fact across two
 layers; every `insert_next*` would have to remember to patch the ViewModel's copy.
 
-*Alternative rejected — an index permutation table (`order: Vec<usize>`) mapping positions.* Then
-"what is at index 3" is answerable only through a second array, which is exactly what
-`player-shuffle`'s design rejected for the one-shot (its Decision 1) and the reason `Queue` is
-ids-plus-index in the first place.
+*Alternative rejected — `original: Option<Rc<[String]>>` alone, with no map.* This was the first
+implementation and it is wrong; §2 records why. "What is at index 3" stays answerable from `ids`
+alone — the map is consulted by exactly one method, `restore_order`, and never by the transport,
+the panel or a row.
 
-### 2. Shuffle keeps the prefix, so the index never moves
+### 2. The permutation map is the invariant; the shared prefix was not enough
 
 `shuffle_upcoming(seed)` permutes `ids[index + 1..]` only, via
-`crate::model::shuffled(&[T], seed)` (`model/shuffle.rs:36`), and leaves `ids[0..=index]` alone.
-`restore_order()` swaps `ids` back wholesale. Because both orders share the prefix `[0..=index]`,
-**the current index is the same number in both orders** — the round trip needs no search and moves
-nothing.
+`crate::model::shuffled(&[T], seed)` (`model/shuffle.rs:36`), and leaves `ids[0..=index]` alone, so
+the current entry keeps playing at the same index and the back arrow still walks the history the
+user actually heard (`previous_index`, `:94`).
 
-That is the property that makes this safe with duplicate ids. A playlist may hold the same track
-twice; restoring by looking up the current *id* in the original list would pick the first match and
-could silently jump the queue backwards past an entry the user already heard. Keeping the prefix
-makes the question never arise, and it is also the honest reading of the design: shuffle changes
-what is *coming*, not what has been.
+**The invariant is `original.positions[i]` is where `ids[i]` sits in `original.ids`, for every `i`,
+at every moment** — not only at the instant of the shuffle. `restore_order()` puts `original.ids`
+back and moves the index to `positions[index]`.
 
-The already-played prefix is deliberately left in place so the back arrow still walks the history
-the user actually heard (`previous_index`, `:94`), rather than a history that was rewritten under
-them.
+*The shared prefix `[0..=index]` was the first version of this decision and it is not an
+invariant.* It holds at the instant of the shuffle and stops holding the moment the index moves,
+which is every advance, every end-of-track, every wrap under `RepeatMode::All`, every step back and
+every click in the panel. `restore_order` then swapped `ids` wholesale and left the index alone, so
+the current entry became `original[index]` — some unrelated track — while `PlayerVm::track` went on
+holding the one that was playing. Everything downstream reads that index: `next_track`,
+`upcoming()`, the panel, `holds`. The map is what makes the round trip correct for an index that
+has moved, and it is what makes a *re-shuffle* well defined: a second `shuffle_upcoming` permutes
+the tail of `ids` and the same positions of `positions` together, so the order to go back to is
+still the adopted one.
+
+The map is positional, which is what makes this exact with duplicate ids. A playlist may hold the
+same track twice; restoring by looking up the current *id* in the original list picks the first
+match and can silently jump the queue backwards past an entry the user already heard.
+`positions[index]` names the occurrence that is playing and no other.
 
 *Alternative rejected — move the current track to index 0 and shuffle everything else.* It is what
-some players do, but it destroys the back arrow's history and forces `restore_order` into an
-id search with the duplicate problem above.
+some players do, but it destroys the back arrow's history.
 
-`shuffle_upcoming` on an empty queue, or at the last entry, is a no-op that still records the
-mode's memory: `original` is set to the present order so a later `restore_order` is well-defined
-and the queue is `is_shuffled()`.
+`shuffle_upcoming` on an **empty** queue records nothing and reports no order to go back to: there
+is no entry for a map to be about, and claiming `is_shuffled()` for a queue that holds nothing
+makes `restore_order` report work it did not do. At the **last** entry there is nothing to permute
+but the memory is still taken, because a wrap under `RepeatMode::All` moves the index back into a
+queue that must then restore.
 
-*Two shuffles in a row do not stack a second memory:* `shuffle_upcoming` sets `original` only when
-it is `None`, so the remembered order is always "the order this queue was adopted in".
+*Two shuffles in a row do not stack a second memory:* `shuffle_upcoming` records `original` only
+when it is `None` and otherwise composes into the existing map, so the remembered order is always
+"the order this queue was adopted in".
 
 ### 3. `insert_next` and `insert_next_all` insert into both orders
 
-While shuffled, `insert_next(id)` puts `id` at `index + 1` of `ids` **and** at `index + 1` of
-`original`. Same position in both, because §2 guarantees the prefix is identical up to `index`.
-That keeps the invariant `ids` and `original` are permutations of one another with a common
-prefix, so «Слушать далее» followed by shuffle-off keeps the inserted track queued next instead of
-losing it.
+While shuffled, `insert_next(id)` puts `id` at `index + 1` of `ids` **and** at
+`positions[index] + 1` of `original.ids` — immediately after the entry that is playing, in each
+order's own terms, which is not the same number once the queue has been shuffled and walked. Every
+position at or after the hole shifts up by the number inserted, and the new live entries take the
+positions the hole opened. So the map stays a bijection and «Слушать далее» followed by shuffle-off
+keeps the inserted track queued next instead of losing it.
 
 *Alternative rejected — drop `original` on insertion.* Turning shuffle off would then do nothing
 at all, which is a control that silently stops working after an unrelated menu action.
 
 ### 4. Seed at the call site, permutation in the model
 
-`shuffle_upcoming` takes `seed: u64` and `PlayerVm` passes `seed_from_clock()`
-(`model/shuffle.rs:63`), exactly as `play_queue_shuffled` does today (`player_vm.rs:452`). The
+`shuffle_upcoming` takes `seed: u64` and `PlayerVm` passes `PlayerVm::shuffle_seed()`, which is
+`seed_from_clock()` (`model/shuffle.rs:63`) unless a test pinned one through the `#[cfg(test)]`
+`set_shuffle_seed_for_test`. One field, `shuffle_seed: Option<u64>`, `None` in every production
+path. It exists because a headless assertion of the form "the order came back different" is true
+with probability `1 - 1/n!` when the clock supplies the seed: a test that fails for nobody's bug,
+rarely enough that the failure is never reproduced. Pinning the seed makes those assertions facts.
+The
 workspace has no `rand` dependency — `player-shuffle`'s merge note records that `Queue::shuffled`
 and `rand` were dropped in favour of main's `model/shuffle.rs` xorshift — so tests seed with a
 literal `u64` rather than `StdRng::seed_from_u64`, and assert properties (same seed twice ⇒ same
@@ -131,8 +156,13 @@ rather than a literal expected order.
 pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
     self.shuffle = !self.shuffle;
 
+    if self.queue.is_empty() {
+        cx.notify();
+        return;
+    }
+
     if self.shuffle {
-        self.queue.shuffle_upcoming(seed_from_clock());
+        self.queue.shuffle_upcoming(self.shuffle_seed());
     } else {
         self.queue.restore_order();
     }
@@ -147,6 +177,9 @@ pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
 }
 ```
 
+An empty queue leaves after the flag: there is no order to permute, no page cache describing one,
+and no page of an empty `upcoming()` worth fetching.
+
 Turning the mode on reorders what is already queued rather than waiting for the next activation:
 a user who presses Shuffle mid-album expects the *next* track to be random, not the one after the
 next list they open. The panel's page cache is dropped and refetched-if-open for the same reason
@@ -160,7 +193,7 @@ One line at the end of `adopt_queue` (`player_vm.rs:465-471`):
 
 ```rust
 if self.shuffle {
-    self.queue.shuffle_upcoming(seed_from_clock());
+    self.queue.shuffle_upcoming(self.shuffle_seed());
 }
 ```
 
