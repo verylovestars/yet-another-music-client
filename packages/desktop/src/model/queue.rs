@@ -1,8 +1,5 @@
 use std::rc::Rc;
 
-use rand::Rng;
-use rand::seq::SliceRandom as _;
-
 use crate::model::RepeatMode;
 
 /// What plays next.
@@ -37,39 +34,6 @@ impl Queue {
         }
 
         Some(Self { ids, index: start })
-    }
-
-    /// A queue holding every id of `ids` in a random order, positioned at the
-    /// first entry — or `None` when there is nothing to play, the same contract
-    /// as [`Queue::new`].
-    ///
-    /// The shuffled order **is** the queue's ids, so `next_index`,
-    /// `previous_index`, `upcoming` and repeat's wrap all read it without
-    /// learning that a shuffle happened. There is deliberately no `shuffled`
-    /// flag and no permutation table: that would be a mode, and a mode has to be
-    /// displayed, toggled off and preserved across `insert_next`. The point of
-    /// ids-plus-index is that "what is at index 3" has one answer.
-    ///
-    /// Randomness arrives by argument rather than from the OS generator, because
-    /// a permutation is the one piece of logic here worth a plain `#[test]` and a
-    /// function that reaches for its own entropy cannot be pinned by one. The
-    /// caller in `PlayerVm` passes `rand::rng()`; the tests pass a seeded
-    /// `StdRng`.
-    ///
-    /// Copies the list once — the same trade [`Queue::insert_next`] records. The
-    /// sharing exists to keep row building free, not to forbid a copy per click.
-    pub fn shuffled(ids: Rc<[String]>, rng: &mut impl Rng) -> Option<Self> {
-        if ids.is_empty() {
-            return None;
-        }
-
-        let mut shuffled = ids.to_vec();
-        shuffled.shuffle(rng);
-
-        Some(Self {
-            ids: Rc::from(shuffled),
-            index: 0,
-        })
     }
 
     /// A queue of one, for a surface that hands over a single track.
@@ -196,6 +160,7 @@ impl Queue {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     /// The insertion goes after the current entry and the current entry does
     /// not move: the whole point is that what is playing keeps playing.
@@ -305,10 +270,6 @@ mod tests {
         assert_eq!(queue.upcoming(), ["b"]);
     }
 
-    use super::*;
-    use rand::SeedableRng as _;
-    use rand::rngs::StdRng;
-
     fn ids(count: usize) -> Rc<[String]> {
         (0..count).map(|n| n.to_string()).collect()
     }
@@ -410,78 +371,6 @@ mod tests {
         // Nothing about repeat is reachable from `previous_index`, which is the
         // point: the asymmetry is deliberate and this test is what states it.
         assert_eq!(queue.next_index(RepeatMode::All), Some(1));
-    }
-
-    /// Nothing to shuffle is no queue at all, the same answer `Queue::new`
-    /// gives for a start past the end. The caller is a list whose ids may still
-    /// be loading, and starting nothing is correct.
-    #[test]
-    fn shuffling_nothing_is_no_queue_at_all() {
-        let mut rng = StdRng::seed_from_u64(1);
-
-        assert!(Queue::shuffled(Rc::from([]), &mut rng).is_none());
-    }
-
-    /// One id has exactly one permutation, and the queue is positioned on it.
-    #[test]
-    fn shuffling_one_id_queues_that_one_id() {
-        let mut rng = StdRng::seed_from_u64(2);
-        let queue = Queue::shuffled(ids(1), &mut rng).expect("one id is a queue of one");
-
-        assert_eq!(queue.current_id(), Some("0"));
-        assert_eq!(queue.len(), 1);
-        assert!(queue.upcoming().is_empty());
-    }
-
-    /// The seed decides the order, which is the whole reason randomness is an
-    /// argument: the same seed twice is the same queue twice.
-    #[test]
-    fn the_same_seed_shuffles_the_same_way_twice() {
-        let first = Queue::shuffled(ids(32), &mut StdRng::seed_from_u64(7))
-            .expect("thirty-two ids are a queue");
-        let second = Queue::shuffled(ids(32), &mut StdRng::seed_from_u64(7))
-            .expect("thirty-two ids are a queue");
-
-        assert_eq!(first, second);
-    }
-
-    /// A permutation, not a sample: the same ids, the same count, nothing
-    /// dropped, duplicated or invented -- and, for this seed, not the order it
-    /// was handed. Asserted as properties rather than against a literal order,
-    /// because `StdRng`'s stream is not promised to be stable across `rand`
-    /// major versions and a literal would pin the wrong thing.
-    #[test]
-    fn a_shuffle_is_a_permutation_of_what_it_was_given() {
-        let original = ids(32);
-        let mut rng = StdRng::seed_from_u64(11);
-        let queue =
-            Queue::shuffled(Rc::clone(&original), &mut rng).expect("thirty-two ids are a queue");
-
-        assert_eq!(queue.len(), original.len());
-        assert_eq!(queue.index(), 0);
-
-        let mut sorted = queue.ids.to_vec();
-        sorted.sort();
-        let mut expected = original.to_vec();
-        expected.sort();
-        assert_eq!(sorted, expected, "the shuffle lost or invented an id");
-
-        assert_ne!(
-            queue.ids.to_vec(),
-            original.to_vec(),
-            "a seeded shuffle of thirty-two ids returned the original order"
-        );
-    }
-
-    /// The shuffled order *is* the queue, so what follows the current entry is
-    /// the rest of that order and nothing has to look a permutation up.
-    #[test]
-    fn what_follows_a_shuffle_is_the_rest_of_the_shuffled_order() {
-        let mut rng = StdRng::seed_from_u64(13);
-        let queue = Queue::shuffled(ids(5), &mut rng).expect("five ids are a queue");
-
-        assert_eq!(queue.upcoming(), &queue.ids[1..]);
-        assert_eq!(queue.next_index(RepeatMode::Off), Some(1));
     }
 
     #[test]

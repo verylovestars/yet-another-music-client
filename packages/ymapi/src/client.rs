@@ -7,7 +7,6 @@ use yandex_music::api::collection::sync::{CollectionSyncOption, CollectionSyncOp
 use yandex_music::api::playlist::get_all_playlists::GetAllPlaylistsOptions;
 use yandex_music::api::playlist::get_playlists::GetPlaylistsOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
-use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_file_info::GetFileInfoOptions;
@@ -22,6 +21,7 @@ use yandex_music::model::track::Track;
 use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
+use crate::envelope::Envelope;
 use crate::error::ApiError;
 use crate::genre::{GenreTitle, GenresResponse};
 use crate::library::{
@@ -30,7 +30,7 @@ use crate::library::{
 use crate::playlists::CreatedPlaylistResponse;
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
-use crate::search::{SearchPage, SearchScope};
+use crate::search::{SearchPage, SearchResponse, SearchScope};
 use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
@@ -53,6 +53,45 @@ fn ordered_by_request(requested: &[String], answered: Vec<TrackSummary>) -> Vec<
 
 /// The well-known station id for "Моя волна".
 const MY_WAVE_STATION: &str = "user:onyourwave";
+
+/// The address of one of the four entity-like endpoints.
+///
+/// Pure, and split out from the two methods that call it, because the address is
+/// the only part of these requests that can be checked without a network: the
+/// service answers `{"result": {...}}` on success and there is nothing else to
+/// assert about a call whose whole effect is remote.
+///
+/// `add-multiple` / `remove-multiple` rather than the singular `add?album-id=`
+/// and `albums/{id}/remove` forms the vendored crate models
+/// (`yandex-music-0.7.0/src/api/album/add_liked_album.rs:24-27`,
+/// `.../remove_liked_album.rs:21-27`). Two reasons, and the first is
+/// disqualifying: the vendor types the album id and the playlist kind as `u32`,
+/// while every id this crate carries is `u64` — wrapping them would truncate a
+/// real identity into a different, real one. The second is that the multiple
+/// form is the same shape `like_track` already goes through
+/// (`.../track/add_liked_tracks.rs:33-40`), a POST with one form field whose
+/// value is a comma-joined list, so this crate keeps one mental model for likes
+/// rather than two.
+fn likes_path(account: u64, noun: &str, liked: bool) -> String {
+    let verb = if liked { "add" } else { "remove" };
+
+    format!(
+        "{}users/{account}/likes/{noun}/{verb}-multiple",
+        yandex_music::API_PATH
+    )
+}
+
+/// How a playlist is named in a `playlist-ids` value.
+///
+/// `{uid}:{kind}` — the same colon-joined pair the service writes in
+/// `contextItem` and that [`ContextRef::parse`] reads back
+/// (`recent.rs:37-44`), so the identity has one spelling across this crate. The
+/// vendored singular endpoint spells it with a hyphen inside a *path segment*
+/// (`.../playlist/remove_liked_playlist.rs:31-35`); that is a different
+/// endpoint's grammar and is deliberately not copied here.
+fn playlist_like_id(uid: u64, kind: u64) -> String {
+    format!("{uid}:{kind}")
+}
 
 /// Whether a request may carry an account.
 #[derive(Clone, Copy)]
@@ -273,34 +312,35 @@ impl YMApi {
     /// section from page 100 onwards whatever `total` claims — and it is not
     /// stable between two requests for the same query. [`SearchPage`] records
     /// the measurement in full.
+    /// One page of search results for a scope this wrapper can project.
+    ///
+    /// Issues and decodes its own request rather than going through
+    /// `yandex_music`'s `search()`. Two properties of the vendored crate made
+    /// that unavoidable once albums and playlists were wanted: `BestResult` has
+    /// a hand-written `Deserialize` that hard-errors on an unrecognised `type`,
+    /// and `Playlist` has ten non-`Option` fields — either can fail the *whole*
+    /// response and turn a working track search into a failed one. The wire
+    /// types in `search.rs` are all-optional and skip what they cannot read,
+    /// which is what makes widening safe.
+    ///
+    /// No account guard: search succeeds anonymously.
     pub async fn search(
         &self,
         text: &str,
         scope: SearchScope,
         page: u32,
     ) -> Result<SearchPage, ApiError> {
-        let client = self.detached();
-        let text = crate::search::encoded_query(text);
+        let url = format!(
+            "{}{}",
+            yandex_music::API_PATH,
+            crate::search::search_path(text, scope, page)
+        );
 
-        run(async move {
-            let results = client
-                .search(
-                    &SearchOptions::new(text)
-                        .page(page)
-                        .item_type(scope.item_type()),
-                )
-                .await?;
-
-            // An absent section is the ordinary ending, not a failure — the
-            // shape the service returns for a query that matched nothing and
-            // for every page past its cap. `from_section` reads it as an empty
-            // page, which the short-page rule reads as terminal.
-            Ok(SearchPage::from_section(results.tracks, page))
-        })
-        .await?
+        self.fetch::<SearchResponse>(url)
+            .await?
+            .into_page(scope, page)
     }
 
-    /// The ids of the user's liked tracks. Account-bound.
     pub async fn liked_track_ids(&self) -> Result<Vec<String>, ApiError> {
         self.require_account()?;
 
@@ -709,9 +749,72 @@ impl YMApi {
             ("visibility", "public".to_string()),
         ];
 
-        self.post_form::<CreatedPlaylistResponse>(url, form)
+        self.post_form::<CreatedPlaylistResponse>(url, &form)
             .await?
             .into_summary()
+    }
+
+    /// Like or unlike an album, in one call for both directions.
+    ///
+    /// One method with a `liked` flag rather than an `add`/`remove` pair,
+    /// because every caller reaches here from a toggle that already holds the
+    /// answer: two methods would put an `if` at each call site whose branches
+    /// differ by one word, and that is the `if` that gets inverted.
+    ///
+    /// Guarded exactly as [`YMApi::like_track`] is: refused while anonymous, and
+    /// refused again while authenticated but before account status has been read,
+    /// since the endpoint is addressed by the account's own uid and that uid is
+    /// only learned from [`YMApi::account`]. Issuing the request to find out
+    /// would spend a round trip to be told what this already knows.
+    ///
+    /// `&mut self` mirrors [`YMApi::account`]: a caller has to have called that
+    /// first for the uid to exist at all, so it already holds the client
+    /// mutably, and taking it here keeps a like from being issued through a
+    /// shared handle whose uid nobody established.
+    ///
+    /// The service's answer is discarded. It carries a library revision and
+    /// nothing in this app tracks revisions — the same decision `like_track`
+    /// made.
+    pub async fn set_album_liked(&mut self, id: u64, liked: bool) -> Result<(), ApiError> {
+        self.require_account()?;
+        let account = self.account_uid()?;
+
+        self.post_form::<Envelope<serde::de::IgnoredAny>>(
+            likes_path(account, "albums", liked),
+            &[("album-ids", id.to_string())],
+        )
+        .await?
+        .into_result("the like")
+        .map(|_| ())
+    }
+
+    /// Like or unlike a playlist, in one call for both directions.
+    ///
+    /// `uid` is the playlist **owner's**, taken straight off
+    /// [`ContextRef::Playlist`]; the account's own uid is the one in the path and
+    /// never leaves this crate. The two are different numbers for every saved
+    /// playlist and identical for every own one, which is precisely why the
+    /// distinction has to be made here rather than by a caller holding one `uid`
+    /// and hoping.
+    ///
+    /// Same guards, same discarded revision, and the same reason for a `liked`
+    /// flag as [`YMApi::set_album_liked`].
+    pub async fn set_playlist_liked(
+        &mut self,
+        uid: u64,
+        kind: u64,
+        liked: bool,
+    ) -> Result<(), ApiError> {
+        self.require_account()?;
+        let account = self.account_uid()?;
+
+        self.post_form::<Envelope<serde::de::IgnoredAny>>(
+            likes_path(account, "playlists", liked),
+            &[("playlist-ids", playlist_like_id(uid, kind))],
+        )
+        .await?
+        .into_result("the like")
+        .map(|_| ())
     }
 
     /// The personal-playlist entities behind the landing feed, reduced to what a
@@ -790,6 +893,21 @@ impl YMApi {
     /// — 162 of them in 486 KB for the playlist probed — and the album body
     /// carries its volumes, so nothing pages and no second request resolves the
     /// list.
+    /// The uid the library endpoints are addressed by, learned from account
+    /// status and never published.
+    ///
+    /// Authenticated but unread status is a real state — [`Self::account`] is
+    /// what fills it — and it is not the same thing as being anonymous, so it
+    /// answers `RequiresAccount` rather than panicking. Same guard
+    /// [`Self::liked_track_ids`] carries inline; lifted here because three calls
+    /// now need it.
+    fn account_uid(&self) -> Result<u64, ApiError> {
+        match self.auth {
+            Auth::Account { uid: Some(uid) } => Ok(uid),
+            _ => Err(ApiError::RequiresAccount),
+        }
+    }
+
     pub async fn context_detail(&self, context: ContextRef) -> Result<ContextDetail, ApiError> {
         match context {
             ContextRef::Playlist { uid, kind } => {
@@ -873,16 +991,25 @@ impl YMApi {
     ///
     /// A form rather than JSON because that is what the endpoints this serves
     /// take — the vendor's own options build `with_form_data`
-    /// (`api/playlist/create_playlist.rs:38-42`).
+    /// (`api/playlist/create_playlist.rs:38-42`), and the like endpoints take a
+    /// single `album-ids` / `playlist-ids` field.
+    ///
+    /// The fields arrive as a slice and the answer as a type parameter, because
+    /// the two callers differ in both and neither difference is worth a second
+    /// copy of the status-after-body rule: a playlist is created with two fields
+    /// and its answer is read, a like is issued with one field and its answer —
+    /// a library revision nothing here tracks — is discarded by asking for
+    /// [`serde::de::IgnoredAny`].
     async fn post_form<T>(
         &self,
         url: String,
-        form: [(&'static str, String); 2],
+        form: &[(&'static str, String)],
     ) -> Result<T, ApiError>
     where
         T: serde::de::DeserializeOwned + Send + 'static,
     {
         let http = self.http();
+        let form = form.to_vec();
 
         run(async move {
             let response = http.post(url).form(&form).send().await?;
@@ -1084,6 +1211,113 @@ async fn resolve_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the service answers for the account's library, before any model is
+    /// written for it.
+    ///
+    /// The archived reasoning that deferred Collection's `Альбомы` and
+    /// `Плейлисты` tabs
+    /// (`openspec/changes/archive/2026-08-26-collection-library/design.md:12`)
+    /// recorded `collection_sync`'s types from the vendored crate, not from a
+    /// response this repository has ever decoded. This is the experiment that
+    /// closes that gap, kept in the tree for the same reason
+    /// [`probe_what_the_service_offers`] is: the next person to doubt the shape
+    /// should re-run it rather than guess.
+    ///
+    /// **Read-only.** Every request is a GET.
+    ///
+    /// It prints a *shape*, not a body: field names, kinds, and the first
+    /// element of each array. A real library printed verbatim is a person's
+    /// whole listening history in a terminal, and the model needs the keys.
+    ///
+    /// `cargo test -p ymapi probe_what_the_library_endpoints_answer -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "needs the network and a token in the keychain"]
+    async fn probe_what_the_library_endpoints_answer() {
+        let Ok(Some(token)) = crate::storage::TokenStore::load() else {
+            println!("skipped: no token in the keychain");
+            return;
+        };
+
+        let mut api = YMApi::authenticated(&token).expect("a token builds a client");
+        // The uid is learned the way every account-bound call learns it, rather
+        // than typed in: the plan's premise is that it never leaves this crate.
+        if let Err(error) = api.account().await {
+            println!("skipped: account status failed: {error}");
+            return;
+        }
+        let Auth::Account { uid: Some(uid) } = api.auth else {
+            println!("skipped: account status answered no uid");
+            return;
+        };
+
+        let candidates = [
+            (
+                "liked albums (rich)",
+                format!("users/{uid}/likes/albums?rich=true"),
+            ),
+            ("liked albums", format!("users/{uid}/likes/albums")),
+            ("liked playlists", format!("users/{uid}/likes/playlists")),
+            ("own playlists", format!("users/{uid}/playlists/list")),
+            ("collection sync", "collection/sync".to_string()),
+            (
+                "search: album",
+                "search/?text=aigel&page=0&type=album&nocorrect=false".to_string(),
+            ),
+            (
+                "search: playlist",
+                "search/?text=aigel&page=0&type=playlist&nocorrect=false".to_string(),
+            ),
+        ];
+
+        for (name, path) in candidates {
+            let url = format!("{}{path}", yandex_music::API_PATH);
+
+            println!("\n=== {name} — {path} ===");
+            match api.fetch::<serde_json::Value>(url).await {
+                Ok(body) => println!("{}", outline(&body, 0, 5)),
+                Err(error) => println!("failed: {error}"),
+            }
+        }
+    }
+
+    /// A shape summary of a JSON value: keys, kinds, and the first element of
+    /// each array. Used only by the probe above.
+    #[cfg(test)]
+    fn outline(value: &serde_json::Value, depth: usize, max_depth: usize) -> String {
+        let pad = "  ".repeat(depth);
+
+        match value {
+            serde_json::Value::Object(map) => {
+                if depth >= max_depth {
+                    return format!(
+                        "{{{} keys: {:?}}}",
+                        map.len(),
+                        map.keys().collect::<Vec<_>>()
+                    );
+                }
+
+                std::iter::once(String::new())
+                    .chain(map.iter().map(|(key, value)| {
+                        format!("{pad}{key}: {}", outline(value, depth + 1, max_depth))
+                    }))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            serde_json::Value::Array(items) => match items.first() {
+                None => "[] (empty)".to_string(),
+                Some(first) => format!(
+                    "[{} items], first: {}",
+                    items.len(),
+                    outline(first, depth + 1, max_depth)
+                ),
+            },
+            serde_json::Value::String(text) => format!("string (len {})", text.len()),
+            serde_json::Value::Number(number) => format!("number ({number})"),
+            serde_json::Value::Bool(value) => format!("bool ({value})"),
+            serde_json::Value::Null => "null".to_string(),
+        }
+    }
 
     /// What the service actually offers, per quality tier.
     ///
@@ -1563,6 +1797,68 @@ mod tests {
             api.require_account().is_ok(),
             "collection/sync is account-bound but not uid-addressed"
         );
+    }
+
+    /// The entity likes are addressed by the account's uid, which only
+    /// [`YMApi::account`] can supply. Authenticated-but-unread is a real state
+    /// and it is not the same as anonymous, so it is refused here rather than
+    /// spending a round trip on a URL with no uid in it.
+    #[tokio::test]
+    async fn an_entity_like_is_refused_until_the_account_uid_is_known() {
+        let mut api = YMApi::authenticated(&AccessToken::new("a-token")).expect("token accepted");
+
+        assert!(api.require_account().is_ok(), "the token is accepted");
+        assert!(matches!(
+            api.set_album_liked(9_018_708, true).await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            api.set_playlist_liked(692_529_388, 1_042, false).await,
+            Err(ApiError::RequiresAccount)
+        ));
+    }
+
+    /// The documented addresses, pinned. Nothing else about these calls can be
+    /// observed without the service, and a `remove` that reached `add` would
+    /// like an album the user just asked to unlike.
+    #[test]
+    fn the_like_calls_build_the_documented_paths() {
+        assert_eq!(
+            likes_path(1, "albums", true),
+            format!(
+                "{}users/1/likes/albums/add-multiple",
+                yandex_music::API_PATH
+            )
+        );
+        assert_eq!(
+            likes_path(1, "albums", false),
+            format!(
+                "{}users/1/likes/albums/remove-multiple",
+                yandex_music::API_PATH
+            )
+        );
+        assert_eq!(
+            likes_path(1, "playlists", true),
+            format!(
+                "{}users/1/likes/playlists/add-multiple",
+                yandex_music::API_PATH
+            )
+        );
+        assert_eq!(
+            likes_path(1, "playlists", false),
+            format!(
+                "{}users/1/likes/playlists/remove-multiple",
+                yandex_music::API_PATH
+            )
+        );
+    }
+
+    /// The colon form the rest of this crate reads identities in. A hyphen here
+    /// — the spelling the vendored *singular* endpoint uses in its path — would
+    /// address nothing.
+    #[test]
+    fn a_playlist_is_named_to_the_like_endpoint_by_owner_and_kind() {
+        assert_eq!(playlist_like_id(692_529_388, 1_042), "692529388:1042");
     }
 
     /// An empty batch is answered without touching the network.

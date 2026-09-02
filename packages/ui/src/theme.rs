@@ -172,6 +172,44 @@ pub struct Tokens {
     /// themed; conflating them would give this one a light value of
     /// `#FFFFFF99`, a white scrim under a white glyph.
     pub cover_scrim: Hsla,
+    /// The destructive item in a context menu — its label and its glyph.
+    ///
+    /// Themed, unlike [`Tokens::like_active`]: this one is *text*, so it has to
+    /// clear WCAG's 4.5:1 against the popup's own ground, and the popup's
+    /// ground is `bg_surface`, which flips. `#C43E2F` on `#FFFFFF` and
+    /// `#E06A5C` on `#1C1B19` are the pair the design gives (`Board - Context
+    /// Menus` note 4); either value on the other appearance's surface falls
+    /// under the threshold.
+    ///
+    /// Separate from [`Tokens::like_active`], which is also red: that one is a
+    /// filled heart, a graphical object at 3:1 that means *you like this*, and
+    /// a destructive action painted in it would say the opposite of what it
+    /// does.
+    pub danger: Hsla,
+    /// The dark pill behind a card's «⋯» and heart controls, over artwork
+    /// (`Board - Context Menus` note 2, `Board - Entity Cards`).
+    ///
+    /// Theme-independent, like [`Tokens::cover_scrim`] and for the same reason:
+    /// it is a fill drawn on top of somebody's album art, not a surface of the
+    /// app, so the ground under it is whatever that cover happens to be and is
+    /// the same in both appearances. A themed pair would flip the pill to a
+    /// pale fill in light mode over a cover that is still whatever colour it
+    /// was, and the white glyph on it would vanish.
+    ///
+    /// Not `text_primary` at an opacity, though the light value of
+    /// `text_primary` is the same `#1A1A1A`: that coincidence holds only in
+    /// light mode, and a control that took its fill from a *text* token would
+    /// become a near-white pill the moment the theme flipped — a fill and a
+    /// text colour are different roles that happen to share a hex.
+    pub card_control: Hsla,
+    /// The same fill at full opacity, for the «⋯» of a card whose menu is open.
+    ///
+    /// `Board - Context Menus` note 2: while the menu is open its trigger stays
+    /// fully visible. It is a second token rather than the same colour with the
+    /// alpha adjusted at the call site, because a call site that computed
+    /// `card_control.opacity(1.)` would be deciding a design value in `render`,
+    /// where no test can read it.
+    pub card_control_open: Hsla,
     /// The track menu's drop shadow, paired with
     /// [`MENU_SHADOW_OFFSET_Y`] and [`MENU_SHADOW_BLUR`].
     ///
@@ -208,6 +246,9 @@ impl Tokens {
             hover_overlay: rgba(0x0000000D).into(),
             cover_placeholder: rgb(0xDCDCDC).into(),
             cover_scrim: rgba(0x00000059).into(),
+            danger: rgb(0xC43E2F).into(),
+            card_control: rgba(0x1A1A1AE6).into(),
+            card_control_open: rgb(0x1A1A1A).into(),
             menu_shadow: rgba(0x00000033).into(),
             surface_raise: rgba(0x00000014).into(),
             chip_surface: rgba(0xFFFFFF99).into(),
@@ -237,6 +278,9 @@ impl Tokens {
             hover_overlay: rgba(0xFFFFFF0D).into(),
             cover_placeholder: rgb(0x2A2926).into(),
             cover_scrim: rgba(0x00000059).into(),
+            danger: rgb(0xE06A5C).into(),
+            card_control: rgba(0x1A1A1AE6).into(),
+            card_control_open: rgb(0x1A1A1A).into(),
             menu_shadow: rgba(0x00000033).into(),
             surface_raise: rgba(0xFFFFFF1A).into(),
             chip_surface: rgba(0x00000059).into(),
@@ -298,6 +342,8 @@ mod tests {
             (light.logo, dark.logo),
             (light.transparent, dark.transparent),
             (light.cover_scrim, dark.cover_scrim),
+            (light.card_control, dark.card_control),
+            (light.card_control_open, dark.card_control_open),
             (light.menu_shadow, dark.menu_shadow),
         ];
         for (a, b) in shared {
@@ -312,6 +358,7 @@ mod tests {
             (light.text_primary, dark.text_primary),
             (light.text_secondary, dark.text_secondary),
             (light.text_tertiary, dark.text_tertiary),
+            (light.danger, dark.danger),
             (light.border_hairline, dark.border_hairline),
             (light.divider, dark.divider),
             (light.hover_overlay, dark.hover_overlay),

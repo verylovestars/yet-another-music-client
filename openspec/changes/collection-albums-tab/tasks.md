@@ -194,3 +194,25 @@ Recorded so the two sibling tab changes read the code rather than the plan.
   live in `body_content_width`, which both grids call so neither can derive a different width for
   the same window. The five headless tests repointed off `Альбомы` were repointed again: only
   `Плейлисты` is provisional now.
+
+## Merge note (main)
+
+Merging `main` (`2026-08-30-open-albums-and-playlists`, `2026-09-01-card-controls-and-menus`) into
+this branch found a second `Альбомы` tab. **This change's windowed grid survives; main's
+`LibraryEntries`-backed grid in `views/collection.rs` is dropped**, together with
+`CollectionTab::is_implemented`, `draws_cards`, `provisional_subtitle`, `empty_title` and
+`empty_detail` — this file owns its own copy — and main's five load-state tests for it, whose subject
+is now `LibraryVm`'s snapshot and is pinned there.
+
+**The cards are main's, though.** `ui::ShelfCard` keeps main's hover cluster — the play control, the
+heart and the «⋯» — and every card in this grid is wired to it through the new
+`views/entity_card.rs`, so activating a card still opens the album while the cluster plays it,
+unlikes it or opens `views::entity_menu`'s popup. `ShelfCard::single_line` and `ShelfCard::height`,
+which this change added and the windowed row heights depend on, were re-applied on top of main's
+restructured `render`.
+
+The grid grew one leading item: `CollectionVm`'s notice line, which is what a failed play, a refused
+unlike or a copied link says. Main's review fixes are carried on the surviving implementation — the
+card is keyed by identity rather than title, and the wiring is cloned before the builder closure
+rather than read back off the view inside `render`, which is what its
+`the_albums_tab_renders_its_grid_and_opens_a_cards_menu` test exists to catch.

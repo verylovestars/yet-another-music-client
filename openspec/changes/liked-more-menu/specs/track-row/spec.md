@@ -2,7 +2,7 @@
 
 ### Requirement: The menu is one anchored popup with four groups of named actions
 
-Activating the `⋯` SHALL open the shared `ui::ActionMenu` widget, anchored below the trigger with its
+Activating the `⋯` SHALL open the shared `ui::ContextMenu` widget, anchored below the trigger with its
 right edge aligned to the row's inner right edge. The popup's chrome, item shape, hover fill and
 group dividers are the widget's and are specified once by the `design-system` capability; the row
 SHALL NOT declare any of those values itself, so a row's menu and the menu on any other surface

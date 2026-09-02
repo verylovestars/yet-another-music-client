@@ -33,7 +33,18 @@ mod search_vm;
 mod session_vm;
 mod theme_vm;
 pub use app_vm::{AppVm, RouteChanged};
-pub use collection_vm::CollectionVm;
+#[cfg(test)]
+pub(crate) use collection_vm::ENTITY_UNLIKE_FAILED;
+/// The seam the headless suite implements. Production only ever needs
+/// [`LiveEntities`], so naming the trait outside tests would be noise.
+#[cfg(test)]
+pub(crate) use collection_vm::EntityBackend;
+/// One wording for one event, wherever it happens: Collection's cards and the
+/// playlist hero both copy an address, and two strings would drift apart.
+pub(crate) use collection_vm::LINK_COPIED;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use collection_vm::PLAY_FAILED;
+pub use collection_vm::{CollectionVm, LiveEntities};
 pub use home_vm::HomeVm;
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveLibrary`], so naming the trait outside tests would be noise.

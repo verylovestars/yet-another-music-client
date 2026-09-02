@@ -27,6 +27,15 @@ pub enum SearchState {
     /// not having one.
     Results {
         tracks: Rc<[TrackSummary]>,
+        /// Albums or playlists, for the scopes that answer them.
+        ///
+        /// A second field on the same variant rather than a sixth top-level one,
+        /// for the reason the doc above gives: pending, empty, failed and
+        /// provisional are all mutually exclusive with *having results*, and the
+        /// kind of result a scope answers is a property of the results rather
+        /// than a peer of not having any. A scope answers one or the other, so
+        /// exactly one of these is ever non-empty.
+        entities: Rc<[ymapi::LibraryEntry]>,
         more: MoreState,
     },
     /// The search succeeded and matched nothing.
@@ -104,7 +113,10 @@ impl MoreState {
     /// large one. If the service ever lowers its cap, the first condition still
     /// terminates correctly on the empty page that results.
     fn after(page: &SearchPage) -> Self {
-        let short = (page.tracks.len() as u32) < page.per_page;
+        // `len()` rather than `tracks.len()`: the termination rule is the same
+        // for a page of entities as for a page of tracks, and asking the page
+        // itself keeps the two from drifting.
+        let short = (page.len() as u32) < page.per_page;
         let capped = page.page >= ymapi::LAST_SEARCH_PAGE;
 
         if short || capped {
@@ -136,10 +148,11 @@ impl SearchState {
     /// the first page and the fifth cannot disagree about what an ending is.
     pub fn for_page(result: Result<SearchPage, ApiError>) -> Self {
         match result {
-            Ok(page) if page.tracks.is_empty() => Self::Empty,
+            Ok(page) if page.is_empty() => Self::Empty,
             Ok(page) => Self::Results {
                 more: MoreState::after(&page),
                 tracks: page.tracks.into(),
+                entities: page.entities.into(),
             },
             Err(error) => Self::Failed(Rc::new(error)),
         }
@@ -157,7 +170,12 @@ impl SearchState {
     /// the whole state.
     #[must_use]
     pub fn extended(&self, page: SearchPage) -> Self {
-        let Self::Results { tracks, more } = self else {
+        let Self::Results {
+            tracks,
+            entities,
+            more,
+        } = self
+        else {
             return self.clone();
         };
 
@@ -169,8 +187,13 @@ impl SearchState {
         extended.extend(tracks.iter().cloned());
         extended.extend(page.tracks.iter().cloned());
 
+        let mut extended_entities = Vec::with_capacity(entities.len() + page.entities.len());
+        extended_entities.extend(entities.iter().cloned());
+        extended_entities.extend(page.entities.iter().cloned());
+
         Self::Results {
             tracks: extended.into(),
+            entities: extended_entities.into(),
             more: match more {
                 MoreState::Exhausted => MoreState::Exhausted,
                 _ => MoreState::after(&page),
@@ -185,13 +208,27 @@ impl SearchState {
     /// and it structurally cannot.
     #[must_use]
     pub fn extension_failed(&self, error: ApiError) -> Self {
-        let Self::Results { tracks, .. } = self else {
+        let Self::Results {
+            tracks, entities, ..
+        } = self
+        else {
             return self.clone();
         };
 
         Self::Results {
             tracks: Rc::clone(tracks),
+            entities: Rc::clone(entities),
             more: MoreState::Failed(Rc::new(error)),
+        }
+    }
+
+    /// The entity cards on show, if any. `&[]` in every state that has none, so
+    /// a caller needs no match.
+    #[must_use]
+    pub fn entities(&self) -> &[ymapi::LibraryEntry] {
+        match self {
+            Self::Results { entities, .. } => entities,
+            _ => &[],
         }
     }
 
@@ -249,6 +286,7 @@ mod tests {
                     ..track("Хмурый")
                 })
                 .collect(),
+            entities: Vec::new(),
             page,
             per_page: 20,
         }
@@ -256,7 +294,7 @@ mod tests {
 
     fn results(state: &SearchState) -> (&[TrackSummary], &MoreState) {
         match state {
-            SearchState::Results { tracks, more } => (tracks, more),
+            SearchState::Results { tracks, more, .. } => (tracks, more),
             other => panic!("expected results, got {other:?}"),
         }
     }
@@ -282,6 +320,7 @@ mod tests {
     fn results_are_carried_through() {
         let state = SearchState::for_page(Ok(SearchPage {
             tracks: vec![track("Хмурый")],
+            entities: Vec::new(),
             page: 0,
             per_page: 20,
         }));

@@ -11,6 +11,7 @@
 
 mod collection;
 mod duration;
+mod entity_play;
 mod genre;
 mod grid;
 mod home;
@@ -36,12 +37,13 @@ mod search;
 mod search_history;
 mod search_scope;
 mod session;
-mod share;
+mod shuffle;
 mod theme;
 mod track_count;
 
 pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
+pub use entity_play::EntityPlay;
 pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
 /// The card grid's arithmetic. Shared by every Collection tab that draws one,
 /// so the four of them cannot disagree about where a row ends.
@@ -68,6 +70,6 @@ pub use search_history::{QUERY_SUBTITLE, TRACK_SUBTITLE};
 pub use search_history::{SearchHistory, SearchHistoryEntry, SearchHistoryStore};
 pub use search_scope::SearchScope;
 pub use session::{Account, Identity, Session, SignIn};
-pub use share::liked_playlist_url;
+pub use shuffle::{seed_from_clock, shuffled};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;

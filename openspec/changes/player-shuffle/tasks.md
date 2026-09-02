@@ -55,3 +55,21 @@
 - [ ] 4.2 `cargo run -p desktop` starts and plays a list from Collection exactly as before — this
       change adds no button, so the manual check is that nothing regressed; the shuffle buttons are
       exercised by `collection-overview-tab` and `liked-tracks-screen` when they land.
+
+## Merge note (main)
+
+Merging `main` (`2026-09-01-card-controls-and-menus`) into this branch found two shuffle
+implementations of the same concept. **`Queue::shuffled` is dropped in favour of main's
+`model/shuffle.rs`.**
+
+What went: `Queue::shuffled(ids, &mut impl Rng)`, its five unit tests in `model/queue.rs`, and the
+`rand` dependency in `packages/desktop/Cargo.toml`. Main's `model::shuffled(&[T], seed)` is a seeded
+xorshift Fisher–Yates that needs no crate at all, and its own tests pin the same properties (a
+permutation that loses nothing, a seed that reproduces, two seeds that differ, an empty input that
+does not panic) plus the dead-zero-state case ours had no equivalent for.
+
+What stayed: `PlayerVm::play_queue_shuffled` and every behaviour §3.3 pins — it now builds its queue
+from `Queue::new(shuffled(&ids, seed_from_clock()).into(), 0)`, so the clock still enters only at the
+call site and the permutation is still a pure function a test can seed. `AppIcon::Shuffle` stayed;
+its asset is main's `shuffle_xxs` extract, which is the `_xxs` family every other menu glyph comes
+from, rather than the 24 px file this change added.

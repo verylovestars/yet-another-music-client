@@ -8,8 +8,8 @@
 //! the body for [`CollectionTab::Playlists`].
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::input::{Input, InputState};
@@ -21,9 +21,11 @@ use ui::{
 use ymapi::{ContextRef, CoverSize};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{self, PlaylistCell, Route, track_count};
-use crate::viewmodel::{AppVm, LibraryVm, PlaylistCreateVm, SessionVm};
+use crate::model::{self, PlaylistCell, track_count};
+use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, PlayerVm, PlaylistCreateVm, SessionVm};
 use crate::windowed::ItemSizes;
+
+use super::{EntityCardWiring, MenuHost, MenuState};
 
 /// The design's card width for this grid (`Screen - Collection`,
 /// Section - Playlists).
@@ -60,6 +62,14 @@ pub struct CollectionPlaylists {
     create: Entity<PlaylistCreateVm>,
     /// The navigator a card activates.
     app: Entity<AppVm>,
+    /// The commands a card's play control and its «⋯» reach.
+    vm: Entity<CollectionVm>,
+    player: Entity<PlayerVm>,
+    /// Which card's menu is open. View state, not the library's: signing out or
+    /// refetching has no opinion about an open popup.
+    menu: MenuState,
+    /// The focus an open popup takes, so Escape reaches it.
+    menu_focus: FocusHandle,
     /// The windowed list's own scroll position. A windowed list handles its own
     /// wheel events, so it must not sit inside a scrolling ancestor.
     list_scroll: VirtualListScrollHandle,
@@ -74,11 +84,21 @@ pub struct CollectionPlaylists {
 }
 
 impl CollectionPlaylists {
-    pub fn new(library: Entity<LibraryVm>, app: Entity<AppVm>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        library: Entity<LibraryVm>,
+        app: Entity<AppVm>,
+        vm: Entity<CollectionVm>,
+        player: Entity<PlayerVm>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             library,
             create: PlaylistCreateVm::global(cx),
             app,
+            vm,
+            player,
+            menu: MenuState::default(),
+            menu_focus: cx.focus_handle(),
             list_scroll: VirtualListScrollHandle::new(),
             item_sizes: ItemSizes::default(),
             scroll_handle: ScrollHandle::new(),
@@ -136,7 +156,14 @@ impl Render for CollectionPlaylists {
                 library.created_playlists().to_vec(),
             )
         };
-        let notice = self.create.read(cx).notice();
+        // One notice row for both sources: a creation that failed, and whatever
+        // the last command on a card had to say. One line, because the screen
+        // has one place to say something and two rows would fight for it.
+        let notice = self
+            .create
+            .read(cx)
+            .notice()
+            .or_else(|| self.vm.read(cx).notice());
 
         // Two parts, one verdict, because the grid is one list built from both:
         // a failure in either leaves the grid unable to state its own order.
@@ -223,9 +250,19 @@ impl Render for CollectionPlaylists {
         let sizes = self.item_sizes.get(&leading, grid_rows, row_height, &[]);
 
         let list_scroll = self.list_scroll.clone();
-        let app = self.app.clone();
         let has_notice = notice.is_some();
         let account_uid = model::account_uid(own.items());
+        // Cloned before the builder closure, which outlives the frame that made
+        // it and therefore cannot borrow the view.
+        let wiring = EntityCardWiring {
+            vm: self.vm.clone(),
+            player: self.player.clone(),
+            app: self.app.clone(),
+            view: cx.entity(),
+            menu: self.menu.clone(),
+            menu_focus: self.menu_focus.clone(),
+            pending: self.vm.read(cx).playing(),
+        };
 
         v_virtual_list(
             cx.entity(),
@@ -251,7 +288,7 @@ impl Render for CollectionPlaylists {
                             .gap(theme::SPACE_L)
                             .children(row.iter().map(|slot| match slot {
                                 None => create_card(),
-                                Some(cell) => playlist_card(cell, &app, account_uid),
+                                Some(cell) => playlist_card(cell, &wiring, account_uid),
                             }))
                             .into_any_element()
                     })
@@ -318,7 +355,11 @@ fn create_card() -> AnyElement {
 /// The second line is the owner's name for a playlist this account does not own,
 /// the Russian track count for one it does, and **nothing at all** when neither
 /// is known — a blank line would read as a rendering fault.
-fn playlist_card(cell: &PlaylistCell, app: &Entity<AppVm>, account_uid: Option<u64>) -> AnyElement {
+fn playlist_card(
+    cell: &PlaylistCell,
+    wiring: &EntityCardWiring<CollectionPlaylists>,
+    account_uid: Option<u64>,
+) -> AnyElement {
     if cell.is_provisional() {
         // No identity: a card the service has not confirmed. Drawn in the
         // provisional treatment and with **no** activation, so `ShelfCard`'s own
@@ -357,27 +398,25 @@ fn playlist_card(cell: &PlaylistCell, app: &Entity<AppVm>, account_uid: Option<u
         named.or(counted)
     };
 
-    let app = app.clone();
     let context = playlist.context;
+    let key = SharedString::from(format!("playlist-{uid}-{kind}"));
 
-    ShelfCard::new(
-        ElementId::Name(SharedString::from(format!("playlist-{uid}-{kind}"))),
-        playlist.title.clone(),
-    )
-    .width(CARD)
-    .subtitle(subtitle)
-    .cover(
-        playlist
-            .cover_uri
-            .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
-    )
-    // Navigation only: opening a playlist leaves the transport exactly where it
-    // was. The playlist screen is where playing one is decided.
-    .on_activate(move |_, _, cx| {
-        app.update(cx, |app, cx| app.navigate(Route::Context(context), cx));
-    })
-    .into_any_element()
+    let card = ShelfCard::new(key.clone(), playlist.title.clone())
+        .width(CARD)
+        .single_line()
+        .subtitle(subtitle)
+        .cover(
+            playlist
+                .cover_uri
+                .as_deref()
+                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+        );
+
+    // Activation opens the playlist and the cluster does the rest. A playlist
+    // the account *created* offers no library action: see `EntityCardWiring`.
+    wiring
+        .wire(card, key, context, !owned_by(account_uid, uid))
+        .into_any_element()
 }
 
 /// Whether a playlist belongs to the signed-in account.
@@ -498,3 +537,9 @@ pub(crate) const COPY: &[&str] = &[
     CONNECTION_HINT,
     RETRY,
 ];
+
+impl MenuHost for CollectionPlaylists {
+    fn menu_state(&mut self) -> &mut MenuState {
+        &mut self.menu
+    }
+}

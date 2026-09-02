@@ -35,10 +35,10 @@ use crate::model::{
     track_count,
 };
 use crate::viewmodel::{
-    ARTIST_CHUNK, AppVm, CREATE_FAILED, CollectionVm, GenresBackend, HomeVm, LibraryBackend,
-    LibraryChanged, LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm, LikesBackend,
-    LikesVm, PlayerBackend, PlayerVm, PlaylistCreateBackend, PlaylistCreateVm, PreferencesVm,
-    SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
+    ARTIST_CHUNK, AppVm, CREATE_FAILED, CollectionVm, EntityBackend, GenresBackend, HomeVm,
+    LibraryBackend, LibraryChanged, LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm,
+    LikesBackend, LikesVm, PlayerBackend, PlayerVm, PlaylistCreateBackend, PlaylistCreateVm,
+    PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, Liked, Playlist, QualityControl, Search, account_row,
@@ -592,6 +592,7 @@ type CollectionFixtures = (
     Entity<SessionVm>,
     Rc<FakeLikes>,
     Rc<FakeLibrary>,
+    Rc<FakeEntities>,
 );
 
 fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
@@ -621,13 +622,16 @@ fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
+        let entities = FakeEntities::new();
+
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(entities.clone())),
             library,
             player,
             session,
             likes,
             backend,
+            entities,
         )
     })
 }
@@ -636,7 +640,7 @@ fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
 /// changes what it renders — with no navigation and no restart.
 #[gpui::test]
 async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
-    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, likes, snapshots, _entities) = collection_globals(cx);
 
     let (_, cx) = cx.add_window_view({
         let vm = vm.clone();
@@ -714,7 +718,7 @@ async fn collections_renders_in_both_session_states(cx: &mut TestAppContext) {
 /// content would take them with it.
 #[gpui::test]
 async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
-    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, likes, snapshots, _entities) = collection_globals(cx);
     likes.answer_with(&["1", "2"]);
 
     let (view, cx) = cx.add_window_view({
@@ -800,7 +804,7 @@ fn preview_page<'a>(
     Rc<FakeLikes>,
     &'a mut VisualTestContext,
 ) {
-    let (vm, library, player, session, likes, _snapshots) = collection_globals(cx);
+    let (vm, library, player, session, likes, _snapshots, _entities) = collection_globals(cx);
     likes.answer_with(ids);
 
     let (view, cx) = cx.add_window_view({
@@ -1117,7 +1121,7 @@ fn open_collection(
     Rc<FakeLibrary>,
     &mut VisualTestContext,
 ) {
-    let (vm, library, player, session, _likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, _likes, snapshots, _entities) = collection_globals(cx);
 
     let (view, cx) = cx.add_window_view({
         let vm = vm.clone();
@@ -1443,12 +1447,13 @@ struct AlbumsTab<'a> {
     player: Entity<PlayerVm>,
     library: Entity<LibraryVm>,
     snapshots: Rc<FakeLibrary>,
+    entities: Rc<FakeEntities>,
     cx: &'a mut VisualTestContext,
 }
 
 /// A `Collection` showing `Альбомы`, signed in, with `ids` liked albums.
 fn albums_tab<'a>(cx: &'a mut TestAppContext, ids: &[u64]) -> AlbumsTab<'a> {
-    let (vm, library, player, session, _likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, _likes, snapshots, entities) = collection_globals(cx);
     snapshots.answer_with(&[], ids);
 
     let app_out = Rc::new(RefCell::new(None));
@@ -1487,6 +1492,7 @@ fn albums_tab<'a>(cx: &'a mut TestAppContext, ids: &[u64]) -> AlbumsTab<'a> {
         player,
         library,
         snapshots,
+        entities,
         cx,
     }
 }
@@ -1496,7 +1502,7 @@ fn albums_tab<'a>(cx: &'a mut TestAppContext, ids: &[u64]) -> AlbumsTab<'a> {
 /// `ensure_loaded` is idempotent.
 #[gpui::test]
 async fn selecting_the_albums_tab_loads_the_library_exactly_once(cx: &mut TestAppContext) {
-    let (vm, library, _player, session, _likes, snapshots) = collection_globals(cx);
+    let (vm, library, _player, session, _likes, snapshots, _entities) = collection_globals(cx);
     snapshots.answer_with(&[], &[11, 22]);
 
     cx.update(|cx| {
@@ -1648,7 +1654,7 @@ async fn activating_an_album_card_opens_the_album_and_plays_nothing(cx: &mut Tes
 /// route, and it is known from the snapshot.
 #[gpui::test]
 async fn an_unhydrated_album_card_still_opens(cx: &mut TestAppContext) {
-    let (vm, library, player, session, _likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, _likes, snapshots, _entities) = collection_globals(cx);
     snapshots.answer_with(&[], &[11, 22]);
     // The ids land; the summaries are still in flight behind the clock.
     snapshots.delay.set(Some(Duration::from_secs(5)));
@@ -1695,7 +1701,7 @@ async fn an_unhydrated_album_card_still_opens(cx: &mut TestAppContext) {
 /// one of them.
 #[gpui::test]
 async fn the_albums_tab_has_four_states_and_no_placeholder(cx: &mut TestAppContext) {
-    let (vm, library, player, session, _likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, _likes, snapshots, _entities) = collection_globals(cx);
 
     let (view, cx) = cx.add_window_view({
         let vm = vm.clone();
@@ -1877,7 +1883,7 @@ async fn the_albums_tab_is_no_longer_provisional(_cx: &mut TestAppContext) {
 /// reset, same destination.
 #[gpui::test]
 async fn showing_all_artists_selects_the_artists_tab(cx: &mut TestAppContext) {
-    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, likes, snapshots, _entities) = collection_globals(cx);
     likes.answer_with(&["1"]);
     snapshots.answer_with(&[11, 22], &[]);
 
@@ -1919,7 +1925,7 @@ async fn showing_all_artists_selects_the_artists_tab(cx: &mut TestAppContext) {
 /// tab is selected.
 #[gpui::test]
 async fn the_playlists_tab_renders_a_grid_and_loads_once(cx: &mut TestAppContext) {
-    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    let (vm, library, player, session, likes, snapshots, _entities) = collection_globals(cx);
     likes.answer_with(&["1"]);
     snapshots.answer_with(&[], &[]);
     snapshots.own_playlists_are(&[1000, 1001]);
@@ -2008,7 +2014,7 @@ fn preview_vm(
         let backend = install_likes(executor, cx);
 
         (
-            cx.new(|_| CollectionVm::new()),
+            cx.new(|_| CollectionVm::new(FakeEntities::new())),
             session,
             LikesVm::global(cx),
             backend,
@@ -2190,7 +2196,7 @@ async fn an_anonymous_preview_issues_no_request(cx: &mut TestAppContext) {
 
         let backend = install_likes(executor, cx);
 
-        (cx.new(|_| CollectionVm::new()), backend)
+        (cx.new(|_| CollectionVm::new(FakeEntities::new())), backend)
     });
 
     cx.update(|cx| vm.update(cx, |vm, cx| vm.load(cx)));
@@ -3392,6 +3398,7 @@ fn pages_seen(seen: &SeenRequests) -> Vec<u32> {
 fn full_page(page: u32, tracks: Vec<ymapi::TrackSummary>) -> ymapi::SearchPage {
     ymapi::SearchPage {
         tracks,
+        entities: Vec::new(),
         page,
         per_page: FIXTURE_PER_PAGE,
     }
@@ -3431,6 +3438,123 @@ fn found(title: &str) -> Vec<ymapi::TrackSummary> {
         album_id: None,
         genre: None,
     }]
+}
+
+/// A page of album or playlist results.
+fn entity_page(page: u32, entities: Vec<ymapi::LibraryEntry>) -> ymapi::SearchPage {
+    ymapi::SearchPage {
+        tracks: Vec::new(),
+        entities,
+        page,
+        per_page: FIXTURE_PER_PAGE,
+    }
+}
+
+/// An album chip answers cards, and the cards open the albums they stand for.
+#[gpui::test]
+async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext) {
+    let (backend, seen) = paging_backend(|_, page| {
+        Ok(entity_page(
+            page,
+            vec![ymapi::LibraryEntry {
+                context: ContextRef::Album { id: 12_747_464 },
+                title: "Пыль".to_string(),
+                subtitle: Some("Aigel".to_string()),
+                cover_uri: None,
+                owned: false,
+            }],
+        ))
+    });
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Albums, cx);
+            vm.query_changed("aigel".to_string(), cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        seen.borrow().len(),
+        1,
+        "the album chip issued no request, or issued two"
+    );
+    assert_eq!(
+        seen.borrow()[0].1,
+        ymapi::SearchScope::Albums,
+        "the request did not carry the album scope"
+    );
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Results { .. }),
+            "an album search did not reach the results state"
+        );
+        assert_eq!(vm.state().entities().len(), 1);
+        assert!(
+            vm.state().rows().is_empty(),
+            "an album scope answered track rows"
+        );
+        assert_eq!(
+            vm.state().entities()[0].context,
+            ContextRef::Album { id: 12_747_464 }
+        );
+    });
+}
+
+/// An empty album search is empty, and is neither a failure nor the
+/// not-implemented body an unwired chip draws.
+#[gpui::test]
+async fn an_empty_album_search_is_empty_and_not_provisional(cx: &mut TestAppContext) {
+    let (backend, _seen) = paging_backend(|_, page| Ok(entity_page(page, Vec::new())));
+    let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.scope_changed(model::SearchScope::Albums, cx);
+            vm.query_changed("нетничего".to_string(), cx);
+        })
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.state(), SearchState::Empty),
+            "an empty album search landed in {:?}",
+            vm.state()
+        );
+    });
+}
+
+/// The chip row's honesty rule, restated for the two chips that are still
+/// unwired: the wrapper widened, and exactly the scopes it can now answer became
+/// answerable.
+#[gpui::test]
+async fn exactly_the_answerable_chips_are_wired(_cx: &mut TestAppContext) {
+    for scope in [
+        model::SearchScope::All,
+        model::SearchScope::Tracks,
+        model::SearchScope::Albums,
+        model::SearchScope::Playlists,
+    ] {
+        assert!(
+            scope.wired().is_some(),
+            "{scope:?} stopped being answerable"
+        );
+    }
+
+    for scope in [model::SearchScope::Artists, model::SearchScope::Podcasts] {
+        assert!(
+            scope.wired().is_none(),
+            "{scope:?} became wired without the wrapper answering it"
+        );
+    }
+
+    // Every chip is still present and none is disabled or hidden.
+    assert_eq!(model::SearchScope::ALL.len(), 6);
 }
 
 /// Whitespace is not a query: nothing is spawned, so nothing can be issued.
@@ -3719,7 +3843,7 @@ async fn an_unwired_chip_issues_no_request(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         vm.update(cx, |vm, cx| {
-            vm.scope_changed(model::SearchScope::Playlists, cx)
+            vm.scope_changed(model::SearchScope::Podcasts, cx)
         })
     });
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -3728,7 +3852,7 @@ async fn an_unwired_chip_issues_no_request(cx: &mut TestAppContext) {
     vm.read_with(cx, |vm, _| {
         assert!(matches!(vm.state(), SearchState::Provisional));
         assert!(!vm.has_task(), "an unwired chip left work in flight");
-        assert_eq!(vm.scope(), model::SearchScope::Playlists, "the chip is lit");
+        assert_eq!(vm.scope(), model::SearchScope::Podcasts, "the chip is lit");
     });
     assert_eq!(
         seen.borrow().len(),
@@ -3857,7 +3981,14 @@ async fn activating_a_query_row_runs_the_ordinary_change_path(cx: &mut TestAppCo
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
 
     let (vm, history, input) = cx.update(|_, cx| {
@@ -3929,12 +4060,7 @@ async fn each_unwired_chip_names_itself_in_the_provisional_body(cx: &mut TestApp
     cx.run_until_parked();
     let before = seen.borrow().len();
 
-    let unwired = [
-        model::SearchScope::Artists,
-        model::SearchScope::Albums,
-        model::SearchScope::Playlists,
-        model::SearchScope::Podcasts,
-    ];
+    let unwired = [model::SearchScope::Artists, model::SearchScope::Podcasts];
 
     let mut details = Vec::with_capacity(unwired.len());
 
@@ -3989,7 +4115,14 @@ async fn the_query_the_chip_and_the_results_survive_navigation(cx: &mut TestAppC
 
     // Held the way `AppLayout` holds it: built once, for the life of the shell.
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
 
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
@@ -4542,7 +4675,14 @@ async fn the_results_list_builds_a_bounded_number_of_rows(cx: &mut TestAppContex
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -4601,7 +4741,14 @@ async fn the_results_body_installs_no_scroll_container_of_its_own(cx: &mut TestA
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -4649,7 +4796,14 @@ async fn a_new_query_returns_the_body_to_the_top(cx: &mut TestAppContext) {
     likes_for_search(cx);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let input = cx.update(|_, cx| search.read(cx).input().clone());
 
@@ -4712,7 +4866,14 @@ async fn liking_a_search_result_does_not_start_the_track(cx: &mut TestAppContext
     let (search, cx) = cx.add_window_view({
         let player = player.clone();
         move |window, cx| {
-            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+            Search::with_parts(
+                cx.new(|_| AppVm::new()),
+                player,
+                backend,
+                SearchHistoryStore::nowhere(),
+                window,
+                cx,
+            )
         }
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
@@ -4795,7 +4956,14 @@ fn search_with_one_result(
     cx.update(gpui_component::init);
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
 
@@ -4957,7 +5125,14 @@ async fn a_like_made_from_search_lands_in_the_shared_set(cx: &mut TestAppContext
     });
 
     let (search, cx) = cx.add_window_view(move |window, cx| {
-        Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+        Search::with_parts(
+            cx.new(|_| AppVm::new()),
+            player,
+            backend,
+            SearchHistoryStore::nowhere(),
+            window,
+            cx,
+        )
     });
     let (vm, likes) = cx.update(|_, cx| (search.read(cx).vm().clone(), LikesVm::global(cx)));
 
@@ -7027,6 +7202,26 @@ async fn signing_in_returns_the_output_cluster(cx: &mut TestAppContext) {
 
 /// `HomeVm` needs the session global, because `load_shelf` reads it to decide
 /// whether to issue a request at all.
+/// A window holding bare cards, wide enough that a row of them is laid out at
+/// its real geometry rather than compressed.
+///
+/// The cards are rebuilt on every frame rather than taken once, because a click
+/// repaints and `ShelfCard` is a `RenderOnce` struct that its own render
+/// consumes. `TrackRow`'s host takes its rows once
+/// (`a_row_paints_a_menu_trigger_only_where_a_menu_was_wired`) and gets away with
+/// it only because that test never clicks anything.
+fn card_host(build: impl Fn() -> Vec<ui::ShelfCard> + 'static) -> impl Render {
+    struct Host(Box<dyn Fn() -> Vec<ui::ShelfCard>>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(gpui::px(900.)).flex().children((self.0)())
+        }
+    }
+
+    Host(Box::new(build))
+}
+
 fn home_vm(cx: &mut TestAppContext) -> (Entity<HomeVm>, Entity<SessionVm>, Entity<PlayerVm>) {
     cx.update(|cx| {
         let session = cx.new(|_| SessionVm::new());
@@ -7090,12 +7285,14 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
             title: "Мой плейлист".to_string(),
             subtitle: None,
             cover_uri: Some(fixture_cover_uri("a")),
+            context: Some(ymapi::ContextRef::Playlist { uid: 1, kind: 10 }),
         },
         ymapi::ShelfEntry {
             id: "b".to_string(),
             title: "Второй".to_string(),
             subtitle: Some("Описание".to_string()),
             cover_uri: None,
+            context: None,
         },
     ];
 
@@ -7111,6 +7308,470 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
             "a designed card leaked into a loaded shelf"
         );
     }
+}
+
+/// A real shelf card opens the playlist it stands for.
+///
+/// Home drew these cards from real entities long before it could open one: the
+/// identity was on the wire and the wrapper parsed past it, so cards that looked
+/// like links did nothing. This asserts the click, not the builder — a card
+/// wired through `when_some(entry.context, ..)` is exactly as easy to get wrong
+/// as one wired unconditionally, and only a painted, clicked card tells them
+/// apart.
+///
+/// Both arms are in one test on purpose: the interesting claim is that the two
+/// cards are drawn side by side and behave differently, which two tests holding
+/// one card each cannot state.
+#[gpui::test]
+async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) {
+    let (_unused, _session, player) = home_vm(cx);
+    let app = cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.new(|_| AppVm::new())
+    });
+
+    let (home, cx) = cx.add_window_view({
+        let app = app.clone();
+        move |_, cx| Home::new(app, player, cx)
+    });
+    cx.run_until_parked();
+
+    // Published after construction: `Home::new` loads the shelf itself and an
+    // anonymous session resolves that to the designed six, so seeding before the
+    // view exists would be overwritten by the view's own command.
+    cx.update(|_, cx| {
+        home.update(cx, |home, cx| {
+            home.vm().update(cx, |vm, cx| {
+                vm.load_shelf_for_test(
+                    vec![
+                        ymapi::ShelfEntry {
+                            id: "kDIOy9a8".to_string(),
+                            title: "\u{41f}\u{440}\u{435}\u{43c}\u{44c}\u{435}\u{440}\u{430}"
+                                .to_string(),
+                            subtitle: None,
+                            cover_uri: None,
+                            context: Some(ContextRef::Playlist {
+                                uid: 692_529_388,
+                                kind: 186_618_111,
+                            }),
+                        },
+                        // The arm `Option<ContextRef>` exists for: a landing
+                        // block is not promised to hold only shapes this app has
+                        // a route for.
+                        ymapi::ShelfEntry {
+                            id: "JykesBEU".to_string(),
+                            title: "\u{414}\u{435}\u{436}\u{430}\u{432}\u{44e}".to_string(),
+                            subtitle: None,
+                            cover_uri: None,
+                            context: None,
+                        },
+                    ],
+                    cx,
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Home,
+            "the shelf moved the route by painting"
+        );
+    });
+
+    // The unidentified card paints, so the shelf is still two cards long. A
+    // shelf silently shortened to what the app can route to would be a worse lie
+    // than a card that opens nothing.
+    assert!(
+        cx.debug_bounds("shelf-JykesBEU").is_some(),
+        "an entry with no identity was dropped from the shelf instead of drawn"
+    );
+
+    click_selector(cx, "shelf-JykesBEU");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Home,
+            "a card with no identity navigated somewhere"
+        );
+    });
+
+    click_selector(cx, "shelf-kDIOy9a8");
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.route(),
+            Route::Context(ContextRef::Playlist {
+                uid: 692_529_388,
+                kind: 186_618_111,
+            }),
+            "activating a real shelf card did not open the playlist it stands for"
+        );
+    });
+}
+
+/// Absence is a claim this widget makes, and only a window can observe a box
+/// that is not there.
+#[gpui::test]
+async fn a_card_paints_a_play_control_only_where_a_play_intent_was_wired(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("plays", "Для дороги")
+                    .on_activate(|_, _, _| {})
+                    .on_play(|_, _, _| {}),
+                // Opens but does not play: every other hover response, no control.
+                ui::ShelfCard::new("opens", "Вечерний чилл").on_activate(|_, _, _| {}),
+                // Neither: a picture of a playlist.
+                ui::ShelfCard::new("inert", "Тренировка"),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("plays-play").is_some(),
+        "a card with a play intent drew no play control"
+    );
+    assert!(
+        cx.debug_bounds("opens-play").is_none(),
+        "a card with no play intent drew a control that would do nothing"
+    );
+    assert!(
+        cx.debug_bounds("inert-play").is_none(),
+        "an inert card drew a play control"
+    );
+
+    // All three still paint, so "no control" is not "no card".
+    for id in ["plays", "opens", "inert"] {
+        assert!(
+            cx.debug_bounds(id).is_some(),
+            "card {id} did not paint at all"
+        );
+    }
+}
+
+/// The control is in the cover's lower-left, inside the square rather than under
+/// it — the card is a column, so "the bottom of the card" is under the subtitle
+/// and would put the control over the next section.
+#[gpui::test]
+async fn the_play_control_sits_inside_the_covers_lower_left(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_activate(|_, _, _| {})
+                    .on_play(|_, _, _| {}),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let card = cx.debug_bounds("card").expect("the card painted nothing");
+    let play = cx.debug_bounds("card-play").expect("no play control");
+
+    // The cover is a square of the card's own width, starting at the card's top.
+    let cover_bottom = card.origin.y + card.size.width;
+
+    assert!(
+        play.origin.x >= card.origin.x,
+        "the control starts left of its own card"
+    );
+    assert!(
+        play.origin.x + play.size.width <= card.origin.x + card.size.width / 2.,
+        "the control is not in the cover's left half"
+    );
+    assert!(
+        play.origin.y + play.size.height <= cover_bottom,
+        "the control hangs below the cover, over the title"
+    );
+    assert!(
+        play.origin.y >= card.origin.y + card.size.width / 2.,
+        "the control is not in the cover's lower half"
+    );
+    assert_eq!(
+        play.size.width, play.size.height,
+        "the control is not circular"
+    );
+}
+
+/// The claim the whole two-intent design rests on: the control and the card's
+/// activate target overlap, so sibling-ness alone is not enough — the press has
+/// to be swallowed, or one click reports both intents.
+///
+/// This is a real click at a real painted position, not an assertion that two
+/// callbacks were stored in two fields.
+#[gpui::test]
+async fn clicking_the_play_control_does_not_open_the_card(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let played = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let played = played.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let played = played.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_play(move |_, _, _| played.set(played.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    assert_eq!(opened.get(), 0, "rendering opened the card");
+    assert_eq!(played.get(), 0, "rendering played the card");
+
+    click_selector(cx, "card-play");
+    assert_eq!(played.get(), 1, "clicking the play control did not play");
+    assert_eq!(
+        opened.get(),
+        0,
+        "clicking the play control also opened the entity"
+    );
+
+    // The card's centre is inside the cover and clear of the control, which sits
+    // in the lower-left corner.
+    click_selector(cx, "card");
+    assert_eq!(opened.get(), 1, "clicking the card did not open it");
+    assert_eq!(played.get(), 1, "clicking the card also started playing it");
+}
+
+/// The «⋯» is a third intent: asking for the menu must not also open the entity
+/// behind it.
+///
+/// Unlike the play control's twin of this test, it does not fail when the
+/// control's `stop_propagation` is deleted — the pill occludes the activate
+/// target underneath it — so what this pins is the outcome, not the mechanism.
+#[gpui::test]
+async fn clicking_the_menu_control_neither_opens_nor_plays_the_card(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let played = Rc::new(Cell::new(0usize));
+    let menued = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let played = played.clone();
+        let menued = menued.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let played = played.clone();
+                let menued = menued.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_play(move |_, _, _| played.set(played.get() + 1))
+                        .on_menu(move |_, _, _| menued.set(menued.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "card-more");
+
+    assert_eq!(menued.get(), 1, "clicking the «⋯» did not ask for the menu");
+    assert_eq!(opened.get(), 0, "clicking the «⋯» also opened the entity");
+    assert_eq!(played.get(), 0, "clicking the «⋯» also started playing it");
+}
+
+/// The heart is the fourth intent and the same rule holds. Its state is passed
+/// in with its handler, because a heart drawn without one is a claim about the
+/// user's library that nothing can act on.
+#[gpui::test]
+async fn clicking_the_heart_reports_only_the_like(cx: &mut TestAppContext) {
+    let opened = Rc::new(Cell::new(0usize));
+    let liked = Rc::new(Cell::new(0usize));
+
+    let (_, cx) = cx.add_window_view({
+        let opened = opened.clone();
+        let liked = liked.clone();
+
+        move |_, _| {
+            card_host(move || {
+                let opened = opened.clone();
+                let liked = liked.clone();
+
+                vec![
+                    ui::ShelfCard::new("card", "Для дороги")
+                        .on_activate(move |_, _, _| opened.set(opened.get() + 1))
+                        .on_like(true, move |_, _, _| liked.set(liked.get() + 1)),
+                ]
+            })
+        }
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "card-like");
+
+    assert_eq!(liked.get(), 1, "clicking the heart did not report a like");
+    assert_eq!(opened.get(), 0, "clicking the heart also opened the entity");
+}
+
+/// The designed arrangement, in painted pixels: both pills inside the cover,
+/// bottom-aligned with each other, the heart outermost and the «⋯» to its left.
+#[gpui::test]
+async fn the_pills_sit_inside_the_covers_lower_right(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .width(gpui::px(128.))
+                    .on_menu(|_, _, _| {})
+                    .on_like(false, |_, _, _| {}),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let card = cx.debug_bounds("card").expect("no card");
+    let more = cx.debug_bounds("card-more").expect("no «⋯»");
+    let like = cx.debug_bounds("card-like").expect("no heart");
+    // The cover is a square of the card's own width, so its bottom edge is that
+    // far down from the card's top.
+    let cover_bottom = card.origin.y + card.size.width;
+    let cover_right = card.origin.x + card.size.width;
+
+    for (name, pill) in [("«⋯»", more), ("the heart", like)] {
+        assert!(
+            pill.origin.y + pill.size.height <= cover_bottom,
+            "{name} hangs below the cover, over the title"
+        );
+        assert!(
+            pill.origin.x + pill.size.width <= cover_right,
+            "{name} hangs off the cover's right edge"
+        );
+        assert_eq!(pill.size.width, pill.size.height, "{name} is not circular");
+    }
+
+    assert_eq!(
+        more.origin.y, like.origin.y,
+        "the two pills are not on one line"
+    );
+    assert!(
+        more.origin.x + more.size.width <= like.origin.x,
+        "the «⋯» and the heart overlap"
+    );
+}
+
+/// The rule every control on this card follows: no intent, no control. A card
+/// that drew an ellipsis over an entity whose surface can back nothing would be
+/// a control that silently does nothing.
+#[gpui::test]
+async fn a_card_draws_only_the_controls_it_was_given(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| vec![ui::ShelfCard::new("card", "Для дороги").on_activate(|_, _, _| {})])
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("card").is_some(), "the card did not paint");
+    assert!(cx.debug_bounds("card-more").is_none(), "an unwired «⋯»");
+    assert!(cx.debug_bounds("card-like").is_none(), "an unwired heart");
+    assert!(cx.debug_bounds("card-play").is_none(), "an unwired play");
+}
+
+/// An open menu paints its popup, and paints it under the «⋯» rather than
+/// somewhere the pointer would have to cross the card to reach.
+///
+/// The trigger's own opacity while the menu is open is not asserted here: it is
+/// a style refinement, and a painted-bounds probe cannot see one. It is stated
+/// in `entity-card` and read off the one call site instead.
+#[gpui::test]
+async fn an_open_menu_paints_its_popup_under_the_trigger(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .width(gpui::px(128.))
+                    .on_menu(|_, _, _| {})
+                    .menu(vec![ui::ContextMenuItem::new(
+                        "card-menu-share",
+                        ui::AppIcon::Share,
+                        "Поделиться",
+                        1,
+                        |_, _, _| {},
+                    )])
+                    .menu_open(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    let more = cx.debug_bounds("card-more").expect("no «⋯»");
+    let popup = cx
+        .debug_bounds("card-popup")
+        .expect("the open menu drew nothing");
+
+    assert!(
+        popup.origin.y >= more.origin.y + more.size.height,
+        "the popup covers the control that opened it"
+    );
+    assert!(
+        cx.debug_bounds("card-menu-share").is_some(),
+        "the popup drew no items"
+    );
+}
+
+/// A menu with nothing wired is no menu: the popup is not drawn even while the
+/// surface says this card's menu is open, which is the same rule the track row's
+/// trigger follows.
+#[gpui::test]
+async fn an_open_menu_with_no_actions_paints_nothing(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_menu(|_, _, _| {})
+                    .menu_open(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("card-popup").is_none(), "an empty popup");
+}
+
+/// Pending replaces the glyph and moves nothing: a control that resized or
+/// shifted while a fetch was outstanding would move under the pointer that
+/// started it.
+#[gpui::test]
+async fn a_pending_card_keeps_its_control_where_it_was(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| vec![ui::ShelfCard::new("card", "Для дороги").on_play(|_, _, _| {})])
+    });
+    cx.run_until_parked();
+    let before = cx.debug_bounds("card-play").expect("no play control");
+
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        card_host(|| {
+            vec![
+                ui::ShelfCard::new("card", "Для дороги")
+                    .on_play(|_, _, _| {})
+                    .pending(true),
+            ]
+        })
+    });
+    cx.run_until_parked();
+    let after = cx
+        .debug_bounds("card-play")
+        .expect("a pending card drew no control at all");
+
+    assert_eq!(before.origin, after.origin, "the pending control moved");
+    assert_eq!(before.size, after.size, "the pending control resized");
+    assert!(
+        cx.debug_bounds("card").is_some(),
+        "a pending card stopped painting"
+    );
 }
 
 /// A failure is a state, and the shelf still has something to draw behind it.
@@ -7469,6 +8130,674 @@ async fn the_home_view_returns_to_the_designed_cards_on_sign_out(cx: &mut TestAp
 /// One command applied to a `LikedVm`, for the table-driven repaint test.
 type LikedCommand = Box<dyn Fn(&mut Entity<LikedVm>, &mut VisualTestContext)>;
 
+/// What a card's controls get back from the service.
+///
+/// Every state an entity command has — pending, superseded, done, refused — is a
+/// consequence of *when* a response arrives and *what* it said, and none of them
+/// is reachable against a live service inside `cargo test`. Same shape as
+/// [`FakeLikes`] and [`FakeBackend`].
+///
+/// It lists nothing: `LibraryVm`'s `collection/sync` snapshot is the app's one
+/// answer to what the account has, and [`FakeLibrary`] is the fake for that.
+struct FakeEntities {
+    /// What a card's play control gets back, keyed by the entity asked for.
+    /// An entity with nothing staged answers a failure.
+    details: RefCell<HashMap<ContextRef, ymapi::ContextDetail>>,
+    /// Every entity a play control asked about, in order, so "the superseded
+    /// response did not reach the player" is checkable.
+    detail_requests: RefCell<Vec<ContextRef>>,
+    /// Held so a test can keep a response in flight and click a second card
+    /// while the first is still outstanding. `None` answers immediately, which
+    /// is what every test that is not about the in-flight state wants.
+    delay: Cell<Option<Duration>>,
+    executor: RefCell<Option<BackgroundExecutor>>,
+    /// Every entity a like control or menu item asked about, and the state it
+    /// asked for, so «Убрать из любимых» can be checked for having asked the
+    /// right thing about the right entity rather than merely for not crashing.
+    like_calls: RefCell<Vec<(ContextRef, bool)>>,
+    /// What the mutation answers. A failure here is how the notice path is
+    /// reached without a network.
+    like_answer: RefCell<Result<(), String>>,
+}
+
+impl FakeEntities {
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            details: RefCell::new(HashMap::new()),
+            detail_requests: RefCell::new(Vec::new()),
+            delay: Cell::new(None),
+            executor: RefCell::new(None),
+            like_calls: RefCell::new(Vec::new()),
+            like_answer: RefCell::new(Ok(())),
+        })
+    }
+
+    /// Hold every detail response for `delay`, so a test can click a second card
+    /// while the first is still outstanding.
+    fn holding(self: &Rc<Self>, executor: BackgroundExecutor, delay: Duration) {
+        *self.executor.borrow_mut() = Some(executor);
+        self.delay.set(Some(delay));
+    }
+}
+
+impl EntityBackend for FakeEntities {
+    fn context_detail(
+        &self,
+        _token: Option<AccessToken>,
+        context: ContextRef,
+    ) -> Pin<Box<dyn Future<Output = Result<ymapi::ContextDetail, ApiError>>>> {
+        self.detail_requests.borrow_mut().push(context);
+
+        let answer = self.details.borrow().get(&context).cloned();
+        let held = self.delay.get().zip(self.executor.borrow().clone());
+
+        Box::pin(async move {
+            if let Some((delay, executor)) = held {
+                executor.timer(delay).await;
+            }
+
+            // An entity nothing was staged for is a failed fetch, which is the
+            // state a test wants when it is asking what a failure does.
+            answer.ok_or_else(|| ApiError::Service("no detail staged".to_string()))
+        })
+    }
+
+    fn set_entity_liked(
+        &self,
+        _token: AccessToken,
+        context: ContextRef,
+        liked: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+        self.like_calls.borrow_mut().push((context, liked));
+        let answer = self.like_answer.borrow().clone();
+
+        Box::pin(async move { answer.map_err(ApiError::Service) })
+    }
+}
+
+/// A Collection whose cards are wired to a fake service.
+///
+/// Separate from [`collection_vm`] because those tests want the entity commands
+/// to be uninteresting, while these are about them and want to say exactly what
+/// the service answers.
+fn collection_cards(
+    cx: &mut TestAppContext,
+    entities: Rc<FakeEntities>,
+) -> (Entity<CollectionVm>, Entity<SessionVm>, Entity<PlayerVm>) {
+    let executor = cx.executor();
+
+    cx.update(|cx| {
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        PreferencesVm::set_global(
+            cx.new(|_| PreferencesVm::new(PreferencesStore::nowhere())),
+            cx,
+        );
+        install_likes(executor, cx);
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        let vm = cx.new(|_| CollectionVm::new(entities));
+
+        (vm, session, player)
+    })
+}
+
+const ALBUM: ContextRef = ContextRef::Album { id: 9_018_708 };
+const OTHER_ALBUM: ContextRef = ContextRef::Album { id: 12_747_464 };
+
+fn detail_of(context: ContextRef, ids: &[&str]) -> ymapi::ContextDetail {
+    ymapi::ContextDetail {
+        context,
+        kind: ymapi::ContextKind::Album,
+        title: "Пыль".to_string(),
+        subtitle: None,
+        description: None,
+        cover_uri: None,
+        track_count: Some(ids.len() as u64),
+        total: None,
+        likes: None,
+        year: None,
+        tracks: ids
+            .iter()
+            .map(|id| track_with_id(id, Duration::from_secs(180)))
+            .collect(),
+    }
+}
+
+// --- The cards -----------------------------------------------------------
+//
+// What a card can *do*. The card tabs' four load states are `LibraryVm`'s, and
+// pinned with the `collection/sync` snapshot that answers them; what follows is
+// the play control, the heart and the «⋯».
+
+#[gpui::test]
+async fn playing_from_a_card_queues_the_whole_entity(cx: &mut TestAppContext) {
+    let library = FakeEntities::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx));
+    });
+
+    // The pending form is on the card in the frame the click happened in,
+    // before the response.
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), Some(ALBUM)));
+
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            None,
+            "the card stayed pending after the answer"
+        );
+        assert!(
+            vm.notice().is_none(),
+            "a successful play reported a failure"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        // Counted through what is *after* the current track, because the queue
+        // handle hydrates from metadata this fake does not supply: three tracks
+        // starting at the first leaves two behind it.
+        assert_eq!(
+            player.upcoming_count(),
+            2,
+            "the queue is not the whole entity, in order, from the first track"
+        );
+    });
+}
+
+/// The tab the whole feature is for, rendered in a window.
+///
+/// Every other card test drives the ViewModel or hosts a bare `ShelfCard`, and
+/// none of them opened a window on Collection's own card branch — which is how a
+/// `cx.entity().read(cx)` inside `render` shipped: the view is borrowed for the
+/// whole of its own update, so reading it from `render` aborts the process with
+/// "cannot read Collection while it is already being updated". A ViewModel test
+/// cannot see that, and neither can a bare card.
+#[gpui::test]
+async fn the_albums_tab_renders_its_grid_and_opens_a_cards_menu(cx: &mut TestAppContext) {
+    let AlbumsTab { cx, .. } = albums_tab(cx, &[11, 22]);
+
+    let card = cx
+        .debug_bounds("album-card-11")
+        .expect("the Альбомы tab drew no card");
+    assert!(card.size.width > gpui::px(0.), "the card has no width");
+    assert!(
+        cx.debug_bounds("album-card-22").is_some(),
+        "the grid drew one card and not the other"
+    );
+
+    // The cluster, and then the menu it opens — the whole path the panic was on.
+    assert!(cx.debug_bounds("album-11-play").is_some());
+    assert!(cx.debug_bounds("album-11-more").is_some());
+    assert!(cx.debug_bounds("album-11-like").is_some());
+
+    click_selector(cx, "album-11-more");
+
+    assert!(
+        cx.debug_bounds("album-11-popup").is_some(),
+        "the card's «⋯» opened nothing"
+    );
+    assert!(
+        cx.debug_bounds("album-11-menu-share").is_some(),
+        "the card's menu drew no actions"
+    );
+}
+
+/// The item a surface wired is the item that runs, driven through the real
+/// popup — the half `views::entity_menu`'s own tests cannot reach, because an
+/// item's action is only reachable through a click.
+#[gpui::test]
+async fn a_card_menu_item_runs_the_action_it_was_given(cx: &mut TestAppContext) {
+    let AlbumsTab {
+        view,
+        player,
+        entities,
+        cx,
+        ..
+    } = albums_tab(cx, &[11]);
+    let album = ContextRef::Album { id: 11 };
+    entities
+        .details
+        .borrow_mut()
+        .insert(album, detail_of(album, &["1", "2", "3"]));
+
+    click_selector(cx, "album-11-more");
+    click_selector(cx, "album-11-menu-shuffle");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let mut queued = player.queue_ids_for_test();
+        queued.sort();
+
+        assert_eq!(
+            queued,
+            ["1", "2", "3"],
+            "«Перемешать» did not reach the player through the popup"
+        );
+    });
+
+    // And choosing an action ends the menu, rather than leaving the popup over
+    // the surface the action just changed.
+    //
+    // On the state, not on the painted popup: the last frame drawn during the
+    // click still holds it, exactly as `the_heros_menu_opens_under_its_control`
+    // records for its own re-press.
+    view.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_none(),
+            "the popup outlived the action chosen from it"
+        );
+    });
+}
+
+/// A menu does not survive the tab it was opened on.
+///
+/// Nothing in `select_tab` closes it and nothing needs to: the press on the tab
+/// lands outside the popup, so the popup's own dismissal fires first and gives
+/// focus back. Written down because that is not obvious from either side —
+/// verified by deletion, in the sense that removing the dismissal wiring is what
+/// this fails on, not removing anything in `select_tab`.
+#[gpui::test]
+async fn switching_tabs_closes_an_open_card_menu(cx: &mut TestAppContext) {
+    let AlbumsTab { view, cx, .. } = albums_tab(cx, &[11]);
+
+    click_selector(cx, "album-11-more");
+    view.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_some(),
+            "the «⋯» opened nothing, so this test proves nothing"
+        );
+    });
+
+    // Through the header, because it is the view's own command that has to do
+    // the closing — not the ViewModel's.
+    click_selector(cx, CollectionTab::Overview.label());
+
+    view.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_none(),
+            "a card's menu survived the tab it was opened on"
+        );
+    });
+}
+
+/// The `Плейлисты` tab merges the account's own playlists with the ones it
+/// saved, and only the saved ones are *liked*. An own playlist draws no heart
+/// and offers no «Убрать из любимых»: the likes endpoint would answer `Ok` and
+/// change nothing, leaving a control that visibly did nothing.
+#[gpui::test]
+async fn an_own_playlist_offers_no_library_action(cx: &mut TestAppContext) {
+    // The own list's uid is what `model::account_uid` reads the account off, and
+    // a saved playlist is by definition somebody else's, so the two carry
+    // different owners.
+    let (vm, library, player, session, _likes, snapshots, _entities) = collection_globals(cx);
+    snapshots.own_playlists_are(&[1003]);
+    snapshots.liked_playlists_are(&[(139_954_184, 1632)]);
+
+    let (_, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+    });
+    cx.run_until_parked();
+    click_selector(cx, CollectionTab::Playlists.label());
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("playlist-7-1003").is_some(),
+        "the own playlist drew no card at all"
+    );
+    assert!(
+        cx.debug_bounds("playlist-7-1003-like").is_none(),
+        "an own playlist drew a heart it cannot act on"
+    );
+    // Not vacuous: the saved playlist beside it draws one.
+    assert!(
+        cx.debug_bounds("playlist-139954184-1632-like").is_some(),
+        "a saved playlist lost its heart"
+    );
+
+    click_selector(cx, "playlist-7-1003-more");
+    assert!(
+        cx.debug_bounds("playlist-7-1003-menu-unlike").is_none(),
+        "an own playlist offered «Убрать из любимых»"
+    );
+    assert!(
+        cx.debug_bounds("playlist-7-1003-menu-share").is_some(),
+        "an own playlist lost the actions it does have"
+    );
+}
+
+#[gpui::test]
+async fn queueing_an_entity_next_keeps_the_current_track_and_the_entitys_order(
+    cx: &mut TestAppContext,
+) {
+    let library = FakeEntities::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    // Something is already playing, so "next" has a current entry to be next
+    // after.
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(Rc::from(["a".to_string(), "b".to_string()]), 0, cx)
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.play_next_entity(ALBUM, &player, cx));
+    });
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_ids_for_test(),
+            ["a", "1", "2", "3", "b"],
+            "the entity was not queued after the current track in its own order"
+        );
+    });
+}
+
+/// «Перемешать» starts the entity immediately, and starts all of it: the
+/// permutation is pinned in `model::shuffle`, so what this asserts is that the
+/// whole entity reached the player and nothing was dropped on the way.
+#[gpui::test]
+async fn shuffling_an_entity_hands_the_player_every_track(cx: &mut TestAppContext) {
+    let library = FakeEntities::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2", "3", "4"]));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| vm.shuffle_entity(ALBUM, &player, cx));
+    });
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let mut queued = player.queue_ids_for_test();
+        queued.sort();
+
+        assert_eq!(queued, ["1", "2", "3", "4"], "the shuffle lost a track");
+    });
+}
+
+/// «Убрать из любимых» asks the service, and the grid reloads rather than
+/// removing the card locally: there is no undo path here, and a grid that
+/// dropped a card the service kept would misreport somebody's library until the
+/// next visit.
+#[gpui::test]
+async fn unliking_an_entity_asks_the_service_and_reloads_the_collection(cx: &mut TestAppContext) {
+    let (vm, library, _player, session, _likes, snapshots, entities) = collection_globals(cx);
+    snapshots.answer_with(&[], &[9_018_708, 7]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        library.update(cx, |library, cx| library.ensure_loaded(cx));
+    });
+    cx.run_until_parked();
+    let loads = snapshots.snapshots.get();
+
+    // The service agrees, and answers the *next* snapshot without the album —
+    // which is what the reload has to pick up.
+    snapshots.answer_with(&[], &[7]);
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike_entity(ALBUM, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        entities.like_calls.borrow().as_slice(),
+        [(ALBUM, false)],
+        "the unlike did not reach the service, or asked for the wrong state"
+    );
+    assert_eq!(
+        snapshots.snapshots.get(),
+        loads + 1,
+        "the collection was not reloaded after the unlike"
+    );
+    library.read_with(cx, |library, _| {
+        assert_eq!(
+            library.albums().keys().to_vec(),
+            [ContextRef::Album { id: 7 }],
+            "the card did not leave"
+        );
+    });
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            vm.notice().is_none(),
+            "a successful unlike reported a failure"
+        );
+    });
+}
+
+/// A refused unlike leaves the grid exactly as it was and says so. The card
+/// staying is the point: the entity is still in the library.
+#[gpui::test]
+async fn a_refused_unlike_keeps_the_card_and_reports_it(cx: &mut TestAppContext) {
+    let (vm, library, _player, session, _likes, snapshots, entities) = collection_globals(cx);
+    snapshots.answer_with(&[], &[9_018_708]);
+    *entities.like_answer.borrow_mut() = Err("500".to_string());
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        library.update(cx, |library, cx| library.ensure_loaded(cx));
+    });
+    cx.run_until_parked();
+    let loads = snapshots.snapshots.get();
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.unlike_entity(ALBUM, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        snapshots.snapshots.get(),
+        loads,
+        "a refused unlike reloaded the collection anyway"
+    );
+    library.read_with(cx, |library, _| {
+        assert_eq!(
+            library.albums().keys().len(),
+            1,
+            "the card left on a failure"
+        );
+    });
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.notice(), Some(crate::viewmodel::ENTITY_UNLIKE_FAILED));
+    });
+}
+
+/// «Поделиться» puts the entity's own address on the clipboard and says so.
+/// The address is the service's, not an invention: it is the one the web client
+/// uses, built from the identity the card already carries.
+#[gpui::test]
+async fn sharing_an_entity_copies_its_address_and_says_so(cx: &mut TestAppContext) {
+    let (vm, session, _player) = collection_cards(cx, FakeEntities::new());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.share_entity(ALBUM, cx)));
+
+    cx.update(|cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("nothing was put on the clipboard");
+
+        assert_eq!(copied, "https://music.yandex.ru/album/9018708");
+    });
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(vm.notice(), Some(crate::viewmodel::LINK_COPIED));
+    });
+}
+
+/// A failed play says so, leaves the player alone, and leaves the card usable.
+#[gpui::test]
+async fn a_failed_card_play_is_reported_and_touches_nothing(cx: &mut TestAppContext) {
+    // Nothing staged for this entity, so the fetch fails.
+    let library = FakeEntities::new();
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let before = player.read_with(cx, |player, _| player.upcoming_count());
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            None,
+            "the card is stuck pending after a failure"
+        );
+        assert_eq!(
+            vm.notice(),
+            Some(crate::viewmodel::PLAY_FAILED),
+            "a failed play said nothing"
+        );
+    });
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            before,
+            "a failed play changed the player's queue"
+        );
+    });
+}
+
+/// A second play supersedes the first: at most one fetch is outstanding, and the
+/// queue that plays is the one the user chose second.
+#[gpui::test]
+async fn a_second_play_supersedes_the_first(cx: &mut TestAppContext) {
+    let library = FakeEntities::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["a1", "a2", "a3", "a4"]));
+    library
+        .details
+        .borrow_mut()
+        .insert(OTHER_ALBUM, detail_of(OTHER_ALBUM, &["b1", "b2"]));
+    library.holding(cx.executor(), Duration::from_millis(50));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    // Before the first answers.
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(OTHER_ALBUM, &player, cx)));
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.playing(),
+            Some(OTHER_ALBUM),
+            "the first card is still the pending one"
+        );
+    });
+
+    // Both responses are held behind a timer, so the clock has to move before
+    // either lands — which is exactly what makes "the second was clicked while
+    // the first was outstanding" a real ordering rather than a hopeful one.
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        // The second entity is two tracks and the first is four, so "one
+        // upcoming" is the second and only the second.
+        assert_eq!(
+            player.upcoming_count(),
+            1,
+            "the superseded response reached the player"
+        );
+    });
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), None));
+}
+
+/// Signing out while a play is in flight drops it, so the previous account's
+/// queue cannot land in a signed-out app.
+#[gpui::test]
+async fn a_play_in_flight_does_not_survive_a_sign_out(cx: &mut TestAppContext) {
+    let library = FakeEntities::new();
+    library
+        .details
+        .borrow_mut()
+        .insert(ALBUM, detail_of(ALBUM, &["1", "2"]));
+    library.holding(cx.executor(), Duration::from_millis(50));
+
+    let (vm, session, player) = collection_cards(cx, library.clone());
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+
+    let before = player.read_with(cx, |player, _| player.upcoming_count());
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_entity(ALBUM, &player, cx)));
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.clear(cx)));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| assert_eq!(vm.playing(), None));
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.upcoming_count(),
+            before,
+            "a play from the previous account landed after the sign-out"
+        );
+    });
+}
+
 fn collection_vm(
     cx: &mut TestAppContext,
 ) -> (Entity<LikedVm>, Entity<SessionVm>, Entity<PlayerVm>) {
@@ -7584,7 +8913,7 @@ async fn tab_selection_is_observable_and_notifies(cx: &mut TestAppContext) {
         let library = cx.new(|_| LibraryVm::new(FakeLibrary::new(executor)));
         LibraryVm::set_global(library, cx);
 
-        cx.new(|_| CollectionVm::new())
+        cx.new(|_| CollectionVm::new(FakeEntities::new()))
     });
 
     let (renders, cx) = probe_window(cx, {
@@ -8110,7 +9439,7 @@ async fn signing_out_clears_the_library_and_the_liked_set_together(cx: &mut Test
 #[gpui::test]
 async fn every_collection_command_repaints(cx: &mut TestAppContext) {
     let (vm, _session, _player) = collection_vm(cx);
-    let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new()));
+    let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new(FakeEntities::new())));
 
     let (renders, cx) = probe_window(cx, {
         let vm = vm.clone();
@@ -8191,7 +9520,7 @@ async fn no_tab_is_provisional_and_selecting_any_of_them_loads_the_collection(
     // And every tab now does what only the built ones did: it is account-bound,
     // it reads the library, and selecting it is what asks for the collection.
     let (vm, session, _player) = collection_vm(cx);
-    let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new()));
+    let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new(FakeEntities::new())));
 
     cx.update(|cx| {
         session.update(cx, |session, cx| {
@@ -9741,6 +11070,236 @@ fn album_with_one_row(
     (playlist, cx)
 }
 
+/// The hero's «⋯» paints, opens its menu where the design puts it, and closes
+/// on a press outside — the same three things the row menu had to prove, on the
+/// one surface where the popup hangs off a control rather than off a row.
+#[gpui::test]
+async fn the_heros_menu_opens_under_its_control_and_closes_again(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    let trigger = cx
+        .debug_bounds("playlist-hero-more")
+        .expect("the hero drew no «⋯»");
+    assert!(
+        cx.debug_bounds("playlist-hero-popup").is_none(),
+        "the menu was open before anything was clicked"
+    );
+
+    click_selector(cx, "playlist-hero-more");
+
+    let popup = cx
+        .debug_bounds("playlist-hero-popup")
+        .expect("the «⋯» opened nothing");
+    assert!(
+        popup.origin.y >= trigger.origin.y + trigger.size.height,
+        "the popup covers the control that opened it"
+    );
+
+    // The three actions the screen can back, and not one of the design's four
+    // it cannot.
+    for selector in [
+        "playlist-hero-menu-play-next",
+        "playlist-hero-menu-shuffle",
+        "playlist-hero-menu-share",
+    ] {
+        assert!(
+            cx.debug_bounds(selector).is_some(),
+            "the hero menu is missing {selector}"
+        );
+    }
+    assert!(
+        cx.debug_bounds("playlist-hero-menu-unlike").is_none(),
+        "the hero offered a library action it cannot answer"
+    );
+
+    // A second press on the trigger closes it, which is the dismissal stamp
+    // doing its job: the press lands outside the popup first.
+    // A second press on the trigger leaves it closed, which is the dismissal
+    // stamp doing its job: the press lands outside the popup first, closing it,
+    // and the click that follows must not reopen what it just dismissed.
+    //
+    // Asserted on the state rather than on the painted popup: the toggle answers
+    // "nothing changed" and so schedules no frame, leaving the last drawn one
+    // still holding the popup.
+    click_selector(cx, "playlist-hero-more");
+    playlist.read_with(cx, |playlist, _| {
+        assert!(
+            !playlist.hero_menu_is_open(),
+            "the «⋯» reopened the menu its own press had dismissed"
+        );
+    });
+}
+
+/// Escape closes the hero's menu. It reaches the popup only because the popup
+/// takes focus when it opens: gpui dispatches from the focused element outwards,
+/// and a hero that never took focus would leave the keystroke going to whatever
+/// held it before.
+#[gpui::test]
+async fn escape_closes_the_heros_menu(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    playlist.read_with(cx, |playlist, _| assert!(playlist.hero_menu_is_open()));
+
+    cx.simulate_keystrokes("escape");
+
+    playlist.read_with(cx, |playlist, _| {
+        assert!(
+            !playlist.hero_menu_is_open(),
+            "Escape did not reach the open menu"
+        );
+    });
+}
+
+/// «Поделиться» copies the entity's address and says so on the screen, because
+/// nothing else about it is visible.
+#[gpui::test]
+async fn sharing_from_the_hero_copies_the_address_and_says_so(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-share");
+
+    cx.update(|_, cx| {
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("nothing was put on the clipboard");
+
+        assert!(
+            copied.starts_with("https://music.yandex.ru/album/"),
+            "the hero shared {copied}"
+        );
+    });
+    playlist.read_with(cx, |playlist, cx| {
+        assert_eq!(
+            playlist.vm().read(cx).notice(),
+            Some(crate::viewmodel::LINK_COPIED),
+            "the copy left nothing on screen to say it happened"
+        );
+    });
+}
+
+/// A notice describes the action that raised it. The next action clears it,
+/// rather than leaving «Ссылка скопирована» beside the controls as though it
+/// were about whatever the user did afterwards.
+#[gpui::test]
+async fn a_second_hero_action_clears_the_first_ones_notice(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (playlist, cx) = album_with_one_row(cx, player);
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-share");
+    playlist.read_with(cx, |playlist, cx| {
+        assert!(playlist.vm().read(cx).notice().is_some());
+    });
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-shuffle");
+    cx.run_until_parked();
+
+    playlist.read_with(cx, |playlist, cx| {
+        assert!(
+            playlist.vm().read(cx).notice().is_none(),
+            "the share notice outlived the action it described"
+        );
+    });
+}
+
+/// «Слушать далее» from the hero leaves what is playing alone and puts the
+/// entity behind it.
+///
+/// Driven with something already playing, which is the branch the action is
+/// *for*. Seeding the queue is the whole point: against an empty one the
+/// documented fallback starts the entity instead, so a test that ran on an empty
+/// player would pass whether this queued or played.
+#[gpui::test]
+async fn queueing_the_hero_next_keeps_the_current_track(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (_playlist, cx) = album_with_one_row(cx, player.clone());
+
+    cx.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(Rc::from(["a".to_string(), "b".to_string()]), 0, cx)
+        });
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-play-next");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let queued = player.queue_ids_for_test();
+
+        assert_eq!(
+            queued.first().map(String::as_str),
+            Some("a"),
+            "«Слушать далее» moved what was playing"
+        );
+        assert_eq!(
+            queued.last().map(String::as_str),
+            Some("b"),
+            "the entity was appended rather than inserted next"
+        );
+        assert_eq!(queued.len(), 3, "the entity did not reach the queue");
+    });
+}
+
+/// The documented exception, pinned so it cannot drift into either half of a
+/// contradiction: with an empty queue there is no current entry for anything to
+/// be *next* after, so the entity starts instead of the item reporting success
+/// and changing nothing. Both spec deltas state it.
+#[gpui::test]
+async fn queueing_next_against_an_empty_queue_starts_the_entity(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    let likes_backend = likes_for_search(cx);
+    likes_backend.answer_with(&[]);
+
+    let (_playlist, cx) = album_with_one_row(cx, player.clone());
+
+    player.read_with(cx, |player, _| {
+        assert!(
+            player.queue_ids_for_test().is_empty(),
+            "the player was not empty, so this test proves nothing"
+        );
+    });
+
+    click_selector(cx, "playlist-hero-more");
+    click_selector(cx, "playlist-hero-menu-play-next");
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        // The queue is the entity, and its first entry is *current* rather than
+        // upcoming — which is what "started" means here. The track's metadata
+        // stays absent because this player's backend resolves none.
+        assert_eq!(player.queue_ids_for_test().len(), 1);
+        assert_eq!(
+            player.upcoming_count(),
+            0,
+            "the entity was queued behind something on an empty player"
+        );
+    });
+}
+
 /// An anonymous session gets no heart on the album screen — no heart at all,
 /// not a heart without a handler.
 ///
@@ -9956,7 +11515,7 @@ async fn a_row_paints_a_menu_trigger_only_where_a_menu_was_wired(cx: &mut TestAp
 /// inside a 54 px row and be clipped to it.
 #[gpui::test]
 async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
-    let items = vec![ui::MenuItem::new(
+    let items = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -10008,7 +11567,7 @@ async fn the_open_menu_is_painted_below_its_row(cx: &mut TestAppContext) {
 /// carries for it.
 #[gpui::test]
 async fn a_closed_menu_paints_no_popup(cx: &mut TestAppContext) {
-    let items = vec![ui::MenuItem::new(
+    let items = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -10055,14 +11614,14 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
         let liked = liked.clone();
         let queued = queued.clone();
         vec![
-            ui::MenuItem::new(
+            ui::ContextMenuItem::new(
                 "row-menu-like",
                 ui::AppIcon::Heart,
                 "Нравится",
                 1,
                 move |_, _, _| liked.set(liked.get() + 1),
             ),
-            ui::MenuItem::new(
+            ui::ContextMenuItem::new(
                 "row-menu-play-next",
                 ui::AppIcon::PlayNext,
                 "Слушать далее",
@@ -10114,7 +11673,7 @@ async fn activating_a_menu_item_does_not_activate_the_row(cx: &mut TestAppContex
 /// rule that separated it rather than leaving one at the edge.
 #[gpui::test]
 async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
-    let single = vec![ui::MenuItem::new(
+    let single = vec![ui::ContextMenuItem::new(
         "row-menu-like",
         ui::AppIcon::Heart,
         "Нравится",
@@ -10122,14 +11681,14 @@ async fn a_menu_of_one_group_draws_no_divider(cx: &mut TestAppContext) {
         |_, _, _| {},
     )];
     let two_groups = vec![
-        ui::MenuItem::new(
+        ui::ContextMenuItem::new(
             "other-menu-like",
             ui::AppIcon::Heart,
             "Нравится",
             1,
             |_, _, _| {},
         ),
-        ui::MenuItem::new(
+        ui::ContextMenuItem::new(
             "other-menu-play-next",
             ui::AppIcon::PlayNext,
             "Слушать далее",
@@ -10335,7 +11894,14 @@ async fn search_history_rows_offer_no_menu(cx: &mut TestAppContext) {
     let (search, cx) = cx.add_window_view({
         let player = player.clone();
         move |window, cx| {
-            Search::with_parts(player, backend, SearchHistoryStore::nowhere(), window, cx)
+            Search::with_parts(
+                cx.new(|_| AppVm::new()),
+                player,
+                backend,
+                SearchHistoryStore::nowhere(),
+                window,
+                cx,
+            )
         }
     });
     let vm = cx.update(|_, cx| search.read(cx).vm().clone());
@@ -11703,6 +13269,15 @@ impl FakeLibrary {
     /// call that describes them, so this is not part of the snapshot.
     fn own_playlists_are(&self, kinds: &[u64]) {
         *self.own_playlists.borrow_mut() = kinds.iter().copied().map(fake_playlist).collect();
+    }
+
+    /// The playlists the account saved from other people, as the snapshot names
+    /// them: an owner and a per-owner number.
+    fn liked_playlists_are(&self, refs: &[(u64, u64)]) {
+        self.snapshot.borrow_mut().liked_playlists = refs
+            .iter()
+            .map(|&(uid, kind)| ymapi::PlaylistRef { uid, kind })
+            .collect();
     }
 }
 

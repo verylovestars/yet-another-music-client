@@ -149,3 +149,29 @@ Recorded so the next change reads the code rather than the plan.
 - **`liked_playlist_url` is re-exported from `model`** as `crate::model::liked_playlist_url` rather
   than reached as `model::share::liked_playlist_url`; `model/mod.rs` re-exports every one of its
   modules that way and none of them is addressed through its module path.
+
+## Merge note (main)
+
+Merging `main` (`2026-09-01-card-controls-and-menus`) into this branch found two popup widgets and
+two share-URL modules for the same concepts.
+
+**`ui::ActionMenu` / `ui::MenuItem` are dropped in favour of main's `ui::ContextMenu` /
+`ui::ContextMenuItem`**, which is main's reviewed name for the same widget and is what its entity
+cards, its playlist hero and its synced `entity-card` spec are written against. The *design* of this
+change survives intact and was ported onto that type: `ContextMenu` now owns the anchoring, the
+deferred paint, the window snapping, the focus and the outside-press/Escape dismissal that
+`ActionMenu` introduced, so main's three call sites stopped carrying a copy of the
+`deferred(anchored(..))` block each. It also keeps two things main added and this change did not
+have: `ContextMenuItem::danger()` and `ContextMenu::on_activate`, the handler that closes the popup
+when an item is chosen. The popup's debug selector is still `{id}-popup`.
+
+**`model/share.rs` is dropped as a module**; `liked_playlist_url` moved to `ymapi::share`, beside
+main's `ymapi::share_url`, so the app has one place that composes a `music.yandex.ru` address and one
+`WEB_ORIGIN` constant. Its three tests moved with it and a fourth was added pinning that both forms
+share the origin. `crate::model::liked_playlist_url` is therefore now `ymapi::liked_playlist_url` —
+the deviation note above about the re-export no longer applies.
+
+The delta specs' prose was renamed from `ui::ActionMenu`/`ui::MenuItem` to the surviving type names,
+and the design-system requirement now lists the entity card and the playlist hero among the surfaces
+it serves. `PlayerVm::play_next_all` kept this change's `Rc<[String]>` signature and its open-panel
+refill; main's `Vec<TrackSummary>` form was dropped and its caller maps to ids.

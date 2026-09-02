@@ -22,7 +22,7 @@ use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, Sessio
 use crate::views::CollectionPlaylists;
 use crate::windowed::ItemSizes;
 
-use super::{MenuState, TrackMenuContext, track_menu_items};
+use super::{EntityCardWiring, MenuHost, MenuState, TrackMenuContext, track_menu_items};
 
 use super::collection_albums::{self, AlbumsGrid};
 use super::collection_artists::{self, ArtistsGridState};
@@ -187,7 +187,9 @@ impl Collection {
             }
         });
 
-        let playlists = cx.new(|cx| CollectionPlaylists::new(library.clone(), app.clone(), cx));
+        let playlists = cx.new(|cx| {
+            CollectionPlaylists::new(library.clone(), app.clone(), vm.clone(), player.clone(), cx)
+        });
 
         Self {
             vm,
@@ -282,6 +284,16 @@ impl Collection {
     /// Command: close this row's menu, for a press outside it or an Escape.
     fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
             cx.notify();
         }
     }
@@ -385,7 +397,15 @@ impl Render for Collection {
                 signed_in,
                 &mut self.albums,
                 &self.library,
-                &self.app,
+                EntityCardWiring {
+                    vm: self.vm.clone(),
+                    player: self.player.clone(),
+                    app: self.app.clone(),
+                    view: cx.entity(),
+                    menu: self.menu.clone(),
+                    menu_focus: self.menu_focus.clone(),
+                    pending: self.vm.read(cx).playing(),
+                },
                 &self.scroll_handle,
                 window,
                 cx,
@@ -1001,6 +1021,14 @@ fn preview_row(
                 view.update(cx, |this, cx| this.close_menu(&dismiss_row, window, cx));
             }
         })
+        // Choosing an action ends the menu, which is what every popup does and
+        // what a user who has just acted expects to see.
+        .on_menu_activated({
+            let view = cx.entity();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
+            }
+        })
         .into_any_element()
 }
 
@@ -1300,3 +1328,9 @@ pub(crate) const COPY: &[&str] = &[
     collection_artists::EMPTY_TITLE,
     collection_artists::EMPTY_DETAIL,
 ];
+
+impl MenuHost for Collection {
+    fn menu_state(&mut self) -> &mut MenuState {
+        &mut self.menu
+    }
+}

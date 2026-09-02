@@ -11,15 +11,15 @@ use gpui::{ClipboardItem, ElementId};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    ActionMenu, AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState,
-    FILTER_HEIGHT, FilterChip, FilterField, MenuItem, PageHeader, PillButton, SKELETON_ROWS,
-    SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, ContextMenu,
+    ContextMenuItem, EmptyState, FILTER_HEIGHT, FilterChip, FilterField, PageHeader, PillButton,
+    SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
 use super::{MenuState, TrackMenuContext, crumb_page, track_menu_items, windowed_crumb_page};
 use crate::copy::{CONNECTION_HINT, COPY_LINK, PLAY_NEXT, RETRY};
-use crate::model::{GenreChip, LibraryState, liked_playlist_url};
+use crate::model::{GenreChip, LibraryState};
 use crate::viewmodel::{AppVm, LikedVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
@@ -642,7 +642,7 @@ fn hero(meta: &[String], view: &Visible<'_>, cx: &mut Context<Liked>) -> AnyElem
     let tokens = theme::tokens(cx);
     let key = SharedString::from(HERO_MENU);
     let menu_open = view.menu.is_open(&key);
-    let menu = ActionMenu::new(HERO_MENU, hero_menu_items(view, cx))
+    let menu = ContextMenu::new(HERO_MENU, hero_menu_items(view, cx))
         .focus(view.menu_focus.clone())
         .on_dismiss({
             let view = cx.entity();
@@ -813,7 +813,7 @@ fn hero(meta: &[String], view: &Visible<'_>, cx: &mut Context<Liked>) -> AnyElem
                                     // bottom-right, so the popup's top-right
                                     // lands on the button's right edge just
                                     // below it. Every other decision about the
-                                    // popup is `ActionMenu`'s.
+                                    // popup is `ContextMenu`'s.
                                     .when(menu_open, |this| {
                                         this.child(
                                             div()
@@ -839,7 +839,7 @@ fn hero(meta: &[String], view: &Visible<'_>, cx: &mut Context<Liked>) -> AnyElem
 /// hero draws no `⋯` at all. Everything a reference client puts on a playlist's
 /// menu and this app cannot perform — `Поделиться`, `Добавить в плейлист`,
 /// `Скачать`, `Удалить` — is absent for the same reason.
-fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<MenuItem> {
+fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
     let key = SharedString::from(HERO_MENU);
 
@@ -847,7 +847,7 @@ fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<MenuItem>
     if !view.ids.is_empty() {
         let view_entity = cx.entity();
         let key = key.clone();
-        items.push(MenuItem::new(
+        items.push(ContextMenuItem::new(
             ElementId::Name("liked-hero-play-next".into()),
             AppIcon::PlayNext,
             PLAY_NEXT,
@@ -869,10 +869,10 @@ fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<MenuItem>
     if let Some(url) = SessionVm::global(cx)
         .read(cx)
         .account_login()
-        .and_then(liked_playlist_url)
+        .and_then(ymapi::liked_playlist_url)
     {
         let view_entity = cx.entity();
-        items.push(MenuItem::new(
+        items.push(ContextMenuItem::new(
             ElementId::Name("liked-hero-copy-link".into()),
             AppIcon::Link,
             COPY_LINK,

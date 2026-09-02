@@ -168,3 +168,10 @@ Recorded so the next change reads the code rather than the plan.
   `Playlist::new` does — a command that is the menu's, not the screen's.
 - **`LikedVm::play_shuffled` is not written**, for the reason §5.4 records: it would be a call to a
   method `player-shuffle` has not added yet.
+
+## Merge note (main)
+
+Merging `main` into this branch: main's `Треки` tab and its tests are dropped in favour of this
+screen, which is where the liked library now lives. Nothing this change added was superseded. The
+hero's `⋯` moved from `ui::ActionMenu` to main's `ui::ContextMenu` — see `liked-more-menu`'s merge
+note — and `crate::model::liked_playlist_url` is now `ymapi::liked_playlist_url`.

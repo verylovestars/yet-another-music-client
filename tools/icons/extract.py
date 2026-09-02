@@ -57,6 +57,13 @@ SPRITE_ICONS = {
     "album_xxs": "album",
     # A microphone, which is what the design asked for by naming `mic-vocal`.
     "artist_xxs": "artist",
+    # `Перемешать`, in the card and hero context menus (design: Board - Context
+    # Menus). Same `_xxs` family as the track menu's glyphs, so a menu that
+    # mixes track actions with card actions mixes one icon family, not two.
+    # The boards also draw pin, download, edit and delete items; the sprite
+    # carries all four (`pin_xxs`, `download_xxs`, `pencil_xxs`, `bucket_xxs`)
+    # and none is extracted, because no action behind them is wired.
+    "shuffle_xxs": "shuffle",
     "share_xxs": "share",
     # The Liked hero's `Копировать ссылку` (design: Screen - Liked). Same `_xxs`
     # size as the rest of the menu-scale set, and it carries a `<clipPath>` the

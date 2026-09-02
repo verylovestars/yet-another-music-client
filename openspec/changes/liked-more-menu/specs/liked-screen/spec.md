@@ -34,7 +34,7 @@ The control SHALL NOT change the hero's height, and its absence SHALL NOT move `
 
 ### Requirement: The hero's menu is the shared action menu, anchored to its own trigger
 
-The hero SHALL open `ui::ActionMenu` — the same widget every `⋯` in the app opens, whose chrome,
+The hero SHALL open `ui::ContextMenu` — the same widget every `⋯` in the app opens, whose chrome,
 item shape, group dividers, deferred painting and dismissal the `design-system` capability specifies.
 The Liked screen SHALL contribute only which items exist and where the popup hangs: anchored below
 the trigger with its right edge aligned to the trigger's right edge.

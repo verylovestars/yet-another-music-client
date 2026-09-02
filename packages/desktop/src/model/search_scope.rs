@@ -48,7 +48,9 @@ impl SearchScope {
         match self {
             Self::All => Some(ymapi::SearchScope::All),
             Self::Tracks => Some(ymapi::SearchScope::Tracks),
-            Self::Artists | Self::Albums | Self::Playlists | Self::Podcasts => None,
+            Self::Albums => Some(ymapi::SearchScope::Albums),
+            Self::Playlists => Some(ymapi::SearchScope::Playlists),
+            Self::Artists | Self::Podcasts => None,
         }
     }
 }
@@ -60,7 +62,7 @@ mod tests {
     /// Adding a chip without deciding its wiring fails here rather than at the
     /// call site, and the row's order is pinned rather than incidental.
     #[test]
-    fn the_row_is_six_chips_and_exactly_two_are_wired() {
+    fn the_row_is_six_chips_and_exactly_four_are_wired() {
         assert_eq!(
             SearchScope::ALL,
             &[
@@ -79,6 +81,32 @@ mod tests {
             .filter(|scope| scope.wired().is_some())
             .collect();
 
-        assert_eq!(wired, vec![SearchScope::All, SearchScope::Tracks]);
+        assert_eq!(
+            wired,
+            vec![
+                SearchScope::All,
+                SearchScope::Tracks,
+                SearchScope::Albums,
+                SearchScope::Playlists,
+            ]
+        );
+    }
+
+    /// A wired chip answers tracks or entities and never both. The route draws a
+    /// card grid for one kind and a windowed track list for the other, so a
+    /// chip that claimed both would put a grid over a list.
+    #[test]
+    fn exactly_the_two_entity_chips_answer_entities() {
+        for scope in SearchScope::ALL.iter().copied() {
+            assert_eq!(
+                scope.wired().is_some_and(ymapi::SearchScope::is_entities),
+                matches!(scope, SearchScope::Albums | SearchScope::Playlists),
+                "{scope:?}"
+            );
+        }
+
+        // An unwired chip issues no request at all, so it answers neither.
+        assert_eq!(SearchScope::Artists.wired(), None);
+        assert_eq!(SearchScope::Podcasts.wired(), None);
     }
 }

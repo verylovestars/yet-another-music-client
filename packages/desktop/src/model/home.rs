@@ -294,6 +294,7 @@ mod tests {
             title: title.to_string(),
             subtitle: None,
             cover_uri: None,
+            context: None,
         }
     }
 
@@ -466,6 +467,40 @@ mod tests {
                         .to_string()
                 ),
             ]
+        );
+    }
+
+    /// The identity the shelf card is opened by, read from the body the service
+    /// actually sends. This is the assertion that would have caught the original
+    /// omission: `uid` and `kind` sat beside the title in this very fixture for
+    /// as long as the shelf drew cards that opened nothing.
+    ///
+    /// The landing entity ids — `kDIOy9a8`, `JykesBEU` — are deliberately not
+    /// asserted as identities here. They key the elements and address nothing.
+    #[test]
+    fn the_real_landing_body_carries_the_identity_each_card_opens() {
+        let response: ymapi::LandingResponse = serde_json::from_str(LIVE_LANDING_BODY)
+            .expect("the body the service actually sends must deserialise");
+
+        let state = ShelfState::for_result(response.into_entries());
+        let entries = state.entries().expect("real entities");
+
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.context)
+                .collect::<Vec<_>>(),
+            [
+                Some(ymapi::ContextRef::Playlist {
+                    uid: 692_529_388,
+                    kind: 186_618_111,
+                }),
+                Some(ymapi::ContextRef::Playlist {
+                    uid: 692_528_232,
+                    kind: 163_370_938,
+                }),
+            ],
+            "the landing feed's identities stopped reaching the shelf"
         );
     }
 

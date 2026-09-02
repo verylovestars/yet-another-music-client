@@ -163,3 +163,28 @@ nothing else reads them yet.
       time, which is `collection-artists-tab`'s first open question. Its second — whether snapshot
       failure and part failure are one state or two — is answered *two*, and `retry` is the single
       command that recovers either.
+
+## Merge note (main)
+
+Merging `main` (`2026-08-30-open-albums-and-playlists`) into this branch found a second way to fetch
+the account's liked albums and playlists. **Main's `YMApi::liked_albums`, `YMApi::playlists`, their
+`LikedAlbumsResponse` / `LikedPlaylistsResponse` / `OwnPlaylistsResponse` wire types, `merge_playlists`
+and the `LibraryEntries` state machine in `model/entries.rs` are dropped in favour of this change's
+`collection/sync` snapshot and `LibraryVm`.** One request answers the whole collection, and the
+Artists tab and the Overview already read it, so a second listing with its own fetch time would have
+been a second answer to the same question.
+
+What was kept from main's `ymapi/src/library.rs`: `LibraryEntry` and the `WireAlbum` / `WirePlaylist`
+reductions behind it, because `ymapi::search` decodes album and playlist hits into that shape — that
+is main's search feature and it stays. Their tests came across, rewritten to exercise `reduce`
+directly now that the response wrappers are gone.
+
+What was added from main that this change lacked: `YMApi::set_album_liked` and
+`YMApi::set_playlist_liked`, the like/unlike endpoints behind the entity cards' heart, together with
+`likes_path`, `playlist_like_id` and `account_uid`. `YMApi::post_form` is now one generic method
+serving both the playlist-create call (two fields, answer decoded) and the like calls (one field,
+answer discarded through `Envelope<IgnoredAny>`).
+
+`packages/ymapi/tests/live_likes.rs` reads its album round trip back through `collection_snapshot()`
+instead of the deleted `liked_albums()`, so the live probe confirms the listing the app actually
+renders.

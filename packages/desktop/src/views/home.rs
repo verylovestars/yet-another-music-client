@@ -162,7 +162,7 @@ impl Render for Home {
 
             vec![
                 hero(&wave, &self.vm, cx).into_any_element(),
-                shelf_section(&shelf, &self.vm, cx).into_any_element(),
+                shelf_section(&shelf, &self.vm, &self.app, cx).into_any_element(),
                 recent_section(&recent, &self.vm, &self.app, &self.rail_scroll, cx)
                     .into_any_element(),
             ]
@@ -317,10 +317,15 @@ fn chip(id: &'static str, label: &'static str, tokens: &theme::Tokens) -> impl I
 fn shelf_section(
     shelf: &ShelfState,
     vm: &Entity<HomeVm>,
+    app: &Entity<AppVm>,
     cx: &mut Context<Home>,
 ) -> impl IntoElement + use<> {
     let tokens = theme::tokens(cx);
     let retry_vm = vm.clone();
+    // The same navigator `recent_section` already takes, rather than a second
+    // one: "what does opening a card mean" is one answer, and threading it twice
+    // is how the two rails would come to disagree.
+    let app = app.clone();
 
     let cards: Vec<AnyElement> = match shelf.entries() {
         // Real entities replace the designed six wholesale — never topped up,
@@ -346,6 +351,24 @@ fn shelf_section(
                         .as_deref()
                         .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
                 )
+                // Opening it, not playing it — the same disposition the recent
+                // rail takes and for the same reason: the card stands for a
+                // playlist, and the screen it opens is where playing one is
+                // decided.
+                //
+                // Only when the entry resolved an identity. A landing block is
+                // not promised to hold only shapes this app has a route for, and
+                // `ShelfCard` draws no cursor and no hover for a card with no
+                // activation, so an unidentified entry renders as what it is: a
+                // picture of a playlist.
+                .when_some(entry.context, |card, context| {
+                    let app = app.clone();
+                    let route = Route::Context(context);
+
+                    card.on_activate(move |_, _, cx| {
+                        app.update(cx, |app, cx| app.navigate(route, cx));
+                    })
+                })
                 .into_any_element()
             })
             .collect(),

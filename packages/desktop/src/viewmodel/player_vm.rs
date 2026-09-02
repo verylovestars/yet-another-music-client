@@ -8,7 +8,7 @@ use audio::{AudioEngine, AudioEvent, EndReason, PlayRequest};
 use gpui::{Context, Task};
 use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
 
-use crate::model::{PlayState, PlaybackFault, Queue, RepeatMode};
+use crate::model::{PlayState, PlaybackFault, Queue, RepeatMode, seed_from_clock, shuffled};
 use crate::viewmodel::{PreferencesVm, SessionVm};
 
 /// The volume a fresh launch starts at, reproducing the design board's 64 % fill.
@@ -209,6 +209,23 @@ impl PlayerVm {
     /// refcount.
     pub fn queue(&self) -> Rc<[TrackSummary]> {
         Rc::clone(&self.queue_tracks)
+    }
+
+    /// The queue's ids, current one first — what is playing followed by what is
+    /// coming.
+    ///
+    /// Test-only, and named so. The app draws `queue()`, which is metadata
+    /// fetched in pages; the ids are what an insertion actually rearranged, and
+    /// asserting on order is the only way to catch a queue that came out
+    /// backwards.
+    #[cfg(test)]
+    pub fn queue_ids_for_test(&self) -> Vec<String> {
+        self.queue
+            .current_id()
+            .into_iter()
+            .map(str::to_string)
+            .chain(self.queue.upcoming().iter().cloned())
+            .collect()
     }
 
     /// How many ids are queued after the current one, known metadata or not.
@@ -424,15 +441,15 @@ impl PlayerVm {
     ///
     /// Shuffling is not a mode: nothing here records that the queue was
     /// shuffled, nothing displays it, and the next ordinary `play_queue` plays
-    /// the order it is handed. The randomness is the model's
-    /// ([`Queue::shuffled`]); the OS generator enters only here, at the call
-    /// site, so the permutation itself stays seedable in a test.
+    /// the order it is handed. The permutation is the model's
+    /// ([`crate::model::shuffled`]) and stays a pure, seedable function; the
+    /// clock enters only here, at the call site.
     ///
     /// An empty list is a silent no-op for the same reason `play_queue`'s is:
     /// the caller is a list that may still be loading its ids, and starting
     /// nothing is correct.
     pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
-        let Some(queue) = Queue::shuffled(ids, &mut rand::rng()) else {
+        let Some(queue) = Queue::new(shuffled(&ids, seed_from_clock()).into(), 0) else {
             return;
         };
 
@@ -492,9 +509,14 @@ impl PlayerVm {
 
     /// Command: queue a whole list immediately after the one playing.
     ///
-    /// The Liked hero's `Слушать далее`. The list arrives as ids rather than as
-    /// summaries because a hero has ids — metadata is hydrated in pages and may
-    /// not have landed for every track — and because the queue is ids anyway.
+    /// The Liked hero's «Слушать далее», and an entity card's. The list arrives
+    /// as ids rather than as summaries because a hero has ids — metadata is
+    /// hydrated in pages and may not have landed for every track — and because
+    /// the queue is ids anyway; a caller holding whole tracks maps them down.
+    ///
+    /// Not a loop over [`Self::play_next`]: each singular insertion lands
+    /// directly after the current entry, so a loop would queue an album
+    /// backwards. `Queue::insert_next_all` says the same from the other side.
     ///
     /// The same exception [`Self::play_next`] makes, for the same reason: with
     /// an empty queue there is no current entry for the list to be next after,

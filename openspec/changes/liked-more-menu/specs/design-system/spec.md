@@ -2,10 +2,10 @@
 
 ### Requirement: One anchored action menu widget serves every `⋯` in the app
 
-`packages/ui` SHALL contain exactly one anchored action menu widget, `ui::ActionMenu`, built from a
-flat list of `ui::MenuItem`s. Every surface that opens a `⋯` popup — a track row's context menu, the
-Liked hero's More — SHALL open that widget rather than assemble a popup of its own. No second popup
-implementation SHALL exist for the same purpose.
+`packages/ui` SHALL contain exactly one anchored action menu widget, `ui::ContextMenu`, built from a
+flat list of `ui::ContextMenuItem`s. Every surface that opens a `⋯` popup — a track row's context
+menu, an entity card's, the Liked hero's More and the playlist hero's — SHALL open that widget rather
+than assemble a popup of its own. No second popup implementation SHALL exist for the same purpose.
 
 The widget SHALL own the popup's whole chrome: 240 px wide, filled `bg-surface`, radius `RADIUS_XL`,
 stroked with a 1 px inset `border-hairline`, and carrying the app's one drop shadow — colour
@@ -55,7 +55,7 @@ crate.
 
 ### Requirement: The action menu owns its anchoring, its painting order and its dismissal
 
-`ui::ActionMenu` SHALL own the scaffolding around the popup, not just its contents: the caller SHALL
+`ui::ContextMenu` SHALL own the scaffolding around the popup, not just its contents: the caller SHALL
 supply the items, the corner the popup hangs from, and what to do when it is dismissed, and nothing
 else.
 

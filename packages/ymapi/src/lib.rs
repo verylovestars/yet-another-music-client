@@ -35,6 +35,7 @@ mod playlists;
 mod recent;
 mod runtime;
 mod search;
+mod share;
 mod shelf;
 mod storage;
 mod stream;
@@ -50,10 +51,13 @@ pub use cover::{CoverSize, cover_url, fetch_cover};
 pub use detail::{AlbumResponse, ContextDetail, ContextKind, PlaylistResponse};
 pub use error::{ApiError, AuthFailure};
 pub use genre::{GenreTitle, GenresResponse};
-pub use library::{AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary};
+pub use library::{
+    AlbumSummary, ArtistSummary, CollectionSnapshot, LibraryEntry, PlaylistRef, PlaylistSummary,
+};
 pub use recent::{ContextRef, RecentContext, RecentResponse};
 pub use runtime::run;
 pub use search::{LAST_SEARCH_PAGE, SearchPage, SearchScope};
+pub use share::{liked_playlist_url, share_url};
 pub use shelf::{LandingResponse, ShelfEntry};
 pub use storage::{StorageError, TokenStore};
 pub use stream::{Activation, StreamQuality, StreamSource};

@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use crate::envelope::{Envelope, non_blank};
 use crate::error::ApiError;
+use crate::recent::ContextRef;
 
 /// One entity from the landing feed, reduced to what a shelf card renders.
 ///
@@ -24,6 +25,19 @@ pub struct ShelfEntry {
     /// slot that draws the card, not to the entity, and the same entity is drawn
     /// at more than one size, so resolving it here would pick the wrong one.
     pub cover_uri: Option<String>,
+    /// Which playlist or album this card stands for, when the response says.
+    ///
+    /// **Not [`Self::id`].** That is the landing block's own entity id —
+    /// `"kDIOy9a8"` in `fixtures/landing3_personal_playlists.json` — which
+    /// addresses a landing card and nothing in the music API. The identity a
+    /// route is built from is the `uid`/`kind` pair beside the title, which this
+    /// crate parsed past until now.
+    ///
+    /// `Option` because the block is not promised to hold only shapes this app
+    /// has a route for, and an entry that resolved none must keep drawing rather
+    /// than be dropped: the shelf's length is the service's answer, and silently
+    /// shortening it would be a worse lie than a card that opens nothing.
+    pub context: Option<ContextRef>,
 }
 
 /// Choose one fetchable cover path out of what the service offered, or `None`.
@@ -47,7 +61,7 @@ pub struct ShelfEntry {
 /// This mirrors the emptiness test [`crate::cover_url`] already applies to the
 /// value it is handed (`cover.rs:95-98`), so a blank never travels further than
 /// the step that can recognise it.
-fn choose_cover(cover: &LandingCover) -> Option<String> {
+pub(crate) fn choose_cover(cover: &WireCover) -> Option<String> {
     cover
         .uri
         .iter()
@@ -166,18 +180,33 @@ struct LandingPlaylist {
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
-    cover: Option<LandingCover>,
+    cover: Option<WireCover>,
+    /// The owner's user id, half of a playlist's identity.
+    ///
+    /// Present beside `title` on every entity in
+    /// `fixtures/landing3_personal_playlists.json`, and optional here for the
+    /// same reason every other field is: one entity this cannot read skips
+    /// rather than empties the shelf.
+    #[serde(default)]
+    uid: Option<u64>,
+    /// The playlist's kind, the other half.
+    #[serde(default)]
+    kind: Option<u64>,
 }
 
-/// A cover as the landing feed states it, before [`choose_cover`] picks one path
-/// out of it.
+/// A cover as the service states it, before [`choose_cover`] picks one path out
+/// of it.
+///
+/// Shared rather than per-endpoint: the landing feed, a liked playlist and an
+/// own playlist all send this same two-shape object, and three copies of one
+/// `pic`-or-`mosaic` rule is three places for the blank-`uri` bug to come back.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LandingCover {
+pub(crate) struct WireCover {
     #[serde(default)]
-    uri: Option<String>,
+    pub(crate) uri: Option<String>,
     #[serde(default)]
-    items_uri: Vec<String>,
+    pub(crate) items_uri: Vec<String>,
 }
 
 impl LandingResponse {
@@ -222,6 +251,13 @@ impl ShelfEntry {
             title,
             subtitle: non_blank(playlist.description.as_deref()),
             cover_uri: playlist.cover.as_ref().and_then(choose_cover),
+            // Both halves or neither: a `ContextRef::Playlist` with one of them
+            // guessed would address someone else's playlist, which is worse than
+            // a card that opens nothing.
+            context: playlist
+                .uid
+                .zip(playlist.kind)
+                .map(|(uid, kind)| ContextRef::Playlist { uid, kind }),
         })
     }
 }
@@ -233,7 +269,7 @@ mod tests {
     /// The shape a `pic` cover arrives in: one templated path in `uri`.
     #[test]
     fn a_named_uri_is_chosen() {
-        let cover = LandingCover {
+        let cover = WireCover {
             uri: Some("avatars.yandex.net/a/%%".to_string()),
             items_uri: vec!["avatars.yandex.net/b/%%".to_string()],
         };
@@ -248,7 +284,7 @@ mod tests {
     /// `items_uri`.
     #[test]
     fn a_mosaic_falls_back_to_its_first_item() {
-        let cover = LandingCover {
+        let cover = WireCover {
             uri: None,
             items_uri: vec![
                 "avatars.yandex.net/one/%%".to_string(),
@@ -267,7 +303,7 @@ mod tests {
     /// `items_uri` fallback.
     #[test]
     fn a_blank_uri_does_not_shadow_the_items() {
-        let cover = LandingCover {
+        let cover = WireCover {
             uri: Some(String::new()),
             items_uri: vec!["avatars.yandex.net/one/%%".to_string()],
         };
@@ -283,7 +319,7 @@ mod tests {
     /// not fetchable either way.
     #[test]
     fn a_whitespace_uri_does_not_shadow_the_items() {
-        let cover = LandingCover {
+        let cover = WireCover {
             uri: Some("  \n".to_string()),
             items_uri: vec!["  ".to_string(), "avatars.yandex.net/two/%%".to_string()],
         };
@@ -298,7 +334,7 @@ mod tests {
     /// request is issued for an address that does not exist.
     #[test]
     fn a_cover_with_nothing_in_it_resolves_to_nothing() {
-        let cover = LandingCover {
+        let cover = WireCover {
             uri: Some("   ".to_string()),
             items_uri: vec![String::new()],
         };
@@ -308,7 +344,7 @@ mod tests {
 
     #[test]
     fn an_absent_cover_resolves_to_nothing() {
-        assert_eq!(choose_cover(&LandingCover::default()), None);
+        assert_eq!(choose_cover(&WireCover::default()), None);
     }
 
     // --- The reduction ------------------------------------------------------
@@ -319,10 +355,24 @@ mod tests {
     // playlist that is not ready yet, an error envelope — which is exactly the
     // set that must skip an entity rather than empty the shelf.
 
-    fn playlist(
+    fn playlist(title: &str, description: Option<&str>, cover: Option<WireCover>) -> LandingEntity {
+        identified(
+            title,
+            description,
+            cover,
+            Some(692_529_388),
+            Some(186_618_111),
+        )
+    }
+
+    /// The same entity with its identity stated explicitly, so a test can say
+    /// "this half is missing" without every other test restating both halves.
+    fn identified(
         title: &str,
         description: Option<&str>,
-        cover: Option<LandingCover>,
+        cover: Option<WireCover>,
+        uid: Option<u64>,
+        kind: Option<u64>,
     ) -> LandingEntity {
         LandingEntity {
             id: Some("kDIOy9a8".to_string()),
@@ -331,6 +381,8 @@ mod tests {
                     title: Some(title.to_string()),
                     description: description.map(str::to_owned),
                     cover,
+                    uid,
+                    kind,
                 }),
             }),
         }
@@ -350,7 +402,7 @@ mod tests {
         let entries = feed(vec![playlist(
             "Премьера",
             Some("Только новинки"),
-            Some(LandingCover {
+            Some(WireCover {
                 uri: Some("avatars.yandex.net/a/%%".to_string()),
                 items_uri: Vec::new(),
             }),
@@ -365,8 +417,56 @@ mod tests {
                 title: "Премьера".to_string(),
                 subtitle: Some("Только новинки".to_string()),
                 cover_uri: Some("avatars.yandex.net/a/%%".to_string()),
+                context: Some(ContextRef::Playlist {
+                    uid: 692_529_388,
+                    kind: 186_618_111,
+                }),
             }]
         );
+    }
+
+    /// The identity is the `uid`/`kind` pair, and it is **not** the landing
+    /// entity id beside it. The two were conflated for as long as this crate
+    /// parsed only one of them, and `"kDIOy9a8"` addresses nothing in the music
+    /// API — a card built from it would open a request that cannot succeed.
+    #[test]
+    fn the_identity_is_the_pair_and_not_the_landing_id() {
+        let entries = feed(vec![playlist("Премьера", None, None)])
+            .into_entries()
+            .expect("not an error");
+
+        assert_eq!(entries[0].id, "kDIOy9a8");
+        assert_eq!(
+            entries[0].context,
+            Some(ContextRef::Playlist {
+                uid: 692_529_388,
+                kind: 186_618_111,
+            })
+        );
+    }
+
+    /// Half an identity is not an identity. A `kind` with someone else's `uid`
+    /// filled in — or with a zero — addresses a real playlist that is not this
+    /// one, so the card carries nothing and opens nothing.
+    #[test]
+    fn half_an_identity_resolves_to_none() {
+        for (uid, kind) in [
+            (Some(692_529_388), None),
+            (None, Some(186_618_111)),
+            (None, None),
+        ] {
+            let entries = feed(vec![identified("Премьера", None, None, uid, kind)])
+                .into_entries()
+                .expect("not an error");
+
+            assert_eq!(
+                entries.len(),
+                1,
+                "an unidentified entity was dropped instead of drawn"
+            );
+            assert_eq!(entries[0].context, None);
+            assert_eq!(entries[0].title, "Премьера");
+        }
     }
 
     /// A personal playlist the service has not finished generating carries no

@@ -220,3 +220,12 @@ is `74d6472`, which is `collection-overview-tab` merged into
   and pinned by the design's 1001 px Content Card. The content card's border and the body's
   horizontal inset that the other change had folded into its own 143 are subtracted on top of it by
   `body_content_width`, which both tabs call, so both derive 957 at 1100 and 617 at 760.
+
+## Merge note (main)
+
+Merging `main` into this branch: `Артисты` was main's one deliberately unimplemented tab, so
+`CollectionTab::is_implemented` and `CollectionTab::provisional_subtitle` — and the placeholder body
+and the three tests that pinned them — are dropped. Nothing this change added was superseded; the
+requirement they encoded ("an unimplemented tab is never presented as an empty collection") is gone
+because there is no unimplemented tab left, which is what
+`no_tab_is_provisional_and_selecting_any_of_them_loads_the_collection` now asserts.

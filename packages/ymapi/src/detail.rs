@@ -139,7 +139,7 @@ struct WireTrackItem {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WireTrack {
+pub(crate) struct WireTrack {
     /// Sent as a JSON string in every body observed, but the service is not
     /// consistent about this across endpoints, and a number here would otherwise
     /// fail the *whole* response rather than one row. Read through
@@ -299,7 +299,7 @@ impl WireTrack {
     /// An id is required because it is what the player resolves a stream by; a
     /// title is required because it is the row's own label. Everything else is
     /// optional and the row draws around it.
-    fn reduce(&self) -> Option<TrackSummary> {
+    pub(crate) fn reduce(&self) -> Option<TrackSummary> {
         Some(TrackSummary {
             id: non_blank(self.id.as_deref())?,
             title: non_blank(self.title.as_deref())?,

@@ -37,11 +37,11 @@ use ui::{
 use ymapi::{AlbumSummary, ContextRef, CoverSize};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{HydrationState, Route, grid_columns, grid_row, grid_rows};
-use crate::viewmodel::{AppVm, LibraryVm, SessionVm};
+use crate::model::{HydrationState, grid_columns, grid_row, grid_rows};
+use crate::viewmodel::{LibraryVm, SessionVm};
 use crate::windowed::ItemSizes;
 
-use super::Collection;
+use super::{Collection, EntityCardWiring};
 
 /// The card width `Screen - Collection` gives its own cards. Fixed at every
 /// window size: only the column count follows the width, because a card that
@@ -147,7 +147,7 @@ pub(super) fn albums_page(
     signed_in: bool,
     grid: &mut AlbumsGrid,
     library: &Entity<LibraryVm>,
-    app: &Entity<AppVm>,
+    wiring: EntityCardWiring<Collection>,
     scroll_handle: &ScrollHandle,
     window: &mut Window,
     cx: &mut Context<Collection>,
@@ -155,6 +155,10 @@ pub(super) fn albums_page(
     // Reading the part here is the subscription: a batch of summaries landing
     // notifies `LibraryVm`, and this page repaints with no wiring of its own.
     let albums = library.read(cx).albums().clone();
+    // What the last command on a card had to say — a play that could not get its
+    // tracks, a refused unlike, a copied link. Drawn as the grid's first item so
+    // it scrolls with the cards rather than pinning a band above them.
+    let notice = wiring.vm.read(cx).notice();
 
     if signed_in && let Some(keys) = grid_keys(&albums) {
         let columns = columns_at(window);
@@ -164,16 +168,19 @@ pub(super) fn albums_page(
         // a gap on the list: `v_virtual_list` positions each item at the running
         // sum of the heights it was given and lays no gap between them, so a gap
         // the list drew would be a gap the scroll extent did not know about.
+        let leading: Vec<Pixels> = notice
+            .map(|_| vec![theme::TEXT_SMALL.leading() + theme::SPACE_L])
+            .unwrap_or_default();
         let sizes = grid.item_sizes.get(
-            &[],
+            &leading,
             grid_rows(keys.len(), columns),
             row_height + theme::SPACE_L,
             &[],
         );
 
         let list_scroll = grid.list_scroll.clone();
-        let app = app.clone();
         let part = albums.clone();
+        let has_notice = notice.is_some();
         #[cfg(test)]
         let built_rows = Rc::clone(&grid.built_rows);
 
@@ -185,7 +192,7 @@ pub(super) fn albums_page(
                         cx.entity(),
                         "collection-albums",
                         sizes,
-                        move |_this, range, _window, _cx| {
+                        move |_this, range, _window, cx| {
                             // Test-only, and not observable state: the window
                             // bound is what windowing exists to deliver, and
                             // nothing else can see it.
@@ -194,7 +201,12 @@ pub(super) fn albums_page(
 
                             range
                                 .map(|index| {
-                                    album_row(index, columns, row_height, &keys, &part, &app)
+                                    if has_notice && index == 0 {
+                                        return notice_line(notice, cx);
+                                    }
+
+                                    let at = if has_notice { index - 1 } else { index };
+                                    album_row(at, columns, row_height, &keys, &part, &wiring)
                                 })
                                 .collect::<Vec<_>>()
                         },
@@ -249,6 +261,21 @@ fn row_height() -> Pixels {
     ShelfCard::height(CARD, true)
 }
 
+/// The one line a command on a card leaves behind, or nothing at all.
+fn notice_line(notice: Option<&'static str>, cx: &mut gpui::App) -> AnyElement {
+    let Some(notice) = notice else {
+        return gpui::div().into_any_element();
+    };
+
+    gpui::div()
+        .w_full()
+        .pb(theme::SPACE_L)
+        .type_scale(theme::TEXT_SMALL)
+        .text_color(theme::tokens(cx).text_tertiary)
+        .child(notice)
+        .into_any_element()
+}
+
 /// One row of the grid: up to `columns` cards, drawn from the planned ids.
 ///
 /// Built from the *plan* rather than from the summaries that have arrived, so
@@ -260,7 +287,7 @@ fn album_row(
     row_height: Pixels,
     keys: &[ContextRef],
     albums: &HydrationState<AlbumSummary>,
-    app: &Entity<AppVm>,
+    wiring: &EntityCardWiring<Collection>,
 ) -> AnyElement {
     h_flex()
         // The row gap is drawn as the row's own bottom padding, because the
@@ -281,7 +308,7 @@ fn album_row(
             gpui::div()
                 .flex_none()
                 .debug_selector(move || format!("album-card-{}", context_id(key)))
-                .child(album_card(key, albums.get(&key), app))
+                .child(album_card(key, albums.get(&key), wiring))
         }))
         .into_any_element()
 }
@@ -291,12 +318,12 @@ fn album_row(
 fn album_card(
     key: ContextRef,
     summary: Option<&AlbumSummary>,
-    app: &Entity<AppVm>,
+    wiring: &EntityCardWiring<Collection>,
 ) -> impl IntoElement + use<> {
-    let app = app.clone();
+    let id = SharedString::from(format!("album-{}", context_id(key)));
 
-    ShelfCard::new(
-        SharedString::from(format!("album-{}", context_id(key))),
+    let card = ShelfCard::new(
+        id.clone(),
         summary
             .map(|summary| SharedString::from(summary.title.clone()))
             // A cell whose summary has not arrived keeps its place and its full
@@ -314,14 +341,16 @@ fn album_card(
             .cover_uri
             .as_deref()
             .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card))
-    }))
-    // Navigation and nothing else. The card stands for an album, and the screen
-    // it opens is where playing one is decided — the same one-line wiring Home's
-    // recent rail uses. The id comes from the *plan*, so a card whose metadata
-    // has not landed is still activatable: the id is the whole of the route.
-    .on_activate(move |_, _, cx| {
-        app.update(cx, |app, cx| app.navigate(Route::Context(key), cx));
-    })
+    }));
+
+    // Activation opens the album, and the hover cluster plays it, unlikes it or
+    // opens its menu. The id comes from the *plan*, so a card whose metadata has
+    // not landed is still activatable and still playable: the id is the whole of
+    // the route and the whole of the play request.
+    //
+    // Every album in this tab is one the account liked, so every card is
+    // removable — unlike the playlists tab, where an own playlist is not.
+    wiring.wire(card, id, key, true)
 }
 
 /// The artists line, or `None` when the summary names no artist.

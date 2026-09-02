@@ -20,13 +20,6 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 dirs = "5.0.1"
 
-# The shuffle permutation in `model/queue.rs`: `SliceRandom::shuffle` is an
-# unbiased Fisher-Yates and `StdRng::seed_from_u64` is what makes it testable.
-# Already resolved in `Cargo.lock` at this version as a dependency of `gpui`,
-# so naming it here adds an edge to the graph and no package to it -- the same
-# reasoning as the three above.
-rand = "0.9.2"
-
 [dev-dependencies]
 # `test-support` brings `TestAppContext`, the headless executor and the
 # `#[gpui::test]` macro. It is a *dev* dependency on purpose: dev dependencies are

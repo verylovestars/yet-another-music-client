@@ -280,3 +280,18 @@ Recorded so the next change reads the code rather than the plan.
   `ui::TrackRow` does not fit them, so the wide state keeps the board's *ratio* instead (a
   `flex_none` 349 px info column, a `flex_1 min_w_0` preview). `ui::theme` gained
   `TEXT_HERO_COMPACT` (20/700) for the compact title.
+
+## Merge note (main)
+
+Merging `main` into this branch: the `Треки` tab stays removed and `CollectionVm` does not regain any
+tracks state. Main's `CollectionVm` still owned the liked-tracks library, its filter, its memo and
+its two `LikesVm` subscriptions; all of that is dropped here in favour of `LikedVm`, and with it
+main's `UNLIKE_FAILED` re-export, `CollectionTab::Tracks` and `CollectionTab::key`.
+
+What was taken from main's `CollectionVm` instead is the part that is about *entities*: `play_entity`,
+`shuffle_entity`, `play_next_entity`, `unlike_entity`, `share_entity`, `playing()`, the notice, and
+the seam behind them — renamed `EntityBackend` / `LiveEntities`, since this branch already has a
+`LibraryBackend` that answers what the account has and these two methods answer what may be done to
+one entity. `unlike_entity` reloads through `LibraryVm::retry` rather than a per-tab refetch, because
+one request answers the whole collection and refreshing only the grid in view would leave the Artists
+tab and this Overview stale.

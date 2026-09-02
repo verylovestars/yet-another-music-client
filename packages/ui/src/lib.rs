@@ -56,8 +56,8 @@ pub use shelf_card::ShelfCard;
 mod create_card;
 pub use create_card::CreateCard;
 
-mod action_menu;
-pub use action_menu::{ActionMenu, MENU_WIDTH, MenuItem};
+mod context_menu;
+pub use context_menu::{ContextMenu, ContextMenuItem, MENU_WIDTH};
 
 mod artist_card;
 pub use artist_card::{ARTIST_CARD_COVER, ARTIST_CARD_HEIGHT, ARTIST_CARD_WIDTH, ArtistCard};

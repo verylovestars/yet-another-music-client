@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{ActionMenu, AppIcon, MenuItem, TypeScaleExt as _, theme};
+use crate::{AppIcon, ContextMenu, ContextMenuItem, TypeScaleExt as _, theme};
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -172,13 +172,18 @@ pub struct TrackRow {
     /// caller can perform. An action the caller left out is absent from the
     /// menu rather than drawn inert, and an empty list means the row offers no
     /// menu at all.
-    menu: Vec<MenuItem>,
+    menu: Vec<ContextMenuItem>,
     /// Closing the menu because the user pressed somewhere else, or pressed
     /// Escape.
     ///
     /// Separate from [`TrackRow::on_menu`]: the trigger's click is a toggle the
     /// user aimed at, and a press outside is a dismissal they did not.
     on_menu_dismiss: Option<DismissHandler>,
+    /// What choosing an item does before the item's own action — close this
+    /// menu. Separate from [`Self::on_menu_dismiss`] because that one stamps the
+    /// row so its trigger does not reopen what the press dismissed, and a
+    /// stamp left by an *item* would swallow the next press on the trigger.
+    on_menu_activated: Option<DismissHandler>,
     /// The focus the open menu takes, so Escape can reach it.
     ///
     /// Escape cannot be an action bound at the shell: gpui dispatches from the
@@ -206,6 +211,7 @@ impl TrackRow {
             on_menu: None,
             menu: Vec::new(),
             on_menu_dismiss: None,
+            on_menu_activated: None,
             menu_focus: None,
         }
     }
@@ -308,7 +314,7 @@ impl TrackRow {
     }
 
     /// The actions the menu draws while it is open.
-    pub fn menu(mut self, items: Vec<MenuItem>) -> Self {
+    pub fn menu(mut self, items: Vec<ContextMenuItem>) -> Self {
         self.menu = items;
         self
     }
@@ -316,6 +322,12 @@ impl TrackRow {
     /// What a press outside the open menu, or an Escape, does.
     pub fn on_menu_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_menu_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    /// What choosing an item does, before the item's own action.
+    pub fn on_menu_activated(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_menu_activated = Some(Rc::new(handler));
         self
     }
 
@@ -431,12 +443,18 @@ impl RenderOnce for TrackRow {
         // tree, because whether it is empty decides whether the popup is
         // declared at all -- and the answer has to be read before the value is
         // moved into the child.
-        let mut popup = ActionMenu::new(self.id.clone(), self.menu).corner(Corner::TopRight);
+        let mut popup = ContextMenu::new(self.id.clone(), self.menu).corner(Corner::TopRight);
         if let Some(handle) = self.menu_focus {
             popup = popup.focus(handle);
         }
         if let Some(dismiss) = self.on_menu_dismiss {
             popup = popup.on_dismiss(move |window, cx| dismiss(window, cx));
+        }
+        // Separate from the dismissal above: choosing an action ends the menu,
+        // and it must not go through the outside-press path, whose stamp would
+        // make the trigger's next press a no-op.
+        if let Some(close) = self.on_menu_activated {
+            popup = popup.on_activate(close);
         }
         let menu_empty = popup.is_empty();
 

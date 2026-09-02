@@ -1,5 +1,14 @@
 mod track_menu;
 pub use track_menu::{MenuState, TrackMenuContext, track_menu_items};
+
+mod entity_menu;
+pub use entity_menu::{EntityMenuActions, entity_menu_items};
+
+/// What an entity card's controls reach, wired once for every surface that
+/// draws one.
+mod entity_card;
+pub(crate) use entity_card::{EntityCardWiring, MenuHost};
+
 #[cfg(test)]
 pub(crate) fn track_menu_copy() -> &'static [&'static str] {
     track_menu::COPY

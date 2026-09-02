@@ -223,3 +223,21 @@ Recorded so the next change reads the code rather than the plan.
   **no** tab is provisional: `is_implemented` and `provisional_subtitle` are deleted along with the
   placeholder body and its copy, `reads_library` is now exactly `requires_account`, and the three
   `unimplemented_tabs_*` tests are replaced by one that asserts the placeholder's machinery is gone.
+
+## Merge note (main)
+
+Merging `main` (`2026-08-30-open-albums-and-playlists`, `2026-09-01-card-controls-and-menus`) into
+this branch found a second `Плейлисты` tab. **This change's `CollectionPlaylists` view survives;
+main's `LibraryEntries`-backed grid in `views/collection.rs` is dropped**, along with its
+two-request `YMApi::playlists` and the `merge_playlists` dedup — `collection/sync` plus this change's
+own-versus-liked split answers the same question in one request, and `model::cells` already decides
+the order.
+
+**The cards are main's.** Each playlist card is wired through the new `views/entity_card.rs` to
+`ui::ShelfCard`'s hover cluster and `views::entity_menu`'s popup, so main's rule about ownership is
+kept exactly: a playlist the account *created* draws no heart and offers no «Убрать из любимых»,
+because the likes endpoint would answer `Ok` and change nothing. Main derived that from
+`LibraryEntry::owned`; this view derives it from `model::owned_by(account_uid, uid)`, which is the
+same fact from the request that produced the card. `CollectionPlaylists` therefore gained a
+`CollectionVm`, a `PlayerVm`, a `MenuState` and a menu focus handle, and its notice row now carries
+the entity commands' notice as well as a failed creation's.

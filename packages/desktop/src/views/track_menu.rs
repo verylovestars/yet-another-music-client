@@ -6,7 +6,7 @@
 //! five chances for the menus to disagree about what a track offers.
 
 use gpui::{Entity, FocusHandle, SharedString, Window};
-use ui::{AppIcon, MenuItem};
+use ui::{AppIcon, ContextMenuItem};
 use ymapi::{ContextRef, TrackSummary};
 
 use crate::copy::PLAY_NEXT;
@@ -48,7 +48,12 @@ const GO_TO_ARTIST: &str = "Перейти к исполнителю";
 #[cfg(test)]
 const SHARE: &str = "Поделиться";
 
-/// Which row's context menu is open, on one surface.
+/// Which context menu is open, on one surface.
+///
+/// Keyed by a plain string rather than by a track, because the same rule now
+/// governs the same popup on a track row, on an entity card and on the playlist
+/// hero (`Board - Context Menus`, note 1): whoever opens one names it, and the
+/// name only has to be unique within the page that owns this value.
 ///
 /// Shared rather than repeated on each view because the rule is a property of
 /// the menu and not of any page: at most one is open, opening a second closes
@@ -167,6 +172,17 @@ impl MenuState {
         }
     }
 
+    /// Close whichever menu is open because one of its items was chosen.
+    ///
+    /// [`MenuState::close_row`] with the stamp left off, and the difference
+    /// matters: the stamp exists so a *press on an open menu's own trigger* is
+    /// not answered twice — dismissed by the press and reopened by the click.
+    /// An item is not that press. Stamping here would make the next press on the
+    /// trigger do nothing at all.
+    pub fn close_after_action(&mut self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        self.close_focused(window, cx)
+    }
+
     /// Close this row's menu, and only this row's, giving focus back.
     ///
     /// A dismissal is reported by the popup that is closing, and a stale
@@ -227,7 +243,7 @@ pub fn track_menu_items(
     row_id: &str,
     track: &TrackSummary,
     context: TrackMenuContext<'_>,
-) -> Vec<MenuItem> {
+) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
 
     // Group 1. Offered under exactly the condition the row's own heart is, so a
@@ -238,7 +254,7 @@ pub fn track_menu_items(
             ("dislike", DISLIKE, AppIcon::Dislike, false),
         ] {
             let id = track.id.clone();
-            items.push(MenuItem::new(
+            items.push(ContextMenuItem::new(
                 SharedString::from(format!("{row_id}-menu-{suffix}")),
                 icon,
                 label,
@@ -256,7 +272,7 @@ pub fn track_menu_items(
     // Group 2.
     let player = context.player.clone();
     let queued = track.clone();
-    items.push(MenuItem::new(
+    items.push(ContextMenuItem::new(
         SharedString::from(format!("{row_id}-menu-play-next")),
         AppIcon::PlayNext,
         PLAY_NEXT,
@@ -271,7 +287,7 @@ pub fn track_menu_items(
     // go anywhere, and a track the service named no album for has nowhere to go.
     if let (Some(app), Some(album)) = (context.app, track.album_id) {
         let app = app.clone();
-        items.push(MenuItem::new(
+        items.push(ContextMenuItem::new(
             SharedString::from(format!("{row_id}-menu-album")),
             AppIcon::Album,
             GO_TO_ALBUM,
