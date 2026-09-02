@@ -125,6 +125,15 @@ mod tests {
         assert_eq!(columns(f32::NAN, CARD, GAP), 1);
     }
 
+    /// The `Плейлисты` grid's own boundary, at the same card the albums grid
+    /// uses: four cards occupy 575, a fifth needs 724, and 723 is still four.
+    #[test]
+    fn the_column_count_is_what_fits_with_the_gaps_between() {
+        assert_eq!(columns(575., CARD, GAP), 4);
+        assert_eq!(columns(723., CARD, GAP), 4);
+        assert_eq!(columns(724., CARD, GAP), 5);
+    }
+
     /// The minimum window still draws a usable grid rather than one column.
     #[test]
     fn the_minimum_window_keeps_several_columns() {

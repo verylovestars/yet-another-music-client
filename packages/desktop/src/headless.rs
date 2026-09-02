@@ -30,14 +30,15 @@ use crate::features::{
 use crate::model::Route;
 use crate::model::{
     self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibrarySnapshotState, LibraryState,
-    MoreState, PlayState, PreferencesStore, RecentState, RepeatMode, SearchHistoryEntry,
-    SearchHistoryStore, SearchState, Session, ShelfState, ThemeMode, WaveState, track_count,
+    MoreState, PlayState, PlaylistCell, PreferencesStore, RecentState, RepeatMode,
+    SearchHistoryEntry, SearchHistoryStore, SearchState, Session, ShelfState, ThemeMode, WaveState,
+    track_count,
 };
 use crate::viewmodel::{
-    ARTIST_CHUNK, AppVm, CollectionVm, GenresBackend, HomeVm, LibraryBackend, LibraryChanged,
-    LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm, LikesBackend, LikesVm,
-    PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm,
-    ThemeVm, UNLIKE_FAILED,
+    ARTIST_CHUNK, AppVm, CREATE_FAILED, CollectionVm, GenresBackend, HomeVm, LibraryBackend,
+    LibraryChanged, LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm, LikesBackend,
+    LikesVm, PlayerBackend, PlayerVm, PlaylistCreateBackend, PlaylistCreateVm, PreferencesVm,
+    SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, Liked, Playlist, QualityControl, Search, account_row,
@@ -609,9 +610,14 @@ fn collection_globals(cx: &mut TestAppContext) -> CollectionFixtures {
         // them; the shelves read the snapshot from that one.
         let likes = install_likes(executor.clone(), cx);
 
-        let backend = FakeLibrary::new(executor);
+        let backend = FakeLibrary::new(executor.clone());
         let library = cx.new(|_| LibraryVm::new(backend.clone()));
         LibraryVm::set_global(library.clone(), cx);
+
+        // The `Плейлисты` body reaches this global in its constructor, so a
+        // test that built the page without it would panic before rendering.
+        let create = cx.new(|_| PlaylistCreateVm::new(FakeCreate::new(executor)));
+        PlaylistCreateVm::set_global(create, cx);
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
@@ -761,10 +767,6 @@ async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
     // painted in this window keeps answering.
     vm.read_with(cx, |vm, _| {
         assert_eq!(vm.tab(), CollectionTab::Artists);
-        assert!(
-            vm.tab().is_implemented(),
-            "`Артисты` is provisional again, so this presses a placeholder"
-        );
     });
     view.read_with(cx, |view, _| {
         assert_eq!(
@@ -775,14 +777,13 @@ async fn the_tab_row_is_identical_over_every_body(cx: &mut TestAppContext) {
     });
     all_tabs_present(cx, "the artists grid");
 
-    // The one that is still unbuilt keeps the provisional body, and the tab row
-    // survives it.
+    // And the last of the four, which has a grid of its own now: the tab row is
+    // identical over it too.
     click_selector(cx, CollectionTab::Playlists.label());
     vm.read_with(cx, |vm, _| {
         assert_eq!(vm.tab(), CollectionTab::Playlists);
-        assert!(!vm.tab().is_implemented());
     });
-    all_tabs_present(cx, "provisional");
+    all_tabs_present(cx, "the playlists grid");
 }
 
 // --- The `Артисты` tab ------------------------------------------------------
@@ -1523,14 +1524,12 @@ async fn the_albums_grid_scrolls_only_on_the_tab_selection_path(cx: &mut TestApp
     });
 }
 
-/// The tab reports itself implemented and account-bound, with no provisional
-/// subtitle — and its copy never dresses one state as another.
+/// The tab reports itself account-bound and a reader of the library — and its
+/// copy never dresses one state as another.
 #[gpui::test]
 async fn the_albums_tab_is_no_longer_provisional(_cx: &mut TestAppContext) {
-    assert!(CollectionTab::Albums.is_implemented());
     assert!(CollectionTab::Albums.requires_account());
     assert!(CollectionTab::Albums.reads_library());
-    assert_eq!(CollectionTab::Albums.provisional_subtitle(), None);
 
     // `Раздел ещё не готов` is Collection's own copy, and the `Альбомы` body is
     // built in another file that does not draw it.
@@ -1597,6 +1596,63 @@ async fn showing_all_artists_selects_the_artists_tab(cx: &mut TestAppContext) {
             view.offset_for_test(),
             gpui::Point::default(),
             "`Показать все` selected the tab without returning to the top"
+        );
+    });
+}
+
+/// Selecting `Плейлисты` renders the grid rather than the provisional
+/// placeholder, and asks for the library exactly once however many times the
+/// tab is selected.
+#[gpui::test]
+async fn the_playlists_tab_renders_a_grid_and_loads_once(cx: &mut TestAppContext) {
+    let (vm, library, player, session, likes, snapshots) = collection_globals(cx);
+    likes.answer_with(&["1"]);
+    snapshots.answer_with(&[], &[]);
+    snapshots.own_playlists_are(&[1000, 1001]);
+
+    let (_view, cx) = cx.add_window_view({
+        let vm = vm.clone();
+        let library = library.clone();
+        move |_, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(vm, library, player, app, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+
+    let after_arrival = snapshots.snapshots.get();
+    assert_eq!(after_arrival, 1, "arriving on Collection loaded once");
+
+    // Selecting the tab twice must not issue a second load: `ensure_loaded` is
+    // idempotent, and `Loading` is what makes that true.
+    for _ in 0..2 {
+        cx.update(|_, cx| {
+            vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx));
+            vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Overview, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    assert_eq!(
+        snapshots.snapshots.get(),
+        after_arrival,
+        "selecting the tab issued a second load"
+    );
+
+    // The tab has a body, so it is not one of the provisional ones any more.
+    assert!(CollectionTab::Playlists.requires_account());
+    assert!(CollectionTab::Playlists.reads_library());
+
+    library.read_with(cx, |library, _| {
+        assert_eq!(
+            library.own_playlists().items().len(),
+            2,
+            "the grid had nothing to draw"
         );
     });
 }
@@ -7137,6 +7193,12 @@ fn collection_vm_with_likes(cx: &mut TestAppContext) -> CollectionFixture {
         // as mandatory here as the session is: `load_tracks` asks it for them.
         let backend = install_likes(executor.clone(), cx);
 
+        // Every tab reads the collection now, so `select_tab` always reaches
+        // this global — a fixture without it panics on the first tab press
+        // rather than on a particular one.
+        let library = cx.new(|_| LibraryVm::new(FakeLibrary::new(executor.clone())));
+        LibraryVm::set_global(library, cx);
+
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
 
         (
@@ -7194,9 +7256,22 @@ fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
 
 #[gpui::test]
 async fn tab_selection_is_observable_and_notifies(cx: &mut TestAppContext) {
-    // The tab is all `CollectionVm` holds now, and it needs no globals to hold
-    // it: the liked library moved to `LikedVm` with the screen it belongs to.
-    let vm = cx.update(|cx| cx.new(|_| CollectionVm::new()));
+    // The tab is all `CollectionVm` holds now — the liked library moved to
+    // `LikedVm` with the screen it belongs to — but every tab reads the
+    // collection, so selecting one reaches `LibraryVm`'s global and this
+    // installs it. The load itself is idempotent and is
+    // `selecting_the_albums_tab_loads_the_library_exactly_once`'s subject; what
+    // is asserted here is only the notify.
+    let executor = cx.executor();
+    let vm = cx.update(|cx| {
+        // Anonymous, so `ensure_loaded` returns without a request of any kind.
+        SessionVm::set_global(cx.new(|_| SessionVm::new()), cx);
+
+        let library = cx.new(|_| LibraryVm::new(FakeLibrary::new(executor)));
+        LibraryVm::set_global(library, cx);
+
+        cx.new(|_| CollectionVm::new())
+    });
 
     let (renders, cx) = probe_window(cx, {
         let vm = vm.clone();
@@ -7207,10 +7282,6 @@ async fn tab_selection_is_observable_and_notifies(cx: &mut TestAppContext) {
 
     let before = renders.get();
 
-    // A tab that reads nothing, so this stays about the notify: a tab that reads
-    // the library also asks `LibraryVm` to load, which is
-    // `selecting_the_albums_tab_loads_the_library_exactly_once`'s subject and
-    // needs that global installed.
     cx.update(|_, cx| vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Playlists, cx)));
     cx.run_until_parked();
 
@@ -7769,7 +7840,7 @@ async fn every_collection_command_repaints(cx: &mut TestAppContext) {
 /// play, rather than drawn dimmed.
 #[gpui::test]
 async fn the_actions_cluster_is_absent_without_playable_rows(cx: &mut TestAppContext) {
-    let (vm, _session, _player) = collection_vm(cx);
+    let (_vm, _session, _player) = collection_vm(cx);
 
     for state in [
         LibraryState::Idle,
@@ -7779,24 +7850,32 @@ async fn the_actions_cluster_is_absent_without_playable_rows(cx: &mut TestAppCon
         assert!(!state.has_playable_rows(), "{state:?}");
         assert_eq!(state.count(), None, "{state:?}");
     }
-
-    // An unimplemented tab has none either, whatever the library holds.
-    let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new()));
-    let (ids, rows) = liked(&["1"]);
-    cx.update(|cx| {
-        vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx));
-        tabs.update(cx, |tabs, cx| tabs.select_tab(CollectionTab::Playlists, cx));
-    });
-
-    tabs.read_with(cx, |tabs, _| assert!(!tabs.tab().is_implemented()));
-    vm.read_with(cx, |vm, _| {
-        // The view gates the cluster on `tab.is_implemented() && has_playable_rows()`.
-        assert!(vm.library().has_playable_rows());
-    });
 }
 
+/// No tab is provisional any more. The three `unimplemented_tabs_*` tests this
+/// replaces each named the tabs that were still placeholders; `Артисты`,
+/// `Альбомы` and `Плейлисты` have each since acquired a body, four states of
+/// their own and their own tests, so the requirement they encoded is gone and
+/// what is left to assert is that its *machinery* is gone with it.
 #[gpui::test]
-async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
+async fn no_tab_is_provisional_and_selecting_any_of_them_loads_the_collection(
+    cx: &mut TestAppContext,
+) {
+    // The placeholder's own copy is drawn nowhere on the route, in any tab and
+    // in either session state — `CollectionTab::provisional_subtitle` and the
+    // body that rendered it are both deleted, and this is what would catch
+    // either coming back.
+    for line in crate::views::collection_copy() {
+        assert!(!line.contains("ещё не готов"), "{line}");
+        assert!(!line.contains("появятся позже"), "{line}");
+    }
+    for line in crate::views::collection_playlists_copy() {
+        assert!(!line.contains("ещё не готов"), "{line}");
+        assert!(!line.contains("появятся позже"), "{line}");
+    }
+
+    // And every tab now does what only the built ones did: it is account-bound,
+    // it reads the library, and selecting it is what asks for the collection.
     let (vm, session, _player) = collection_vm(cx);
     let tabs = cx.update(|cx| cx.new(|_| CollectionVm::new()));
 
@@ -7806,75 +7885,22 @@ async fn unimplemented_tabs_issue_no_request(cx: &mut TestAppContext) {
         })
     });
 
-    // One tab, now that `Артисты` and `Альбомы` are both built — a loop over
-    // the one that is left rather than a list, so the next tab to be filled is
-    // removed from a single place.
-    {
-        let tab = CollectionTab::Playlists;
-
-        assert!(!tab.is_implemented(), "{tab:?}");
-        assert!(!tab.requires_account(), "{tab:?}");
-        assert!(!tab.reads_library(), "{tab:?}");
+    for tab in CollectionTab::ALL.iter().copied() {
+        assert!(tab.requires_account(), "{tab:?}");
+        assert!(tab.reads_library(), "{tab:?}");
 
         cx.update(|cx| tabs.update(cx, |tabs, cx| tabs.select_tab(tab, cx)));
         cx.run_until_parked();
-
-        // Selecting a tab never loads: only `LikedVm::load` does, and the tab
-        // no longer owns the library at all.
-        vm.read_with(cx, |vm, _| {
-            assert!(
-                matches!(vm.library(), LibraryState::Idle),
-                "{tab:?} triggered a load"
-            );
-        });
-    }
-}
-
-/// The one that is left is provisional, not empty. Confusing the two would
-/// tell a user a collection is empty when the app simply cannot read it.
-///
-/// Neither `Артисты` nor `Альбомы` is among them any more: each has a body, so
-/// each must carry no provisional subtitle at all — which is
-/// `the_albums_tab_is_no_longer_provisional`'s subject.
-#[gpui::test]
-async fn unimplemented_tabs_are_not_presented_as_empty(_cx: &mut TestAppContext) {
-    let copy = crate::views::collection_copy();
-    let unimplemented = copy
-        .iter()
-        .find(|line| line.contains("ещё не готов"))
-        .expect("the unimplemented title is defined");
-
-    assert!(!unimplemented.contains("пока нет"), "{unimplemented}");
-    assert!(!unimplemented.contains("Не удалось"), "{unimplemented}");
-
-    {
-        let tab = CollectionTab::Playlists;
-        let subtitle = tab.provisional_subtitle().expect("names itself");
-
-        assert!(subtitle.contains("появятся позже"), "{subtitle}");
-        assert!(!subtitle.contains("пока нет"), "{subtitle}");
-        assert!(!subtitle.contains("Не удалось"), "{subtitle}");
-    }
-}
-
-#[gpui::test]
-async fn unimplemented_tabs_do_not_depend_on_the_session(_cx: &mut TestAppContext) {
-    {
-        // The body branches on `is_implemented()` before it looks at the
-        // session at all, and it does not read it.
-        let tab = CollectionTab::Playlists;
-
-        assert!(!tab.is_implemented());
-        assert!(!tab.requires_account());
     }
 
-    // And neither `Артисты` nor `Альбомы` is one of them: each has a body in
-    // every session state, so nothing draws `"Раздел ещё не готов"` for either.
-    for tab in [CollectionTab::Artists, CollectionTab::Albums] {
-        assert!(tab.is_implemented(), "{tab:?}");
-        assert!(tab.requires_account(), "{tab:?}");
-        assert_eq!(tab.provisional_subtitle(), None, "{tab:?}");
-    }
+    // `LikedVm` is what loads the liked *tracks*, and no tab selection has ever
+    // asked it to: the tab row left that list behind with `collection-overview-tab`.
+    vm.read_with(cx, |vm, _| {
+        assert!(
+            matches!(vm.library(), LibraryState::Idle),
+            "a tab selection loaded the liked tracks"
+        );
+    });
 }
 
 #[gpui::test]
@@ -11358,6 +11384,12 @@ impl FakeLibrary {
             liked_tracks_updated_at: None,
         };
     }
+
+    /// Which playlists the account owns. The service answers *which* in the same
+    /// call that describes them, so this is not part of the snapshot.
+    fn own_playlists_are(&self, kinds: &[u64]) {
+        *self.own_playlists.borrow_mut() = kinds.iter().copied().map(fake_playlist).collect();
+    }
 }
 
 fn fake_artist(id: u64) -> ArtistSummary {
@@ -11382,6 +11414,7 @@ fn fake_playlist(kind: u64) -> PlaylistSummary {
         context: ContextRef::Playlist { uid: 7, kind },
         title: format!("playlist {kind}"),
         cover_uri: None,
+        owner_name: None,
         track_count: Some(3),
     }
 }
@@ -11501,6 +11534,7 @@ impl LibraryBackend for FakeLibrary {
                     context: reference.into(),
                     title: format!("liked {}", reference.kind),
                     cover_uri: None,
+                    owner_name: Some(format!("owner {}", reference.uid)),
                     track_count: None,
                 })
                 .collect())
@@ -11896,4 +11930,459 @@ async fn the_library_says_when_the_snapshot_and_each_part_land(cx: &mut TestAppC
     }
 
     drop(subscription);
+}
+
+// --- Creating a playlist ---------------------------------------------------
+
+/// Two creations in flight resolve to their own cards. The token is what makes
+/// that true: without it the second answer would settle whichever provisional
+/// entry happened to be first.
+#[gpui::test]
+async fn two_provisional_playlists_resolve_independently(cx: &mut TestAppContext) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    let (first, second) = cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            (
+                library.insert_provisional_playlist("Вечер", cx),
+                library.insert_provisional_playlist("Утро", cx),
+            )
+        })
+    });
+
+    assert_ne!(first, second, "two creations were handed one token");
+
+    library.read_with(cx, |library, _| {
+        // Newest first, at the head of the account's own playlists.
+        assert_eq!(
+            library
+                .created_playlists()
+                .iter()
+                .map(PlaylistCell::title)
+                .collect::<Vec<_>>(),
+            vec!["Утро", "Вечер"]
+        );
+        assert!(
+            library
+                .created_playlists()
+                .iter()
+                .all(PlaylistCell::is_provisional)
+        );
+    });
+
+    // The *second* one answers first, and settles its own card in place.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(second, Some(fake_playlist(1010)), cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 2);
+        assert!(
+            !cells[0].is_provisional(),
+            "the confirmed playlist did not replace its own entry"
+        );
+        assert_eq!(
+            cells[0].title(),
+            "playlist 1010",
+            "the service's title is what the settled card draws"
+        );
+        assert!(
+            cells[0].context().is_some(),
+            "a settled card has an identity and is activatable"
+        );
+        assert_eq!(
+            cells[1].title(),
+            "Вечер",
+            "the other creation's card was disturbed"
+        );
+        assert!(cells[1].is_provisional());
+    });
+
+    // A failure removes its card and leaves nothing behind.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(first, None, cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        assert_eq!(library.created_playlists().len(), 1);
+        assert!(!library.created_playlists()[0].is_provisional());
+    });
+}
+
+/// A response that arrives after the account went away puts no card back.
+#[gpui::test]
+async fn resolving_a_token_that_clear_already_dropped_does_nothing(cx: &mut TestAppContext) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    let id = cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.insert_provisional_playlist("Вечер", cx)
+        })
+    });
+
+    cx.update(|cx| library.update(cx, |library, cx| library.clear(cx)));
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "signing out left a card from the previous account on screen"
+        );
+    });
+
+    // The in-flight creation answers now. It may not resurrect anything.
+    cx.update(|cx| {
+        library.update(cx, |library, cx| {
+            library.resolve_provisional_playlist(id, Some(fake_playlist(1010)), cx);
+        });
+    });
+
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "a response for the previous account drew a card"
+        );
+    });
+}
+
+/// The width a grid derives its column count from is a sum, not a guess.
+/// Pinned against the constants it is the sum of, so moving any of them is a
+/// failing test rather than a grid one card too wide.
+#[gpui::test]
+async fn the_shell_chrome_width_is_the_sum_of_its_parts(_cx: &mut TestAppContext) {
+    let chrome = ui::theme::SPACE_XS           // the shell's left padding
+        + ui::theme::NAVBAR_WIDTH              // the rail
+        + ui::theme::SPACE_S                   // rail to outlet
+        + ui::theme::SPACE_S; // the shell's right padding
+
+    assert_eq!(crate::SHELL_CHROME_WIDTH, chrome);
+
+    // And what a body's content box is left with: the outlet's hairline border
+    // on each side, and the body's own horizontal padding.
+    let viewport = gpui::px(1100.);
+    assert_eq!(
+        crate::body_content_width(viewport),
+        viewport - chrome - gpui::px(2.) - ui::BODY_PADDING_X * 2.
+    );
+}
+
+/// The `Плейлисты` tab's copy says what it means, and never that the account
+/// has no playlists when nothing was read.
+#[gpui::test]
+async fn the_playlists_tab_never_reports_a_failure_as_an_empty_collection(
+    _cx: &mut TestAppContext,
+) {
+    let copy = crate::views::collection_playlists_copy();
+
+    let failed = copy
+        .iter()
+        .find(|line| line.starts_with("Не удалось загрузить"))
+        .expect("the failure title is defined");
+    assert!(
+        !failed.contains("пока нет"),
+        "the failure title reads as an empty collection: {failed}"
+    );
+
+    let empty = copy
+        .iter()
+        .find(|line| line.contains("пока нет"))
+        .expect("the empty title is defined");
+    assert!(
+        !empty.contains("Не удалось"),
+        "the empty title reads as a failure: {empty}"
+    );
+
+    // The provisional placeholder the tab used to draw is gone from it entirely.
+    for line in copy {
+        assert!(!line.contains("ещё не готов"), "{line}");
+        assert!(!line.contains("появятся позже"), "{line}");
+    }
+
+    // The design's own strings, verbatim.
+    assert!(copy.contains(&"Создать плейлист"));
+    assert!(copy.contains(&"Соберите свою подборку"));
+    assert!(copy.contains(&"Новый плейлист"));
+    assert!(copy.contains(&"Название плейлиста"));
+    assert!(copy.contains(&"Создать"));
+    assert!(copy.contains(&"Отмена"));
+
+    // And the retry belongs to the failure, which is the only state that offers
+    // one.
+    assert!(copy.contains(&crate::copy::RETRY));
+}
+
+/// The one line a failed creation states, on the surface that opened the dialog.
+#[gpui::test]
+async fn the_create_failure_is_one_line_and_not_an_empty_collection(_cx: &mut TestAppContext) {
+    assert_eq!(CREATE_FAILED, "Не удалось создать плейлист");
+    assert!(!CREATE_FAILED.contains("пока нет"));
+}
+
+/// A creation whose answer the test decides, and whose timing it controls.
+///
+/// A seam rather than the live client, and emphatically so: this is the app's
+/// first write, and a suite that reached the service would leave real playlists
+/// on a real account behind.
+struct FakeCreate {
+    /// Titles asked for, in order — the "exactly one request" assertion.
+    asked: RefCell<Vec<String>>,
+    refuse: Cell<bool>,
+    delay: Cell<Option<Duration>>,
+    executor: BackgroundExecutor,
+}
+
+impl FakeCreate {
+    fn new(executor: BackgroundExecutor) -> Rc<Self> {
+        Rc::new(Self {
+            asked: RefCell::new(Vec::new()),
+            refuse: Cell::new(false),
+            delay: Cell::new(None),
+            executor,
+        })
+    }
+}
+
+impl PlaylistCreateBackend for FakeCreate {
+    fn create(
+        &self,
+        _token: AccessToken,
+        title: String,
+    ) -> Pin<Box<dyn Future<Output = Result<PlaylistSummary, ApiError>>>> {
+        self.asked.borrow_mut().push(title.clone());
+
+        let refuse = self.refuse.get();
+        let delay = self.delay.get();
+        let executor = self.executor.clone();
+
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                executor.timer(delay).await;
+            }
+
+            if refuse {
+                return Err(ApiError::Service("refused".to_string()));
+            }
+
+            Ok(PlaylistSummary {
+                context: ContextRef::Playlist { uid: 7, kind: 1010 },
+                title,
+                cover_uri: None,
+                owner_name: None,
+                track_count: Some(0),
+            })
+        })
+    }
+}
+
+/// `LibraryVm` and `PlaylistCreateVm` wired together over fakes, with both
+/// globals installed — the create command reaches the library through the
+/// global, so the test has to install it the way the shell does.
+fn create_vm(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PlaylistCreateVm>,
+    Entity<LibraryVm>,
+    Entity<SessionVm>,
+    Rc<FakeCreate>,
+) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+
+    let executor = cx.executor();
+    let create_backend = FakeCreate::new(executor);
+    let create = cx.update(|cx| {
+        let create = cx.new(|_| PlaylistCreateVm::new(create_backend.clone()));
+        PlaylistCreateVm::set_global(create.clone(), cx);
+        create
+    });
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    (create, library, session, create_backend)
+}
+
+/// The provisional card is on screen in the same frame the dialog closes, and
+/// the success replaces it in place.
+#[gpui::test]
+async fn a_confirmed_title_becomes_a_card_before_the_service_answers(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+    backend.delay.set(Some(Duration::from_millis(50)));
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            assert!(create.open(cx));
+            // Surrounding whitespace is not part of the name.
+            create.create("  Вечер  ", cx);
+        });
+    });
+
+    // Before the answer: the dialog is closed and the card is already there.
+    create.read_with(cx, |create, _| {
+        assert!(
+            !create.is_open(),
+            "the dialog did not close with the confirm"
+        );
+        assert_eq!(create.notice(), None);
+    });
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].title(), "Вечер", "the title was not trimmed");
+        assert!(cells[0].is_provisional());
+        assert!(
+            cells[0].context().is_none(),
+            "a card with no identity must not be activatable"
+        );
+    });
+
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked.borrow().as_slice(),
+        &["Вечер".to_string()],
+        "exactly one request, carrying the trimmed title"
+    );
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 1, "the grid reordered around the settled card");
+        assert!(!cells[0].is_provisional());
+        assert!(
+            cells[0].context().is_some(),
+            "it did not become activatable"
+        );
+    });
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), None);
+        assert_eq!(
+            create.kept_title(),
+            "",
+            "the next opening of the dialog must start empty after a success"
+        );
+    });
+}
+
+/// A failure removes the card, states one line, and keeps the typed title so a
+/// retry does not require retyping it.
+#[gpui::test]
+async fn a_failed_creation_removes_the_card_and_keeps_the_title(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+    backend.refuse.set(true);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("Вечер", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "a playlist that does not exist was left on screen"
+        );
+    });
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), Some(CREATE_FAILED));
+        assert_eq!(
+            create.kept_title(),
+            "Вечер",
+            "the typed title did not survive for the retry"
+        );
+    });
+
+    // Nothing retries by itself.
+    assert_eq!(backend.asked.borrow().len(), 1);
+
+    // And a retry that succeeds clears the line and the kept title.
+    backend.refuse.set(false);
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("Вечер", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), None, "the line outlived the failure");
+        assert_eq!(create.kept_title(), "");
+    });
+    assert_eq!(backend.asked.borrow().len(), 2);
+}
+
+/// A blank title issues nothing and reports nothing: the user has not finished,
+/// rather than done something wrong. This is the keyboard path — the confirm
+/// action is not drawn at all in this state.
+#[gpui::test]
+async fn a_blank_title_issues_no_request_and_reports_no_failure(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("   ", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(backend.asked.borrow().is_empty(), "a blank title was sent");
+    create.read_with(cx, |create, _| {
+        assert!(create.is_open(), "the dialog closed on a blank confirm");
+        assert_eq!(create.notice(), None, "a failure was reported");
+    });
+    library.read_with(cx, |library, _| {
+        assert!(library.created_playlists().is_empty());
+    });
+}
+
+/// At most one dialog, and a second activation does not disturb the first.
+#[gpui::test]
+async fn a_second_activation_opens_no_second_dialog(cx: &mut TestAppContext) {
+    let (create, _library, _session, _backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            assert!(create.open(cx), "the first activation did not open one");
+            assert!(
+                !create.open(cx),
+                "a second activation opened a second dialog"
+            );
+        });
+    });
+}
+
+/// Cancelling issues nothing and leaves no card behind. Every way out is the
+/// same way out, so there is one command for all three.
+#[gpui::test]
+async fn cancelling_creates_nothing(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.cancel(cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(backend.asked.borrow().is_empty());
+    create.read_with(cx, |create, _| assert!(!create.is_open()));
+    library.read_with(cx, |library, _| {
+        assert!(library.created_playlists().is_empty());
+    });
 }

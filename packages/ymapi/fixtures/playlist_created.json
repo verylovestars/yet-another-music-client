@@ -1,0 +1,31 @@
+{
+  "result": {
+    "owner": {
+      "uid": 1000000001,
+      "login": "test-user",
+      "name": "Анна",
+      "sex": "male",
+      "verified": false
+    },
+    "playlistUuid": "0c0f1a6b-1f27-4a6e-9a1b-2f7c1d3e5b90",
+    "available": true,
+    "uid": 1000000001,
+    "kind": 1010,
+    "title": "Вечер",
+    "revision": 1,
+    "snapshot": 1,
+    "trackCount": 0,
+    "visibility": "public",
+    "collective": false,
+    "created": "2026-09-02T09:14:03+00:00",
+    "modified": "2026-09-02T09:14:03+00:00",
+    "isBanner": false,
+    "isPremiere": false,
+    "durationMs": 0,
+    "cover": {
+      "error": "no cover"
+    },
+    "tags": [],
+    "tracks": []
+  }
+}

@@ -159,6 +159,9 @@ impl ShelfCard {
     }
 }
 
+/// Between the cover square and the caption block.
+const CAPTION_GAP: Pixels = theme::SPACE_S;
+
 impl RenderOnce for ShelfCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = theme::tokens(cx);
@@ -169,7 +172,7 @@ impl RenderOnce for ShelfCard {
             .id(self.id)
             .flex_none()
             .w(self.width)
-            .gap(theme::SPACE_S)
+            .gap(CAPTION_GAP)
             // Only a card that actually does something claims to be a button.
             // The player bar's like indicator takes the same line: no handler
             // means no cursor and no hover, so it does not present itself as a
@@ -445,5 +448,23 @@ mod tests {
         let card = ShelfCard::new("c", "Плейлист дня").subtitle(None::<&str>);
 
         assert!(card.subtitle.is_none());
+    }
+
+    /// The subtitled height, in the numbers the design draws rather than in the
+    /// tokens it is built from. A windowed grid of mixed cards declares *this*
+    /// one for every row — `height(width, true)` — so a row of uncaptioned cards
+    /// and a row of captioned ones are one height and the grid's declared
+    /// geometry agrees with what it paints.
+    #[test]
+    fn the_declared_height_is_the_square_and_both_caption_lines() {
+        assert_eq!(
+            ShelfCard::height(px(128.), true),
+            px(128.) + px(10.) + px(13. * 1.35) + px(2.) + px(12. * 1.35)
+        );
+        assert_eq!(
+            CAPTION_GAP,
+            theme::SPACE_S,
+            "the caption gap left `SPACE_S`"
+        );
     }
 }

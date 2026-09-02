@@ -26,46 +26,29 @@ impl CollectionTab {
 
     /// Whether the tab's content needs an account bound to the session.
     ///
-    /// True of every tab that has an implementation, because every one of them
-    /// draws the signed-in account's own collection. A tab with no
-    /// implementation neither needs nor issues a request, so it answers `false`
-    /// rather than inviting a sign-in for content that would not arrive.
+    /// True of all four, because every one of them draws the signed-in
+    /// account's own collection. Enumerated rather than written `true` so a
+    /// fifth tab has to answer the question rather than inherit an answer.
     #[must_use]
     pub fn requires_account(self) -> bool {
-        matches!(self, Self::Overview | Self::Artists | Self::Albums)
+        matches!(
+            self,
+            Self::Overview | Self::Albums | Self::Playlists | Self::Artists
+        )
     }
 
-    /// Whether this tab has a backing implementation.
+    /// Whether this tab reads the account's collection from
+    /// [`LibraryVm`](crate::viewmodel::LibraryVm), and so has to ask for it on
+    /// the tab-selection path.
     ///
-    /// The one that does not is its own change: `collection-playlists-tab` will
-    /// fill it from the snapshot `LibraryVm` already holds, exactly as
-    /// `collection-artists-tab` and `collection-albums-tab` filled `Артисты`
-    /// and `Альбомы`.
-    #[must_use]
-    pub fn is_implemented(self) -> bool {
-        matches!(self, Self::Overview | Self::Artists | Self::Albums)
-    }
-
-    /// Whether this tab draws the account's collection, and so has to ask for it
-    /// on the tab-selection path.
-    ///
-    /// Derived rather than listed: a tab that is implemented *and* account-bound
-    /// is one that reads the library, and there is no fifth answer to keep in
-    /// step with the other two. The one unbuilt tab becomes a reader by becoming
-    /// implemented, so its change does not have to touch this.
+    /// Its own question rather than a second list, so the selection path does
+    /// not enumerate tabs: a tab reads the library exactly when it is built and
+    /// account-bound, and now that all four are built that is exactly
+    /// [`Self::requires_account`]. A fifth tab that is account-bound but draws
+    /// something other than the collection is where the two answers part again.
     #[must_use]
     pub fn reads_library(self) -> bool {
-        self.is_implemented() && self.requires_account()
-    }
-
-    /// What an unimplemented tab says about itself, or `None` for a tab that
-    /// has an implementation.
-    #[must_use]
-    pub fn provisional_subtitle(self) -> Option<&'static str> {
-        match self {
-            Self::Overview | Self::Artists | Self::Albums => None,
-            Self::Playlists => Some("Плейлисты появятся позже"),
-        }
+        self.requires_account()
     }
 }
 
@@ -94,48 +77,17 @@ mod tests {
         );
     }
 
-    /// A tab is account-bound exactly when it is implemented, because every
-    /// implemented tab draws the signed-in account's own collection — and a tab
-    /// that reads the library is exactly that pair. One loop over all four, so
-    /// a tab that gains an implementation without gaining its account binding
-    /// fails here.
+    /// Every tab is account-bound, every tab reads the library, and the two
+    /// answers move together. One loop over all four, so a tab added without
+    /// deciding either fails here rather than drawing an empty grid.
     #[test]
-    fn the_implemented_tabs_are_the_account_bound_ones() {
+    fn every_tab_is_account_bound_and_reads_the_library() {
         for tab in CollectionTab::ALL.iter().copied() {
-            let implemented = !matches!(tab, CollectionTab::Playlists);
-
-            assert_eq!(tab.is_implemented(), implemented, "{tab:?}");
+            assert!(tab.requires_account(), "{tab:?}");
             assert_eq!(
+                tab.reads_library(),
                 tab.requires_account(),
-                implemented,
-                "{tab:?} is implemented but not account-bound, or the reverse"
-            );
-            assert_eq!(tab.reads_library(), implemented, "{tab:?}");
-        }
-    }
-
-    /// An unimplemented tab names itself, so no two share one line — and an
-    /// implemented one has nothing provisional to say, which is what keeps
-    /// `"Раздел ещё не готов"` off it in every session state.
-    #[test]
-    fn every_unimplemented_tab_names_itself_and_no_built_one_does() {
-        assert_eq!(CollectionTab::Overview.provisional_subtitle(), None);
-        assert_eq!(CollectionTab::Artists.provisional_subtitle(), None);
-        assert_eq!(
-            CollectionTab::Albums.provisional_subtitle(),
-            None,
-            "`Альбомы` still calls itself provisional"
-        );
-        assert_eq!(
-            CollectionTab::Playlists.provisional_subtitle(),
-            Some("Плейлисты появятся позже")
-        );
-
-        for tab in CollectionTab::ALL.iter().copied() {
-            assert_eq!(
-                tab.provisional_subtitle().is_none(),
-                tab.is_implemented(),
-                "{tab:?} has a subtitle that disagrees with its implementation"
+                "{tab:?} reads the library without being account-bound, or the reverse"
             );
         }
     }

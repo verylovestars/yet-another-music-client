@@ -196,6 +196,15 @@ pub struct PlaylistSummary {
     pub context: ContextRef,
     pub title: String,
     pub cover_uri: Option<String>,
+    /// Who made it, as the second line of a card for a playlist this account
+    /// does not own. `None` when the service named nobody — the card then draws
+    /// no second line rather than a blank one.
+    ///
+    /// Read from `owner.name`, falling back through the two other human-readable
+    /// spellings the vendor's `User` carries before the login, because the
+    /// service leaves `name` empty for an account that never set one and a card
+    /// captioned with an empty string is a rendering fault on screen.
+    pub owner_name: Option<String>,
     /// The count the service stated, and `None` when it stated none. Never a
     /// substituted zero: "no tracks" and "the service did not say" are drawn
     /// differently.
@@ -212,6 +221,10 @@ impl PlaylistSummary {
             },
             title: non_blank(Some(&playlist.title))?,
             cover_uri: non_blank(playlist.cover.uri.as_deref()),
+            owner_name: non_blank(playlist.owner.name.as_deref())
+                .or_else(|| non_blank(playlist.owner.display_name.as_deref()))
+                .or_else(|| non_blank(playlist.owner.full_name.as_deref()))
+                .or_else(|| non_blank(Some(&playlist.owner.login))),
             track_count: Some(u64::from(playlist.track_count)),
         })
     }
@@ -545,6 +558,53 @@ mod tests {
         assert_eq!(
             summaries.first().map(|summary| summary.title.as_str()),
             Some("Мой 2025")
+        );
+        assert!(
+            summaries
+                .first()
+                .and_then(|summary| summary.owner_name.as_deref())
+                .is_some(),
+            "a liked playlist's card is captioned with whoever made it, and the \
+             captured answer names them"
+        );
+    }
+
+    /// The second line a card draws for a playlist this account does not own.
+    ///
+    /// The service leaves `name` empty for an account that never set one, so
+    /// the reduction falls through the vendor's other human-readable spellings
+    /// before the login rather than captioning a card with an empty string. A
+    /// playlist nobody is named for reduces to `None`, which is what makes "draw
+    /// no second line" expressible at all.
+    #[test]
+    fn an_owner_with_no_name_falls_through_rather_than_captioning_a_blank() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(LIVE_LIKED_PLAYLISTS).expect("the fixture is JSON");
+        let mut playlists: Vec<Playlist> = serde_json::from_value(body["result"].take())
+            .expect("the vendor's Playlist reads the captured answer");
+
+        let playlist = playlists.first_mut().expect("the fixture answers for one");
+        playlist.owner.name = Some("   ".to_string());
+        playlist.owner.display_name = None;
+        playlist.owner.full_name = None;
+        playlist.owner.login = "ada".to_string();
+
+        assert_eq!(
+            PlaylistSummary::from_playlist(playlist)
+                .expect("it is still a card")
+                .owner_name
+                .as_deref(),
+            Some("ada")
+        );
+
+        playlist.owner.login = String::new();
+        assert_eq!(
+            PlaylistSummary::from_playlist(playlist)
+                .expect("it is still a card")
+                .owner_name,
+            None,
+            "a playlist nobody is named for must reduce to no second line, not \
+             to a blank one"
         );
     }
 

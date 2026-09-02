@@ -8,7 +8,7 @@ use ymapi::{
     PlaylistRef, PlaylistSummary, YMApi,
 };
 
-use crate::model::{HydrationState, LibrarySnapshotState};
+use crate::model::{HydrationState, LibrarySnapshotState, PlaylistCell, ProvisionalId};
 use crate::viewmodel::SessionVm;
 
 /// How many album ids one batch request carries.
@@ -161,6 +161,20 @@ pub struct LibraryVm {
     albums: HydrationState<AlbumSummary>,
     own_playlists: HydrationState<PlaylistSummary>,
     liked_playlists: HydrationState<PlaylistSummary>,
+    /// The playlists this app made in this session, newest first, ahead of the
+    /// own-playlists group.
+    ///
+    /// A separate list rather than a splice into `own_playlists`, because a
+    /// playlist the service has not confirmed has no `(uid, kind)` and
+    /// `HydrationState` is keyed by exactly that. A confirmed creation stays
+    /// here too: it replaces its provisional entry **in place**, so the card the
+    /// user is looking at does not move, and the next `ensure_loaded` finds it
+    /// again in the service's own list — where the grid's dedup rule drops the
+    /// second copy.
+    created: Vec<PlaylistCell>,
+    /// The next token to hand out. Monotonic and never reused, which is what
+    /// makes two creations in flight at once unambiguous.
+    next_provisional: u64,
     backend: Rc<dyn LibraryBackend>,
     /// Retained: dropping a `Task` cancels the work. Reassigning drops the
     /// previous one, which is where latest-wins comes from — there is nothing to
@@ -183,6 +197,8 @@ impl LibraryVm {
             albums: HydrationState::Idle,
             own_playlists: HydrationState::Idle,
             liked_playlists: HydrationState::Idle,
+            created: Vec::new(),
+            next_provisional: 0,
             backend,
             snapshot_task: None,
             artists_task: None,
@@ -215,6 +231,12 @@ impl LibraryVm {
     /// The playlists this account has liked, in the snapshot's ref order.
     pub fn liked_playlists(&self) -> &HydrationState<PlaylistSummary> {
         &self.liked_playlists
+    }
+
+    /// The playlists this session created, newest first. They are drawn ahead of
+    /// [`Self::own_playlists`].
+    pub fn created_playlists(&self) -> &[PlaylistCell] {
+        &self.created
     }
 
     // --- Commands ----------------------------------------------------------
@@ -302,9 +324,75 @@ impl LibraryVm {
         self.albums = HydrationState::Idle;
         self.own_playlists = HydrationState::Idle;
         self.liked_playlists = HydrationState::Idle;
+        // Including the provisional cards. A creation still in flight resolves
+        // into nothing after this: `resolve_provisional_playlist` finds no entry
+        // for its token and does nothing, so a response for the previous account
+        // draws no card and reports no failure.
+        self.created.clear();
 
         cx.notify();
         cx.emit(LibraryChanged::Cleared);
+    }
+
+    /// Command: put a card for a playlist the service has not confirmed yet at
+    /// the head of the account's own playlists, and answer with its token.
+    ///
+    /// Called **before** the request is issued, so the card is on screen in the
+    /// same frame the dialog closes rather than a round trip later. The token is
+    /// how [`Self::resolve_provisional_playlist`] finds this entry again, and it
+    /// is never reused, so two creations in flight cannot resolve into each
+    /// other's cards.
+    pub fn insert_provisional_playlist(
+        &mut self,
+        title: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> ProvisionalId {
+        let id = ProvisionalId(self.next_provisional);
+        self.next_provisional += 1;
+
+        // At the head: newest first, and the position the confirmed card will
+        // keep.
+        self.created.insert(
+            0,
+            PlaylistCell::Provisional {
+                id,
+                title: title.into(),
+            },
+        );
+        cx.notify();
+
+        id
+    }
+
+    /// Command: settle a provisional card — into the real playlist on `Some`, or
+    /// out of the grid entirely on `None`.
+    ///
+    /// The replacement is **in place**, at the same index, so a success does not
+    /// move the card the user is looking at and no other card shifts.
+    ///
+    /// An id [`Self::clear`] has already dropped is a no-op rather than a
+    /// re-insertion: the account went away, and a response that arrives
+    /// afterwards may not put a card back on screen.
+    pub fn resolve_provisional_playlist(
+        &mut self,
+        id: ProvisionalId,
+        playlist: Option<PlaylistSummary>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.created.iter().position(
+            |cell| matches!(cell, PlaylistCell::Provisional { id: token, .. } if *token == id),
+        ) else {
+            return;
+        };
+
+        match playlist {
+            Some(playlist) => self.created[at] = PlaylistCell::Playlist(playlist),
+            None => {
+                self.created.remove(at);
+            }
+        }
+
+        cx.notify();
     }
 
     /// Command: watch the session, so the collection follows the account.

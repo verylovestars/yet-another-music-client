@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    AnyElement, AppContext as _, Context, Div, ElementId, Entity, FontWeight, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, px, svg,
 };
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex};
@@ -16,6 +16,7 @@ use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary}
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
+use crate::views::CollectionPlaylists;
 use crate::windowed::ItemSizes;
 
 use super::collection_albums::{self, AlbumsGrid};
@@ -37,7 +38,6 @@ const FAILED_TITLE: &str = "Не удалось загрузить коллек�
 const SHELF_FAILED: &str = "Не удалось загрузить";
 const ANONYMOUS_TITLE: &str = "Войдите, чтобы увидеть свою коллекцию";
 const SIGN_IN: &str = "Войти";
-const UNIMPLEMENTED_TITLE: &str = "Раздел ещё не готов";
 
 /// The card, from `Liked Card` on `WkRkf`.
 const CARD_COVER: Pixels = px(96.);
@@ -79,6 +79,10 @@ pub struct Collection {
     /// The navigator: the card opens `Route::Liked`, and a playlist card opens
     /// its own screen.
     app: Entity<AppVm>,
+    /// The `Плейлисты` tab's body, which is a view of its own: it owns a
+    /// windowed list, that list's scroll position and a modal dialog, none of
+    /// which the Overview has. See `views/collection_playlists.rs`.
+    playlists: Entity<CollectionPlaylists>,
     /// Render-local: a scroll position belongs to this instance of the view, and
     /// it is the only thing that carries the offset across a route switch.
     ///
@@ -160,15 +164,18 @@ impl Collection {
 
                 // The body about to render is a different body, so the previous
                 // offset describes nothing.
-                this.reset_scroll();
+                this.reset_scroll(cx);
             }
         });
+
+        let playlists = cx.new(|cx| CollectionPlaylists::new(library.clone(), app.clone(), cx));
 
         Self {
             vm,
             library,
             player,
             app,
+            playlists,
             scroll_handle: ScrollHandle::new(),
             artists_scroll: VirtualListScrollHandle::new(),
             artists_sizes: ItemSizes::default(),
@@ -183,11 +190,12 @@ impl Collection {
         self.vm.update(cx, |vm, cx| vm.select_tab(tab, cx));
 
         // From a command, never from `render`: a redraw requested during the
-        // draw phase is discarded. `ensure_loaded` is idempotent, so a tab
-        // pressed twice — or a tab whose content the Overview already
-        // loaded — issues nothing, which is what makes calling it on every
-        // selection of an account-bound tab safe rather than wasteful.
-        if tab.requires_account() {
+        // draw phase is discarded. Selecting a tab that reads the collection is
+        // what asks for it, and the load is idempotent — `ensure_loaded`
+        // returns without a request once the snapshot is loading or loaded — so
+        // a tab pressed twice issues one load and an anonymous session issues
+        // none at all.
+        if tab.reads_library() {
             self.library
                 .update(cx, |library, cx| library.ensure_loaded(cx));
         }
@@ -195,7 +203,7 @@ impl Collection {
         // A new tab starts at the top; the previous tab's offset means nothing
         // here. A `Показать все` goes through this same command, which is what
         // makes it indistinguishable from a tab press downstream.
-        self.reset_scroll();
+        self.reset_scroll(cx);
     }
 
     /// Send the body back to the top.
@@ -204,25 +212,27 @@ impl Collection {
     /// can move the page — the callers are a tab switch, a session change and a
     /// retry, which are exactly the cases where the previous offset means
     /// nothing.
-    fn reset_scroll(&mut self) {
+    fn reset_scroll(&mut self, cx: &mut Context<Self>) {
         self.scroll_handle.set_offset(Point::default());
         // Each grid scrolls itself, so each has an offset of its own — and this
         // stays their only writer, which is what keeps a summary arriving and a
-        // cover landing from moving either.
+        // cover landing from moving any of them.
         self.artists_scroll.set_offset(Point::default());
         self.albums.reset_scroll();
+        self.playlists
+            .update(cx, |playlists, _| playlists.reset_scroll());
     }
 
     /// Command: load the account's collection again after a failure, and send
     /// the body back to the top.
     ///
-    /// Named because three failure states offer it — the Overview's shelf and
-    /// the two grids, which are built in other files and cannot reach this
+    /// Named because four failure states offer it — the Overview's shelf and
+    /// the three grids, which are built in other files and cannot reach this
     /// view's fields. One command recovers any of them, and the body returns to
     /// the top because the grid about to render is a different one.
     pub(crate) fn retry_library(&mut self, cx: &mut Context<Self>) {
         self.library.update(cx, |library, cx| library.retry(cx));
-        self.reset_scroll();
+        self.reset_scroll(cx);
     }
 
     /// Navigate to the liked tracks.
@@ -336,16 +346,12 @@ impl Render for Collection {
         };
 
         // The `Артисты` tab's dispatch, decided here for the same reason
-        // `Альбомы`'s is, and after the Overview's read because its body is
-        // drawn from `overview.artists`: the choice is not only *what* to draw
-        // but which framing form the page takes: a windowed grid scrolls
-        // itself, and GPUI's scroll listener is bubble-phase with no stop, so
-        // nesting it in the scrolling column below would apply one wheel delta
-        // twice.
-        //
-        // `render`'s `has_rows` guard is left hardcoded to `Треки`'s successor
-        // on purpose: a second implemented tab must not inherit another list's
-        // toolbar or filter field.
+        // `Альбомы`'s and `Плейлисты`'s are, and after the Overview's read
+        // because its body is drawn from `overview.artists`: the choice is not
+        // only *what* to draw but which framing form the page takes: a windowed
+        // grid scrolls itself, and GPUI's scroll listener is bubble-phase with
+        // no stop, so nesting it in the scrolling column below would apply one
+        // wheel delta twice.
         if tab == CollectionTab::Artists {
             let state = collection_artists::state(signed_in, &overview.artists);
             let columns = collection_artists::columns(window);
@@ -380,12 +386,20 @@ impl Render for Collection {
                 .into_any_element();
         }
 
+        let content = match tab {
+            // `Плейлисты` windows its grid, so it takes the **framing** form for
+            // the reason the `Артисты` grid above does.
+            CollectionTab::Playlists => PageContent::framed("collection-body")
+                .child(self.playlists.clone())
+                .into_any_element(),
+            _ => PageContent::new("collection-body", &self.scroll_handle)
+                .children(body(tab, signed_in, &overview, cx))
+                .into_any_element(),
+        };
+
         PageContainer::new()
             .child(header)
-            .child(
-                PageContent::new("collection-body", &self.scroll_handle)
-                    .children(body(tab, signed_in, &overview, cx)),
-            )
+            .child(content)
             .into_any_element()
     }
 }
@@ -448,20 +462,6 @@ fn body(
 ) -> Vec<AnyElement> {
     let tokens = theme::tokens(cx);
 
-    if !tab.is_implemented() {
-        // Never dressed up as an empty collection: the tab has no
-        // implementation, which is a different thing from having no content.
-        // Identical in both session states, because it does not depend on one.
-        return vec![
-            two_lines(
-                UNIMPLEMENTED_TITLE,
-                tab.provisional_subtitle().unwrap_or_default(),
-                &tokens,
-            )
-            .into_any_element(),
-        ];
-    }
-
     if tab.requires_account() && !signed_in {
         // Removal, not a disabled body: the account-bound content is absent and
         // an invitation with a route into sign-in takes its place. No card, no
@@ -512,7 +512,7 @@ fn liked_card(
                                 this.vm.update(cx, |vm, cx| vm.retry(cx));
                                 // A retry loads the set again, so the offset the
                                 // failure was scrolled to means nothing.
-                                this.reset_scroll();
+                                this.reset_scroll(cx);
                             },
                         )),
                     ),
@@ -1092,30 +1092,6 @@ pub(super) fn sign_in_invitation(
         .into_any_element()
 }
 
-/// A title line over a supporting line — the shape the unimplemented and
-/// invitation bodies share.
-fn two_lines(
-    title: &'static str,
-    detail: &'static str,
-    tokens: &theme::Tokens,
-) -> impl IntoElement + use<> {
-    v_flex()
-        .w_full()
-        .gap(px(4.))
-        .child(
-            div()
-                .type_scale(theme::TEXT_BODY_MEDIUM)
-                .text_color(tokens.text_primary)
-                .child(title),
-        )
-        .child(
-            div()
-                .type_scale(theme::TEXT_SMALL)
-                .text_color(tokens.text_tertiary)
-                .child(detail),
-        )
-}
-
 #[cfg(test)]
 pub(crate) const COPY: &[&str] = &[
     KICKER,
@@ -1130,7 +1106,6 @@ pub(crate) const COPY: &[&str] = &[
     RETRY,
     ANONYMOUS_TITLE,
     SIGN_IN,
-    UNIMPLEMENTED_TITLE,
     // The `Артисты` tab's own three lines, listed here so the route's existing
     // copy inventory covers the body it dispatches to.
     collection_artists::FAILED_TITLE,

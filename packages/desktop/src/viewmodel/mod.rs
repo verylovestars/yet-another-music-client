@@ -25,6 +25,7 @@ mod liked_vm;
 mod library_vm;
 mod likes_vm;
 mod player_vm;
+mod playlist_create_vm;
 mod playlist_vm;
 mod preferences_vm;
 mod search_history_vm;
@@ -53,6 +54,12 @@ pub use player_vm::{LiveBackend, PlayerVm};
 /// [`LiveBackend`], so naming the trait outside tests would be noise.
 #[cfg(test)]
 pub(crate) use player_vm::{PlayerBackend, QUEUE_PAGE};
+/// The failure line, read by the surface that draws it and by the copy audit.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use playlist_create_vm::CREATE_FAILED;
+#[cfg(test)]
+pub(crate) use playlist_create_vm::PlaylistCreateBackend;
+pub use playlist_create_vm::{LivePlaylistCreate, PlaylistCreateVm};
 pub use playlist_vm::PlaylistVm;
 pub use preferences_vm::PreferencesVm;
 pub use search_history_vm::SearchHistoryVm;

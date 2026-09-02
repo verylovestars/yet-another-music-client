@@ -25,6 +25,7 @@ mod likes;
 mod play_state;
 mod playback;
 mod playlist;
+mod playlist_grid;
 mod plural;
 mod preferences;
 mod queue;
@@ -42,7 +43,7 @@ pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
 pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
 /// The card grid's arithmetic. Shared by every Collection tab that draws one,
-/// so the three of them cannot disagree about where a row ends.
+/// so the four of them cannot disagree about where a row ends.
 pub use grid::{columns as grid_columns, row as grid_row, rows as grid_rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
@@ -51,6 +52,7 @@ pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::{PlaybackFault, PlaybackNotice};
 pub use playlist::{DetailState, matching};
+pub use playlist_grid::{PlaylistCell, ProvisionalId, account_uid, cells};
 pub use preferences::{Preferences, PreferencesStore};
 pub use queue::Queue;
 pub use repeat::RepeatMode;

@@ -17,7 +17,8 @@ use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
     AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveGenres, LiveLibrary,
-    LiveLikes, PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
+    LiveLikes, LivePlaylistCreate, PlayerVm, PlaylistCreateVm, PreferencesVm, RouteChanged,
+    SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
@@ -206,6 +207,15 @@ impl AppLayout {
         let library = cx.new(|_| LibraryVm::new(Rc::new(LiveLibrary)));
         LibraryVm::set_global(library.clone(), cx);
         library.update(cx, |library, cx| library.watch_session(cx));
+
+        // Creating a playlist. A global because two surfaces reach the command —
+        // the `Плейлисты` grid's Create card and, when
+        // `collection-overview-tab` places one, the Overview's shelf — and
+        // neither owns the other. It writes through `LibraryVm`'s global, so it
+        // is installed after it.
+        let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
+        PlaylistCreateVm::set_global(playlist_create.clone(), cx);
+        playlist_create.update(cx, |create, cx| create.watch_session(cx));
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would
