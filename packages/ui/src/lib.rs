@@ -40,7 +40,7 @@ mod empty_state;
 pub use empty_state::EmptyState;
 
 mod skeleton;
-pub use skeleton::{SKELETON_ROWS, Skeleton, SkeletonList, pulse};
+pub use skeleton::{SKELETON_ROWS, Skeleton, SkeletonArtistRow, SkeletonList, pulse};
 
 mod spinner;
 pub use spinner::{LoadingLine, SPINNER_SIZE, SPINNER_SIZE_SMALL, Spinner};
@@ -55,7 +55,7 @@ mod action_menu;
 pub use action_menu::{ActionMenu, MENU_WIDTH, MenuItem};
 
 mod artist_card;
-pub use artist_card::ArtistCard;
+pub use artist_card::{ARTIST_CARD_COVER, ARTIST_CARD_HEIGHT, ARTIST_CARD_WIDTH, ArtistCard};
 
 mod track_row;
 pub use track_row::{

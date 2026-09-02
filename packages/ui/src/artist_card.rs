@@ -8,12 +8,38 @@ use gpui_component::v_flex;
 use crate::{TypeScaleExt as _, theme};
 
 /// The card's own width, from `Artist Card` on `WkRkf`.
-const DEFAULT_WIDTH: Pixels = px(142.);
+///
+/// Public because a grid of these is windowed, and a windowed list is told its
+/// item geometry *before* any element exists: the column count is a pure
+/// function of this number and the width available, computed in `desktop`'s
+/// framework-free model layer.
+pub const ARTIST_CARD_WIDTH: Pixels = px(142.);
 
 /// The round cover's diameter, which is **not** the card's width: the design
 /// centres an 88 px circle in a 142 px card, so the name has room to sit wider
 /// than the portrait it names.
-const DEFAULT_COVER: Pixels = px(88.);
+///
+/// Public for the skeleton that stands in the place the cards will land.
+pub const ARTIST_CARD_COVER: Pixels = px(88.);
+
+/// The name line's height: the next whole pixel over `TEXT_SMALL`'s 12 × 1.35.
+///
+/// Declared rather than left fractional, because the height it feeds is
+/// declared a frame before the card is laid out.
+const NAME_LINE: Pixels = px(17.);
+
+/// The whole card's height — the circle, the gap under it and the name line.
+///
+/// A windowed grid hands `v_virtual_list` one height per row before any card
+/// has been built, so this constant and what the card actually draws must not
+/// be able to disagree; the test at the foot of this file is what keeps them
+/// together, the way `TrackRow::ROW_HEIGHT` is kept.
+pub const ARTIST_CARD_HEIGHT: Pixels = px(115.);
+
+/// The defaults the builders take, named separately so the render below reads
+/// as it did before the metrics were published.
+const DEFAULT_WIDTH: Pixels = ARTIST_CARD_WIDTH;
+const DEFAULT_COVER: Pixels = ARTIST_CARD_COVER;
 
 /// One artist in a shelf or a grid: a round cover over a name.
 ///
@@ -147,6 +173,27 @@ impl RenderOnce for ArtistCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The declared height and the drawn card must not be able to disagree: a
+    /// windowed grid is handed this number one frame before the cards exist,
+    /// and a two-pixel gap between the two is a grid that drifts as it scrolls.
+    #[test]
+    fn the_declared_height_is_the_three_parts_the_card_draws() {
+        assert_eq!(
+            ARTIST_CARD_HEIGHT,
+            ARTIST_CARD_COVER + theme::SPACE_S + NAME_LINE,
+            "the declared height is no longer the cover, the gap and the name"
+        );
+        assert_eq!(ARTIST_CARD_HEIGHT, px(115.));
+        assert_eq!(ARTIST_CARD_WIDTH, px(142.));
+        assert_eq!(ARTIST_CARD_COVER, px(88.));
+        assert_eq!(theme::SPACE_S, px(10.), "the card's own gap moved");
+        assert_eq!(
+            NAME_LINE,
+            px(f32::from(theme::TEXT_SMALL.leading()).ceil()),
+            "the name line is no longer the next whole pixel over 12 x 1.35"
+        );
+    }
 
     #[test]
     fn a_card_starts_at_the_designed_width_with_no_cover() {

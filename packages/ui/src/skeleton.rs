@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
+use crate::artist_card::{ARTIST_CARD_COVER, ARTIST_CARD_WIDTH};
 use crate::theme;
 use crate::track_row::{COVER as TRACK_COVER, DURATION_SLOT, ROW_HEIGHT};
 
@@ -34,6 +35,10 @@ const BAR_TITLE: Pixels = px(10.);
 const BAR_SUB: Pixels = px(8.);
 /// The bar that stands in for a duration (§12.1).
 const BAR_DURATION: (Pixels, Pixels) = (px(26.), px(8.));
+/// The bar standing in for an artist's name: narrower than the card, because
+/// a bar the card's full width reads as a filled block rather than as a line
+/// of centred text.
+const NAME_BAR: Pixels = px(84.);
 
 /// The pulse every skeleton runs, applied to a whole block at once.
 ///
@@ -177,15 +182,70 @@ impl RenderOnce for SkeletonList {
     }
 }
 
-// §12.3's shelf skeleton — a header bar over card skeletons — is deliberately
-// **not** built here. Home is the app's only card shelf, and its own spec
-// forbids exactly that rendering: "Home SHALL NOT render an empty, blank or
-// skeleton-only screen while it waits for data"
-// (`openspec/specs/home-feed/spec.md:8`), because Home's shelf has six designed
-// cards to draw meanwhile and drawing them is better than drawing their
-// outline. A component with no caller would be dead weight and would rot; the
-// form is recorded in `design/ym-app-design.md` §12.3, and [`Skeleton`] plus
-// [`pulse`] are what a future shelf with nothing to show would build it from.
+/// §12.3's card skeleton, at last built for a caller: one row of the round
+/// covers `ArtistCard` draws, each over the bar that stands in for a name.
+///
+/// The note that used to sit here said the shelf skeleton was deliberately not
+/// built, because Home — the app's only card shelf then — is forbidden from
+/// rendering one: "Home SHALL NOT render an empty, blank or skeleton-only
+/// screen while it waits for data" (`openspec/specs/home-feed/spec.md:8`), and
+/// Home has six designed cards to draw meanwhile. The Collection's `Артисты`
+/// grid is the first surface with *nothing* designed to draw while it waits, so
+/// it is §12.3's first legitimate caller and the form is built now, out of the
+/// [`Skeleton`] and [`pulse`] primitives that were left for exactly this.
+///
+/// One row and not a viewport-full, for the reason [`SKELETON_ROWS`] is six
+/// rather than "as many as fit": the answer may be two artists, and a skeleton
+/// filling the body would claim a length nobody knows yet. The caller passes
+/// the column count its grid would use, so the blocks land where the first row
+/// of cards will.
+///
+/// The whole row runs under a **single** [`pulse`]: one animation per block
+/// would start the cells a frame apart and the circles would visibly drift out
+/// of phase.
+#[derive(IntoElement)]
+pub struct SkeletonArtistRow {
+    id: ElementId,
+    columns: usize,
+}
+
+impl SkeletonArtistRow {
+    pub fn new(id: impl Into<ElementId>, columns: usize) -> Self {
+        Self {
+            id: id.into(),
+            columns,
+        }
+    }
+}
+
+impl RenderOnce for SkeletonArtistRow {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let cells = (0..self.columns).map(|_| {
+            v_flex()
+                .flex_none()
+                .w(ARTIST_CARD_WIDTH)
+                .gap(theme::SPACE_S)
+                .items_center()
+                // The circle: the card's own diameter at half of it, which is
+                // what makes the block land exactly where the cover will.
+                .child(Skeleton::block(
+                    ARTIST_CARD_COVER,
+                    ARTIST_CARD_COVER,
+                    ARTIST_CARD_COVER / 2.,
+                ))
+                .child(Skeleton::bar(NAME_BAR, BAR_TITLE))
+        });
+
+        pulse(
+            self.id,
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(theme::SPACE_L)
+                .children(cells),
+        )
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -211,5 +271,26 @@ mod tests {
         assert_eq!(ROW_HEIGHT, px(54.), "the declared row height moved");
         assert_eq!(TRACK_COVER, px(40.), "the row's cover size moved");
         assert_eq!(DURATION_SLOT, px(40.), "the reserved duration slot moved");
+    }
+
+    /// The skeleton stands exactly where the cards will land, so nothing moves
+    /// when they arrive.
+    #[test]
+    fn a_skeleton_artist_row_is_the_row_it_replaces() {
+        assert_eq!(ARTIST_CARD_COVER, px(88.), "the card's circle moved");
+        assert_eq!(ARTIST_CARD_WIDTH, px(142.), "the card's width moved");
+        assert!(
+            NAME_BAR < ARTIST_CARD_WIDTH,
+            "a name bar as wide as the card reads as a block, not a line"
+        );
+    }
+
+    /// The row is as wide as it was asked for, and an empty grid asks for
+    /// nothing rather than for a default.
+    #[test]
+    fn the_skeleton_row_takes_the_grids_own_column_count() {
+        assert_eq!(SkeletonArtistRow::new("a", 6).columns, 6);
+        assert_eq!(SkeletonArtistRow::new("a", 1).columns, 1);
+        assert_eq!(SkeletonArtistRow::new("a", 0).columns, 0);
     }
 }

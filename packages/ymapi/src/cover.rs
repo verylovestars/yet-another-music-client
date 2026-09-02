@@ -220,6 +220,10 @@ mod tests {
         for (size, expected) in [
             (CoverSize::Row, "100x100"),
             (CoverSize::Bar, "200x200"),
+            // The 88 px circle, 176 device px at 2×. It shares a wire size —
+            // and therefore a cache key — with `Bar` on purpose: the two name
+            // different slots that land in the same bucket today.
+            (CoverSize::Artist, "200x200"),
             (CoverSize::Card, "400x400"),
         ] {
             let url = cover_url(TEMPLATED, size).expect("a templated path resolves");
@@ -352,7 +356,12 @@ mod tests {
 
         println!("template: {cover_uri}");
 
-        for size in [CoverSize::Row, CoverSize::Bar, CoverSize::Card] {
+        for size in [
+            CoverSize::Row,
+            CoverSize::Bar,
+            CoverSize::Artist,
+            CoverSize::Card,
+        ] {
             let url = cover_url(&cover_uri, size).expect("a service path resolves");
 
             match fetch_cover(url.clone()).await {
