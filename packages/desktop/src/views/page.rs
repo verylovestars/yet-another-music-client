@@ -14,8 +14,26 @@ pub fn route_page<V: 'static>(
     cx: &mut Context<V>,
     body: impl FnOnce(&mut Context<V>) -> Vec<AnyElement>,
 ) -> impl IntoElement {
+    crumb_page(PageHeader::new(title), id, scroll_handle, cx, body)
+}
+
+/// The same scaffold for a route whose header is more than a title.
+///
+/// A screen reached from content carries a back control and names the
+/// destination it returns to, which `PageHeader` already builds
+/// (`packages/ui/src/page.rs`) and a `&'static str` parameter cannot express. So
+/// the header is handed in whole rather than derived here, and [`route_page`]
+/// becomes the case where it is only a title — one scaffold either way, so a
+/// route with a crumb cannot drift from a route without one.
+pub fn crumb_page<V: 'static>(
+    header: PageHeader,
+    id: &'static str,
+    scroll_handle: &ScrollHandle,
+    cx: &mut Context<V>,
+    body: impl FnOnce(&mut Context<V>) -> Vec<AnyElement>,
+) -> impl IntoElement {
     PageContainer::new()
-        .child(PageHeader::new(title))
+        .child(header)
         .child(PageContent::new(id, scroll_handle).children(body(cx)))
 }
 
@@ -48,7 +66,18 @@ pub fn windowed_route_page<V: 'static>(
     cx: &mut Context<V>,
     windowed: impl FnOnce(&mut Context<V>) -> AnyElement,
 ) -> impl IntoElement {
+    windowed_crumb_page(PageHeader::new(title), id, cx, windowed)
+}
+
+/// [`windowed_route_page`] for a route whose header carries a back control, for
+/// the reason [`crumb_page`] records.
+pub fn windowed_crumb_page<V: 'static>(
+    header: PageHeader,
+    id: &'static str,
+    cx: &mut Context<V>,
+    windowed: impl FnOnce(&mut Context<V>) -> AnyElement,
+) -> impl IntoElement {
     PageContainer::new()
-        .child(PageHeader::new(title))
+        .child(header)
         .child(PageContent::framed(id).child(windowed(cx)))
 }

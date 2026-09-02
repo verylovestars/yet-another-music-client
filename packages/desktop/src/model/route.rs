@@ -27,6 +27,16 @@ pub enum Route {
     /// `AppVm::navigate`'s "notify only on a real change" comparison still costs
     /// nothing.
     Context(ContextRef),
+    /// The account's liked tracks, and the first route that is *not* about
+    /// something: there is exactly one liked library per account, so a
+    /// parameter here would be a field with one legal value that could still be
+    /// constructed wrong.
+    ///
+    /// Reached from the Collection Overview's `Мне нравится` card rather than
+    /// from the rail, so — like [`Route::Context`] — it is deliberately not in
+    /// [`Route::IN_NAVBAR`]: the rail keeps lighting the destination it was
+    /// opened from, and back returns there, with no new navigation mechanism.
+    Liked,
 }
 
 impl Route {
@@ -45,6 +55,26 @@ impl Route {
     /// Настройки.
     pub const IN_NAVBAR: &'static [Self] =
         &[Self::Home, Self::Search, Self::Collection, Self::Settings];
+
+    /// The rail destination's own name, as a header crumb states it.
+    ///
+    /// A screen reached from content names the destination its back control
+    /// returns to, so the crumb, the lit pill and back all read one value and
+    /// cannot disagree. Pure and `&'static str`-out, so it is unit-testable with
+    /// no `App`, and it is the only place these four strings are written.
+    ///
+    /// A non-rail route answers with the destination it is drawn under, which is
+    /// the same answer [`navbar_id`](crate::main) gives for it — the matches are
+    /// total over `Route` because a route is one type.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Home | Self::Context(_) | Self::Liked => "Главное",
+            Self::Search => "Поиск",
+            Self::Collection => "Коллекция",
+            Self::Settings => "Настройки",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -83,6 +113,37 @@ mod tests {
 
         assert_ne!(one, other);
         assert_eq!(one, Route::Context(ContextRef::Album { id: 1 }));
+    }
+
+    /// The liked tracks are a route but never a rail destination, so the rail's
+    /// list is unchanged by it and no fifth pill appears.
+    #[test]
+    fn liked_is_a_route_but_not_a_destination() {
+        assert!(!Route::Liked.is_rail_destination());
+        assert!(!Route::IN_NAVBAR.contains(&Route::Liked));
+        assert_eq!(
+            Route::IN_NAVBAR.len(),
+            4,
+            "a non-rail route was added to the rail"
+        );
+    }
+
+    /// Every destination the rail draws has a name a crumb can state, and the
+    /// four are distinct — a duplicate would make the crumb ambiguous about
+    /// where back goes.
+    #[test]
+    fn every_rail_destination_has_its_own_title() {
+        let titles: Vec<&str> = Route::IN_NAVBAR.iter().copied().map(Route::title).collect();
+
+        assert_eq!(titles, ["Главное", "Поиск", "Коллекция", "Настройки"]);
+        for title in &titles {
+            assert!(!title.is_empty());
+        }
+
+        let mut unique = titles.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), titles.len(), "two destinations share a name");
     }
 
     /// Search and Settings are rail destinations, second and fourth. The order

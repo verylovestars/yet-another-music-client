@@ -17,7 +17,7 @@ use ymapi::{ContextKind, ContextRef, CoverSize};
 
 use super::{TrackMenuContext, TrackMenuState, track_menu_items};
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{LikedTracks, matching, track_count};
+use crate::model::{LikedTracks, duration_line, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
 
 /// Page titles and the kicker, from `Screen - Playlist` (`Nxmf4`).
@@ -710,18 +710,6 @@ fn meta_line(detail: &ymapi::ContextDetail) -> String {
     parts.join(" · ")
 }
 
-/// `5 ч 32 мин`, or `32 мин` under an hour. Not `m:ss`: a playlist's total is
-/// hours long, and `332:14` is not a number anybody reads.
-fn duration_line(total: std::time::Duration) -> String {
-    let minutes = total.as_secs() / 60;
-
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} мин"),
-        (hours, 0) => format!("{hours} ч"),
-        (hours, minutes) => format!("{hours} ч {minutes} мин"),
-    }
-}
-
 /// `206 163` — grouped with the narrow no-break space Russian typography uses,
 /// which is what the design draws.
 fn grouped(value: u64) -> String {
@@ -740,17 +728,7 @@ fn grouped(value: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
-
-    #[test]
-    fn a_total_reads_in_hours_and_minutes() {
-        assert_eq!(duration_line(Duration::from_secs(31_244)), "8 ч 40 мин");
-        assert_eq!(duration_line(Duration::from_secs(1_920)), "32 мин");
-        assert_eq!(duration_line(Duration::from_secs(7_200)), "2 ч");
-        assert_eq!(duration_line(Duration::ZERO), "0 мин");
-    }
 
     #[test]
     fn a_like_count_is_grouped_by_thousands() {

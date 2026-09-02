@@ -19,7 +19,7 @@ use ymapi::{CoverSize, TrackSummary};
 use super::{TrackMenuContext, TrackMenuState, route_page, track_menu_items, windowed_route_page};
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, LibraryState, track_count};
-use crate::viewmodel::{AppVm, CollectionVm, LikesVm, PlayerVm, SessionVm};
+use crate::viewmodel::{AppVm, CollectionVm, LikedVm, LikesVm, PlayerVm, SessionVm};
 use crate::windowed::ItemSizes;
 
 /// The page title, verbatim from the design (§3).
@@ -67,6 +67,15 @@ const NO_MATCHES_HEIGHT: Pixels = px(39.);
 
 pub struct Collection {
     vm: Entity<CollectionVm>,
+    /// The account's liked library, **shared with the Liked screen** rather than
+    /// owned here.
+    ///
+    /// Interim: `liked-tracks-screen` moved the library onto its own entity and
+    /// gave it a screen, and `collection-overview-tab` removes the `Треки` tab
+    /// and this handle together. Until then the tab renders from the state that
+    /// moved rather than from a second copy of it — a second copy would fetch
+    /// the same ids twice and let the two lists disagree after an unlike.
+    liked: Entity<LikedVm>,
     player: Entity<PlayerVm>,
     /// The navigator, held so a row's menu can open the track's album.
     ///
@@ -154,6 +163,7 @@ fn header_height(notice: bool, no_matches: bool) -> Pixels {
 impl Collection {
     pub fn new(
         vm: Entity<CollectionVm>,
+        liked: Entity<LikedVm>,
         player: Entity<PlayerVm>,
         app: Entity<AppVm>,
         window: &mut Window,
@@ -174,7 +184,7 @@ impl Collection {
         // route wires its own. The reverse direction does not exist: see
         // `design.md` Decision 2.
         let typing = cx.subscribe(&input, {
-            let vm = vm.clone();
+            let liked = liked.clone();
 
             move |this: &mut Self, input: Entity<InputState>, event: &InputEvent, cx| {
                 if !matches!(event, InputEvent::Change) {
@@ -182,7 +192,7 @@ impl Collection {
                 }
 
                 let query = input.read(cx).value().to_string();
-                vm.update(cx, |vm, cx| vm.filter_changed(query, cx));
+                liked.update(cx, |liked, cx| liked.filter_changed(query, cx));
 
                 // The list about to render is a different list — shorter, and
                 // starting somewhere else — so the previous offset describes
@@ -193,47 +203,38 @@ impl Collection {
 
         // Loading is started from a command, never from `render`: a redraw
         // requested during the draw phase is silently discarded.
-        vm.update(cx, |vm, cx| vm.load_tracks(cx));
+        liked.update(cx, |liked, cx| liked.load(cx));
 
-        // The session is the only thing that decides whether there is a library
-        // at all, so a change in it reloads or clears — in place, with no
-        // navigation. The view caches nothing; it forwards to a command.
+        // Following the session is the **library's** job, not this view's:
+        // `LikedVm::load` arms that watch, so signing in fills the list and
+        // signing out empties it once however many surfaces are reading it.
+        // What is left here is the part that really is the view's — the scroll
+        // offset, which lives on a handle this instance owns.
         //
-        // Reacts to the sign-in *transition*, not to every notify, the way
-        // `LikesVm::watch_session` does: `SessionVm` also carries the playback
-        // limit, and recording one after an activation notified this observer
-        // too. That refetched the whole library on a click and threw the list
-        // back to the top while the track was starting.
+        // The transition, not every notify: `SessionVm` also carries the
+        // playback limit, and recording one after an activation notifies this
+        // observer too. Resetting there would throw the list back to the top
+        // while the track was starting.
         let mut was_signed_in = session.read(cx).is_authenticated();
-        let subscription = cx.observe(&session, {
-            let vm = vm.clone();
-            move |this: &mut Self, session, cx| {
-                let signed_in = session.read(cx).is_authenticated();
-                if signed_in == was_signed_in {
-                    return;
-                }
-                was_signed_in = signed_in;
-
-                vm.update(cx, |vm, cx| {
-                    if signed_in {
-                        vm.load_tracks(cx);
-                    } else {
-                        vm.clear(cx);
-                    }
-                });
-
-                // The list about to render is a different list, so the old
-                // offset describes nothing. `collection-library` requires this
-                // ("Reloading the list returns to the top"), and it stopped
-                // being automatic when the offset moved onto a handle the view
-                // owns: element state used to be dropped with the shrinking
-                // list and take the offset with it, but a handle survives.
-                this.reset_scroll();
+        let subscription = cx.observe(&session, move |this: &mut Self, session, cx| {
+            let signed_in = session.read(cx).is_authenticated();
+            if signed_in == was_signed_in {
+                return;
             }
+            was_signed_in = signed_in;
+
+            // The list about to render is a different list, so the old offset
+            // describes nothing. `collection-library` requires this ("Reloading
+            // the list returns to the top"), and it stopped being automatic when
+            // the offset moved onto a handle the view owns: element state used
+            // to be dropped with the shrinking list and take the offset with it,
+            // but a handle survives.
+            this.reset_scroll();
         });
 
         Self {
             vm,
+            liked,
             player,
             app,
             menu: TrackMenuState::default(),
@@ -339,9 +340,10 @@ impl Render for Collection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Both reads are subscriptions: a command's notify repaints this page,
         // and so does a session change.
-        let (tab, library, notice) = {
-            let vm = self.vm.read(cx);
-            (vm.tab(), vm.library().clone(), vm.notice())
+        let tab = self.vm.read(cx).tab();
+        let (library, notice) = {
+            let liked = self.liked.read(cx);
+            (liked.library().clone(), liked.notice())
         };
         let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
 
@@ -365,8 +367,8 @@ impl Render for Collection {
             // Read through the same subscription: a filter change notifies the
             // ViewModel, which repaints this page.
             let (filtered, visible_rows) = {
-                let vm = self.vm.read(cx);
-                (vm.is_filtered(), vm.visible_rows())
+                let liked = self.liked.read(cx);
+                (liked.is_filtered(), liked.visible_rows())
             };
             // Only a filter can produce "no matches". An unfiltered list with no
             // rows is a library whose ids have landed and whose metadata has
@@ -404,13 +406,13 @@ impl Render for Collection {
                             // outlives this frame, and the library it should
                             // describe is whichever one is current when it runs.
                             let (library, notice, filtered, rows, ids) = {
-                                let vm = this.vm.read(cx);
+                                let liked = this.liked.read(cx);
                                 (
-                                    vm.library().clone(),
-                                    vm.notice(),
-                                    vm.is_filtered(),
-                                    vm.visible_rows(),
-                                    vm.visible_ids(),
+                                    liked.library().clone(),
+                                    liked.notice(),
+                                    liked.is_filtered(),
+                                    liked.visible_rows(),
+                                    liked.visible_ids(),
                                 )
                             };
                             let view = Visible {
@@ -835,7 +837,7 @@ fn body(
             .action(
                 PillButton::primary("collection-retry", RETRY).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.vm.update(cx, |vm, cx| vm.retry(cx));
+                        this.liked.update(cx, |liked, cx| liked.retry(cx));
                         // A retry loads the list again, so the offset the
                         // failure was scrolled to means nothing.
                         this.reset_scroll();

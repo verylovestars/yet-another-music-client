@@ -6,7 +6,7 @@ pub(crate) fn track_menu_copy() -> &'static [&'static str] {
 }
 
 mod page;
-pub use page::{route_page, windowed_route_page};
+pub use page::{crumb_page, route_page, windowed_crumb_page, windowed_route_page};
 
 mod home;
 pub use home::Home;
@@ -16,6 +16,13 @@ pub use collection::Collection;
 #[cfg(test)]
 pub(crate) fn collection_copy() -> &'static [&'static str] {
     collection::COPY
+}
+
+mod liked;
+pub use liked::Liked;
+#[cfg(test)]
+pub(crate) fn liked_copy() -> &'static [&'static str] {
+    liked::COPY
 }
 
 mod playlist;
