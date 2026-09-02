@@ -17,6 +17,9 @@ use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, track_count};
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
 
+use super::collection_albums;
+use super::collection_albums::AlbumsGrid;
+
 /// The page title, verbatim from the design (§3).
 const TITLE: &str = "Коллекция";
 
@@ -86,6 +89,10 @@ pub struct Collection {
     /// grid, which is why `PageContent::framed` and `windowed_crumb_page` are
     /// left in place rather than deleted.
     scroll_handle: ScrollHandle,
+    /// The `Альбомы` grid's render-local state — its own scroll position and its
+    /// item-size memo. Held here because it has to survive a frame; everything
+    /// else about that tab lives in `views/collection_albums.rs`.
+    albums: AlbumsGrid,
     /// Retained: both sources have to follow the session without a
     /// re-navigation, and a dropped subscription stops delivery silently.
     _session: Subscription,
@@ -142,6 +149,7 @@ impl Collection {
             player,
             app,
             scroll_handle: ScrollHandle::new(),
+            albums: AlbumsGrid::new(),
             _session: subscription,
         }
     }
@@ -163,6 +171,20 @@ impl Collection {
     /// nothing.
     fn reset_scroll(&mut self) {
         self.scroll_handle.set_offset(Point::default());
+        // The `Альбомы` grid scrolls itself, so its offset is a second one — and
+        // this stays its only writer, which is what keeps a summary arriving and
+        // a cover landing from moving it.
+        self.albums.reset_scroll();
+    }
+
+    /// Command: load the account's collection again after a failure.
+    ///
+    /// Named because a tab body in another file invokes it and cannot reach this
+    /// view's fields. One command recovers either kind of failure, and the body
+    /// returns to the top because the grid about to render is a different one.
+    pub(super) fn retry_library(&mut self, cx: &mut Context<Self>) {
+        self.library.update(cx, |library, cx| library.retry(cx));
+        self.reset_scroll();
     }
 
     /// Navigate to the liked tracks.
@@ -186,6 +208,25 @@ impl Collection {
     pub(crate) fn offset_for_test(&self) -> Point<Pixels> {
         self.scroll_handle.offset()
     }
+
+    /// How many row items the `Альбомы` grid's windowed builder was asked to
+    /// build on the last frame — the window bound, which nothing else can see.
+    #[cfg(test)]
+    pub(crate) fn albums_built_rows(&self) -> usize {
+        self.albums.built_rows()
+    }
+
+    /// The `Альбомы` grid's own offset. A second handle, because a windowed list
+    /// scrolls itself.
+    #[cfg(test)]
+    pub(crate) fn albums_offset_for_test(&self) -> Point<Pixels> {
+        self.albums.offset()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn albums_scroll_to_for_test(&self, offset: Point<Pixels>) {
+        self.albums.scroll_to(offset);
+    }
 }
 
 /// Everything the Overview draws, read once in `render`.
@@ -206,12 +247,31 @@ struct Overview {
 }
 
 impl Render for Collection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Every read here is a subscription: a command's notify repaints this
         // page, and so do a session change, a snapshot landing and a like
         // toggled anywhere in the app.
         let tab = self.vm.read(cx).tab();
         let signed_in = SessionVm::global(cx).read(cx).is_authenticated();
+        let header = PageHeader::new(TITLE).beside(tabs(tab, cx));
+
+        // The one place a tab body other than the Overview's is chosen. Each of
+        // the three tabs that fills a placeholder owns its own file and answers
+        // here in one line, so three concurrent changes cannot collide over this
+        // one.
+        if tab == CollectionTab::Albums {
+            return collection_albums::albums_page(
+                header,
+                signed_in,
+                &mut self.albums,
+                &self.library,
+                &self.app,
+                &self.scroll_handle,
+                window,
+                cx,
+            );
+        }
+
         let overview = Overview {
             app: self.app.clone(),
             likes: LikesVm::global(cx).read(cx).state().clone(),
@@ -221,11 +281,12 @@ impl Render for Collection {
         };
 
         PageContainer::new()
-            .child(PageHeader::new(TITLE).beside(tabs(tab, cx)))
+            .child(header)
             .child(
                 PageContent::new("collection-body", &self.scroll_handle)
                     .children(body(tab, signed_in, &overview, cx)),
             )
+            .into_any_element()
     }
 }
 

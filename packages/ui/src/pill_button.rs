@@ -79,8 +79,17 @@ impl RenderOnce for PillButton {
             tokens.text_primary
         };
 
+        // The pill's own id, again, as the name a headless test finds its bounds
+        // by. Derived rather than passed: `debug_bounds` matches a
+        // `debug_selector` and never an element id, so a pill inside an
+        // `EmptyState` — which is where every one of them lives — would
+        // otherwise be unclickable in a test, and the alternative is a
+        // test-only builder on a shipped widget.
+        let selector = self.id.to_string();
+
         div()
             .id(self.id)
+            .debug_selector(move || selector.clone())
             .flex_none()
             .px(px(16.))
             .py(px(9.))

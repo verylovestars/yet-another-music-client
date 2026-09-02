@@ -367,6 +367,49 @@ fn navbar_icon(route: Route) -> AppIcon {
     }
 }
 
+/// The content card's hairline border, one pixel on each side.
+///
+/// `border_1()` is stated in [`AppLayout::route_outlet`] as a call rather than
+/// as a number, so the number lives here beside the constant that sums it.
+/// Only the test below reads it: `border_1()` states the width as a call rather
+/// than as a number, so this is the number that call draws and nothing else can
+/// consume it. Marked rather than deleted, because deleting it would leave
+/// [`SHELL_CHROME_WIDTH`]'s test restating a literal it is supposed to check.
+#[cfg_attr(not(test), allow(dead_code))]
+const OUTLET_BORDER: gpui::Pixels = px(1.);
+
+/// Everything horizontal between the window's edge and a route body's content
+/// box, summed once.
+///
+/// A grid has to know how wide its body is *before* it builds a frame's element
+/// tree, because the column count decides how many items the windowed list is
+/// given and GPUI resolves width during layout — after the tree exists. So the
+/// width is derived rather than measured: `window.viewport_size().width` less
+/// this. Every term below is drawn by an element in this file or in
+/// `packages/ui/src/page.rs`, and the test beside it sums the same values from
+/// the same constants, so a change to the shell's padding or the rail's width
+/// fails the build rather than clipping a card off the right edge.
+///
+/// Stated once, and here, because the alternative is a grid re-deriving a number
+/// by reading five files.
+/// The terms are, in order across the window:
+///
+/// | value | drawn by |
+/// | ----- | -------- |
+/// |  7 | the shell column's `pl(SPACE_XS)` |
+/// | 72 | `Navbar`'s `w(NAVBAR_WIDTH)` |
+/// | 10 | the row's `gap(SPACE_S)` between the rail and the content card |
+/// |  1 | the content card's `border_1()` |
+/// | 21 | `PageContent`'s `px(BODY_PADDING_X)`, left |
+/// | 21 | `PageContent`'s `px(BODY_PADDING_X)`, right |
+/// |  1 | the content card's `border_1()` |
+/// | 10 | the shell column's `pr(SPACE_S)` |
+///
+/// A literal sum, because `Pixels` has no `const` addition and its inner `f32`
+/// is private — so `the_shell_chrome_is_the_sum_of_what_draws_it` recomputes it
+/// from those very constants and is what keeps this number honest.
+pub const SHELL_CHROME_WIDTH: gpui::Pixels = px(7. + 72. + 10. + 1. + 21. + 21. + 1. + 10.);
+
 impl Render for AppLayout {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Reading `AppVm` here subscribes this view to it; `AppVm::navigate`
@@ -435,5 +478,39 @@ fn appearance_of(appearance: WindowAppearance) -> Appearance {
     match appearance {
         WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The constant a grid subtracts from the viewport is the sum of the values
+    /// the elements between the window edge and a body's content box actually
+    /// draw.
+    ///
+    /// Recomputed here from those constants rather than restated, because the
+    /// literal above is only a literal for want of `const` arithmetic on
+    /// `Pixels`: a change to `SPACE_XS`, `SPACE_S`, `NAVBAR_WIDTH` or
+    /// `BODY_PADDING_X` has to fail the build rather than quietly clip the last
+    /// card in every Collection grid.
+    #[test]
+    fn the_shell_chrome_is_the_sum_of_what_draws_it() {
+        let shell_padding = theme::SPACE_XS + theme::SPACE_S;
+        let rail = theme::NAVBAR_WIDTH + theme::SPACE_S;
+        let card_border = OUTLET_BORDER * 2.;
+        let body_inset = ui::BODY_PADDING_X * 2.;
+
+        assert_eq!(
+            SHELL_CHROME_WIDTH,
+            shell_padding + rail + card_border + body_inset
+        );
+    }
+
+    /// The two window widths every grid claim in this repo is made about.
+    #[test]
+    fn the_designed_and_minimum_windows_leave_a_usable_body() {
+        assert_eq!(px(1100.) - SHELL_CHROME_WIDTH, px(957.));
+        assert_eq!(px(760.) - SHELL_CHROME_WIDTH, px(617.));
     }
 }
