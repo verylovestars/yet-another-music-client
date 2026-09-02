@@ -11,14 +11,14 @@
 
 ## 2. `packages/desktop` — the model
 
-- [ ] 2.1 Add `rand = "0.9.2"` to `packages/desktop/Cargo.toml` with a comment recording that it is
+- [x] 2.1 Add `rand = "0.9.2"` to `packages/desktop/Cargo.toml` with a comment recording that it is
       already in `Cargo.lock` through `gpui`. Verify `cargo check -p desktop` and that `Cargo.lock`
       gains no new `[[package]]`.
-- [ ] 2.2 Add `Queue::shuffled(ids: Rc<[String]>, rng: &mut impl rand::Rng) -> Option<Self>` to
+- [x] 2.2 Add `Queue::shuffled(ids: Rc<[String]>, rng: &mut impl rand::Rng) -> Option<Self>` to
       `packages/desktop/src/model/queue.rs`: `None` for an empty list, otherwise a Fisher–Yates
       permutation via `SliceRandom::shuffle` positioned at index 0. Verify `cargo check -p desktop`
       and that `model/` still imports no `gpui`.
-- [ ] 2.3 Unit-test it with `rand::rngs::StdRng::seed_from_u64`: an empty list is `None`; a list of
+- [x] 2.3 Unit-test it with `rand::rngs::StdRng::seed_from_u64`: an empty list is `None`; a list of
       one is that one; the same seed yields the same order twice; a seeded shuffle of 32 ids has the
       same sorted ids and count as the input and is not the input order; `upcoming()` is the rest of
       the shuffled order. Verify `cargo test -p desktop queue`.
