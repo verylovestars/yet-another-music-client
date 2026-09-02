@@ -399,18 +399,75 @@ impl PlayerVm {
             return;
         };
 
-        self.queue = queue;
-        self.queue_tracks = Rc::from([]);
-        self.queue_requested = 0;
-
         // Same track, clicked again from a list: the new queue is adopted so
         // what follows is what the user is looking at, but the sound is
         // toggled rather than fetched and restarted.
         if self.holds(&id) {
+            self.adopt_queue(queue);
             self.toggle_play(cx);
             return;
         }
 
+        self.start_queue(queue, cx);
+    }
+
+    /// Command: take an ordered list of track ids, put them in a random order
+    /// and start the first of them.
+    ///
+    /// The Shuffle button beside `Слушать`. A fresh start every time, never a
+    /// toggle: with `n` ids the held track lands first with probability `1/n`,
+    /// so routing this through [`Self::play_queue`]'s `holds` branch would
+    /// *pause* the music one press in `n` — a control that does something
+    /// different at random. Re-resolving the held track costs one round trip
+    /// and a restart from zero, which is exactly what "start over, at random"
+    /// means.
+    ///
+    /// Shuffling is not a mode: nothing here records that the queue was
+    /// shuffled, nothing displays it, and the next ordinary `play_queue` plays
+    /// the order it is handed. The randomness is the model's
+    /// ([`Queue::shuffled`]); the OS generator enters only here, at the call
+    /// site, so the permutation itself stays seedable in a test.
+    ///
+    /// An empty list is a silent no-op for the same reason `play_queue`'s is:
+    /// the caller is a list that may still be loading its ids, and starting
+    /// nothing is correct.
+    ///
+    /// No surface calls this yet — the buttons that will are specified by
+    /// `collection-overview-tab` and `liked-tracks-screen`, and the allow
+    /// goes when the first of them lands. The command, the model and the
+    /// glyph land first so both of those changes stay independently
+    /// applicable.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
+        let Some(queue) = Queue::shuffled(ids, &mut rand::rng()) else {
+            return;
+        };
+
+        self.start_queue(queue, cx);
+    }
+
+    /// Adopt `queue` and drop the panel's metadata cache.
+    ///
+    /// The cache is a page of `upcoming()` for the order that was; a new queue
+    /// makes every entry of it describe tracks that are no longer coming, so it
+    /// is dropped rather than patched — the same reason [`Self::play_next`]
+    /// gives for dropping it after an insertion.
+    fn adopt_queue(&mut self, queue: Queue) {
+        self.queue = queue;
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+    }
+
+    /// Adopt `queue` and start playing its current entry.
+    ///
+    /// The tail both queue commands share. `activate` notifies before it
+    /// awaits, so the transport shows the new track immediately.
+    fn start_queue(&mut self, queue: Queue, cx: &mut Context<Self>) {
+        let Some(id) = queue.current_id().map(str::to_string) else {
+            return;
+        };
+
+        self.adopt_queue(queue);
         self.activate(&id, cx);
     }
 
