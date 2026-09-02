@@ -2,8 +2,8 @@ mod player;
 pub use player::Player;
 #[cfg(test)]
 pub(crate) use player::{
-    EMPTY_ARTIST, EMPTY_TITLE, LikeControl, OutputSlot, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE,
-    like_control, output_slot,
+    EMPTY_ARTIST, EMPTY_TITLE, LikeControl, QUEUE_EMPTY, QUEUE_LOADING, QUEUE_TITLE, like_control,
+    secondary_line,
 };
 
 mod account;

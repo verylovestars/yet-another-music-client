@@ -558,7 +558,7 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
 
     let (_, cx) = cx.add_window_view({
         let player_vm = player_vm.clone();
-        move |_, _| Player::new(player_vm)
+        move |_, cx| Player::new(player_vm, cx.new(|_| AppVm::new()), cx)
     });
     cx.run_until_parked();
 
@@ -3040,8 +3040,8 @@ async fn signing_out_while_anonymous_is_a_no_op(cx: &mut TestAppContext) {
     });
 }
 
-/// Signing out reverts every view to its anonymous form: the account goes, the
-/// Plus ring goes with it, and the playback constraint comes back.
+/// Signing out reverts every view to its anonymous form: the account goes and
+/// the Plus ring goes with it.
 #[gpui::test]
 async fn signing_out_reverts_to_the_anonymous_form(cx: &mut TestAppContext) {
     let session = cx.update(|cx| cx.new(|_| SessionVm::new()));
@@ -3055,10 +3055,6 @@ async fn signing_out_reverts_to_the_anonymous_form(cx: &mut TestAppContext) {
     session.read_with(cx, |session, _| {
         assert!(session.is_authenticated());
         assert!(session.session().has_plus());
-        assert!(
-            session.playback_notice().is_none(),
-            "a signed-in session still showed a constraint"
-        );
     });
 
     cx.update(|cx| session.update(cx, |session, cx| session.sign_out(cx)));
@@ -3071,8 +3067,8 @@ async fn signing_out_reverts_to_the_anonymous_form(cx: &mut TestAppContext) {
             "the Plus ring outlived the account"
         );
         assert!(
-            session.playback_notice().is_some(),
-            "the anonymous playback constraint did not come back"
+            !session.is_authenticated(),
+            "the account outlived the sign-out"
         );
     });
 }
@@ -5176,7 +5172,7 @@ fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        // The bar's 52×52 square resolves this at `CoverSize::Bar`, so the
+        // The bar's 50×50 square resolves this at `CoverSize::Bar`, so the
         // tests that render `Player` with a loaded track lay out the image
         // child rather than only the fill behind it.
         cover_uri: Some(fixture_cover_uri("42")),
@@ -5253,8 +5249,7 @@ async fn the_play_glyph_follows_the_transport_state(cx: &mut TestAppContext) {
     });
 }
 
-/// A guest's transport keeps working: a notice never disables it, and neither
-/// does an unavailable track.
+/// A guest's transport keeps working, and so does an unavailable track's.
 #[gpui::test]
 async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
     let (player, session) = cx.update(|cx| {
@@ -5268,8 +5263,8 @@ async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
 
     session.read_with(cx, |session, _| {
         assert!(
-            session.playback_notice().is_some(),
-            "an anonymous session has no standing notice to test against"
+            !session.is_authenticated(),
+            "an authenticated session is not the guest this is about"
         );
     });
 
@@ -6445,44 +6440,6 @@ async fn a_missing_stream_faults(cx: &mut TestAppContext) {
     });
 }
 
-/// A fault takes the slot the notice would have had, and the notice returns when
-/// the fault clears. The precedence is a pure function so it can be checked
-/// without a window.
-#[gpui::test]
-async fn a_fault_outranks_a_preview_notice(cx: &mut TestAppContext) {
-    let (player, _engine, backend) = wired_player(cx);
-    backend.offer("b", PlaybackLimit::Full);
-
-    let notice = cx.update(|cx| {
-        SessionVm::global(cx)
-            .read(cx)
-            .playback_notice()
-            .expect("an anonymous session has a standing notice")
-    });
-
-    assert_eq!(
-        crate::features::output_slot(None, Some(&notice)),
-        crate::features::OutputSlot::Notice
-    );
-
-    cx.update(|cx| player.update(cx, |player, cx| player.load_track("missing", cx)));
-    cx.run_until_parked();
-
-    let fault = player
-        .read_with(cx, |player, _| player.fault())
-        .expect("a fault");
-    assert_eq!(
-        crate::features::output_slot(Some(fault), Some(&notice)),
-        crate::features::OutputSlot::Fault,
-        "the preview pill hid a failure"
-    );
-
-    assert_eq!(
-        crate::features::output_slot(None, None),
-        crate::features::OutputSlot::Cluster
-    );
-}
-
 /// The stored preference alone does not buy the high tier: it survives a
 /// sign-out, so entitlement has to agree.
 #[gpui::test]
@@ -6902,7 +6859,8 @@ fn queue_panel_on_screen<'a>(
         });
     });
 
-    let (_, cx) = cx.add_window_view(move |_, _| Player::new(player));
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
     cx.run_until_parked();
 
     cx
@@ -7051,7 +7009,8 @@ async fn the_queue_panel_builds_a_bounded_number_of_rows(cx: &mut TestAppContext
     });
 
     let vm = player.clone();
-    let (view, cx) = cx.add_window_view(move |_, _| Player::new(player));
+    let (view, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
     cx.run_until_parked();
 
     let at_one_page = view.read_with(cx, |view, _| view.queue_built_rows());
@@ -7123,79 +7082,6 @@ async fn a_failed_liked_set_draws_no_like_control_in_the_queue_panel(cx: &mut Te
         "a failed liked set still drew hearts in the queue panel, which no \
          click can act on"
     );
-}
-
-/// One `w 260` slot with two mutually exclusive occupants: whenever a notice
-/// exists it takes the slot, and the cluster returns when it clears.
-#[gpui::test]
-async fn the_notice_pill_replaces_the_output_cluster(cx: &mut TestAppContext) {
-    let session = cx.update(|cx| {
-        let session = cx.new(|_| SessionVm::new());
-        SessionVm::set_global(session.clone(), cx);
-        session
-    });
-
-    session.read_with(cx, |session, _| {
-        let notice = session
-            .playback_notice()
-            .expect("an anonymous session has a standing notice");
-
-        assert_eq!(notice.message, "Войдите, чтобы слушать треки целиком");
-        assert!(notice.sign_in_resolves);
-    });
-}
-
-/// Signing in would not help someone already signed in, so no arrow, no cursor
-/// and no click.
-#[gpui::test]
-async fn a_signed_in_notice_offers_no_sign_in(cx: &mut TestAppContext) {
-    let session = cx.update(|cx| cx.new(|_| SessionVm::new()));
-
-    cx.update(|cx| {
-        session.update(cx, |session, cx| {
-            session.authenticate_for_test(account(), cx)
-        })
-    });
-    cx.update(|cx| {
-        session.update(cx, |session, cx| {
-            session.record_playback_limit(
-                ymapi::PlaybackLimit::Preview {
-                    duration: Duration::from_secs(30),
-                },
-                cx,
-            )
-        })
-    });
-
-    session.read_with(cx, |session, _| {
-        let notice = session.playback_notice().expect("a preview is constrained");
-
-        assert!(!notice.sign_in_resolves);
-        assert_eq!(notice.message, "По вашей подписке доступно 30 секунд трека");
-    });
-}
-
-/// The cluster comes back with no restart when the notice clears.
-#[gpui::test]
-async fn signing_in_returns_the_output_cluster(cx: &mut TestAppContext) {
-    let session = cx.update(|cx| cx.new(|_| SessionVm::new()));
-
-    session.read_with(cx, |session, _| {
-        assert!(session.playback_notice().is_some(), "no notice to clear");
-    });
-
-    cx.update(|cx| {
-        session.update(cx, |session, cx| {
-            session.authenticate_for_test(account(), cx)
-        })
-    });
-
-    session.read_with(cx, |session, _| {
-        assert!(
-            session.playback_notice().is_none(),
-            "the notice outlived the sign-in, so the cluster never returns"
-        );
-    });
 }
 
 // --- Home ------------------------------------------------------------------
@@ -9614,8 +9500,8 @@ async fn activating_a_row_sets_the_player_queue(cx: &mut TestAppContext) {
     });
 }
 
-/// A guest's activation still reaches the player, so the preview constraint is
-/// the player's to explain — the list never refuses the interaction.
+/// A guest's activation still reaches the player: the list never refuses the
+/// interaction, and the preview window is the player's to clamp.
 #[gpui::test]
 async fn activating_a_row_evaluates_playback_capability(cx: &mut TestAppContext) {
     let (_vm, session, player) = collection_vm(cx);
@@ -9628,10 +9514,12 @@ async fn activating_a_row_evaluates_playback_capability(cx: &mut TestAppContext)
     });
 
     // `play_queue` resolves the track's limit through `load_track`, which hands
-    // it to the session; with no network the session keeps its standing notice,
-    // which is still a constraint shown before playback rather than after.
+    // it to the session. Nothing is *said* about the limit any more — the bar
+    // draws its full Output cluster for a guest — so what is asserted is that
+    // the activation reached the player at all, above, and that the session it
+    // reached is still the anonymous one the clamp reads.
     session.read_with(cx, |session, _| {
-        assert!(session.playback_notice().is_some());
+        assert!(!session.is_authenticated());
     });
 }
 
@@ -10813,7 +10701,8 @@ async fn a_failed_liked_set_draws_no_like_control_in_the_player_bar(cx: &mut Tes
         player
     });
 
-    let (_, cx) = cx.add_window_view(move |_, _| Player::new(player_vm));
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player_vm, cx.new(|_| AppVm::new()), cx));
     cx.run_until_parked();
 
     let likes = cx.update(|_, cx| LikesVm::global(cx));
@@ -10858,7 +10747,7 @@ async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppC
 
     let (_, cx) = cx.add_window_view({
         let player_vm = player_vm.clone();
-        move |_, _| Player::new(player_vm)
+        move |_, cx| Player::new(player_vm, cx.new(|_| AppVm::new()), cx)
     });
     cx.run_until_parked();
 
@@ -10906,6 +10795,382 @@ async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppC
             !likes.state().contains("42"),
             "the bar's second click left the track liked"
         );
+    });
+}
+
+// --- The redesigned bar (`player-bar-layout`) -------------------------------
+
+/// The line under the title is decided by one pure function, so the precedence
+/// is checkable with no window at all.
+#[gpui::test]
+async fn the_secondary_line_prefers_the_fault_then_the_artists(_cx: &mut TestAppContext) {
+    use crate::features::secondary_line;
+    use crate::model::PlaybackFault;
+
+    assert_eq!(secondary_line(Some("Лауд"), None), "Лауд");
+    assert_eq!(secondary_line(None, None), crate::features::EMPTY_ARTIST);
+    assert_eq!(
+        secondary_line(None, Some(PlaybackFault::NoOutput)),
+        PlaybackFault::NoOutput.message()
+    );
+    // The case the slot exists for: something did not work, and the artists are
+    // not what the user needs to read while it has not.
+    assert_eq!(
+        secondary_line(Some("Лауд"), Some(PlaybackFault::NotStarted)),
+        PlaybackFault::NotStarted.message(),
+        "the artists hid a failure"
+    );
+}
+
+/// A guest gets the whole Output cluster, and no pill anywhere.
+///
+/// The notice the bar used to draw in this state is gone: the design's guest
+/// board is pixel-identical to its playing board. What replaces the pill is
+/// nothing — the 30-second clamp stays in `PlayerVm::seekable_to` and is never
+/// narrated.
+#[gpui::test]
+async fn the_bar_draws_the_output_cluster_for_a_guest(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    let session = cx.update(|cx| SessionVm::global(cx));
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.record_playback_limit(
+                PlaybackLimit::Preview {
+                    duration: Duration::from_secs(30),
+                },
+                cx,
+            )
+        });
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(240)),
+                Some(PlaybackLimit::Preview {
+                    duration: Duration::from_secs(30),
+                }),
+                cx,
+            )
+        });
+    });
+
+    session.read_with(cx, |session, _| {
+        assert!(
+            !session.is_authenticated(),
+            "an authenticated session is not the guest this is about"
+        );
+    });
+
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("player-volume").is_some(),
+        "a guest's bar drew no volume track, so something took the cluster's place"
+    );
+    assert!(
+        cx.debug_bounds("player-queue").is_some(),
+        "a guest's bar drew no queue button"
+    );
+    assert!(
+        cx.debug_bounds("playback-constraint").is_none(),
+        "the notice pill outlived the change that deleted it"
+    );
+}
+
+/// A fault is stated in the artist line and costs no geometry: the Output
+/// cluster's painted box is identical before and after.
+#[gpui::test]
+async fn a_fault_takes_the_artist_line_and_moves_nothing(cx: &mut TestAppContext) {
+    use crate::features::secondary_line;
+
+    let (player, _engine, backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+    backend.offer("a", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+
+    let vm = player.clone();
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    let (artists, fault) = vm.read_with(cx, |vm, _| {
+        (vm.track().map(|track| track.artists.clone()), vm.fault())
+    });
+    assert!(
+        fault.is_none(),
+        "the unfaulted frame already carried a fault"
+    );
+    assert_eq!(
+        secondary_line(artists.as_deref(), fault),
+        artists.as_deref().expect("a loaded track"),
+        "the unfaulted line did not read the artists"
+    );
+
+    let before = cx
+        .debug_bounds("player-queue")
+        .expect("the cluster painted nothing before the fault");
+
+    // A track whose metadata resolves and whose stream does not.
+    backend.offer_without_stream("b", PlaybackLimit::Full);
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_track("b", cx)));
+    cx.run_until_parked();
+
+    let (artists, fault) = vm.read_with(cx, |vm, _| {
+        (vm.track().map(|track| track.artists.clone()), vm.fault())
+    });
+    let fault = fault.expect("a stream that will not resolve is a fault");
+    assert_eq!(
+        secondary_line(artists.as_deref(), Some(fault)),
+        fault.message(),
+        "the fault did not reach the artist line"
+    );
+
+    assert_eq!(
+        cx.debug_bounds("player-queue")
+            .expect("the cluster disappeared under a fault"),
+        before,
+        "the fault moved the Output cluster, which is what the pill did"
+    );
+}
+
+/// The heart is the transport's last control, not NowPlaying's — and it is
+/// absent, with the dislike glyph, for a session that cannot like anything.
+#[gpui::test]
+async fn the_transport_holds_the_like_control(cx: &mut TestAppContext) {
+    let (likes, session, backend) = likes_vm(cx);
+    backend.answer_with(&["42"]);
+
+    let player_vm = cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+
+        let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+        player
+    });
+
+    let (_, cx) = cx.add_window_view({
+        let player_vm = player_vm.clone();
+        move |_, cx| Player::new(player_vm, cx.new(|_| AppVm::new()), cx)
+    });
+    cx.run_until_parked();
+
+    let heart = cx
+        .debug_bounds("player-like")
+        .expect("a liked track in an authenticated session drew no heart");
+    let play = cx
+        .debug_bounds("player-play")
+        .expect("the transport drew no play button");
+    let queue = cx
+        .debug_bounds("player-queue")
+        .expect("the Output cluster drew no queue button");
+
+    // Between the play button and the Output cluster is the transport's own
+    // span. NowPlaying is entirely to the *left* of the play button, which is
+    // where this heart used to be.
+    assert!(
+        heart.center().x > play.center().x,
+        "the heart is left of the play button, so it is still in NowPlaying"
+    );
+    assert!(
+        heart.center().x < queue.origin.x,
+        "the heart escaped the transport into the Output cluster"
+    );
+
+    // The other half: an anonymous session draws neither the heart nor the
+    // dislike glyph, and the two are one decision rather than two.
+    cx.update(|_, cx| {
+        SessionVm::global(cx).update(cx, |session, cx| session.sign_out(cx));
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("player-like").is_none(),
+        "an anonymous session still drew the bar's heart"
+    );
+    let control = likes.read_with(cx, |likes, _| {
+        crate::features::like_control(Some("42"), false, likes.state())
+    });
+    assert_eq!(
+        control,
+        crate::features::LikeControl::Absent,
+        "the dislike glyph is drawn under this same decision, so it is drawn too"
+    );
+}
+
+/// The `⋯` opens the app's own track menu, for the track the bar is playing —
+/// and there is no trigger at all when nothing is loaded.
+#[gpui::test]
+async fn the_bar_menu_opens_for_the_loaded_track(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    let (_, cx) = cx.add_window_view({
+        let player = player.clone();
+        move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx)
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("player-menu-trigger").is_none(),
+        "an empty bar drew a trigger that can only open an empty popup"
+    );
+
+    cx.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(
+        cx.debug_bounds("player-42-popup").is_none(),
+        "the menu was open before anything opened it"
+    );
+
+    click_selector(cx, "player-menu-trigger");
+
+    assert!(
+        cx.debug_bounds("player-42-popup").is_some(),
+        "pressing the ellipsis opened no popup"
+    );
+    // The items are `track_menu_items`' own, keyed to the loaded id: an
+    // anonymous session offers no like pair, so `Слушать далее` is the group
+    // that is always there.
+    assert!(
+        cx.debug_bounds("player-42-menu-play-next").is_some(),
+        "the popup carried none of the app's track actions"
+    );
+
+    // The closing half — Escape, an outside press, and a second press on the
+    // trigger that closes rather than reopens — belongs to `MenuState`, which
+    // every surface opening this popup shares and which
+    // `the_trigger_does_not_reopen_what_the_press_just_dismissed` already pins.
+    // Driving it through this window would assert the *test* window's geometry
+    // instead: with no shell around it the bar sits at the top, so the upward
+    // popup is snapped back down over its own trigger.
+}
+
+/// Lyrics and sound settings are drawn and are nothing else: no id, no handler,
+/// and a click where they are painted changes no state and opens no surface.
+#[gpui::test]
+async fn an_inert_glyph_does_nothing(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+        });
+    });
+
+    let vm = player.clone();
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    // Neither is a stateful element, so neither registers an id a debug
+    // selector could find — which is the whole of what "inert" means here.
+    assert!(cx.debug_bounds("player-lyrics").is_none());
+    assert!(cx.debug_bounds("player-sound-settings").is_none());
+
+    // Located from the queue button between them: the cluster is `gap 11` and
+    // both glyphs are 18 wide, so their centres are 20 either side of it.
+    let queue = cx
+        .debug_bounds("player-queue")
+        .expect("the cluster drew no queue button to locate the glyphs from");
+    let lyrics = gpui::point(queue.origin.x - gpui::px(20.), queue.center().y);
+    let settings = gpui::point(queue.center().x + gpui::px(20.), queue.center().y);
+
+    let before = vm.read_with(cx, |vm, _| {
+        (
+            vm.play_state(),
+            vm.queue_visible(),
+            vm.volume(),
+            vm.repeat(),
+        )
+    });
+
+    for point in [lyrics, settings] {
+        cx.simulate_click(point, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    let after = vm.read_with(cx, |vm, _| {
+        (
+            vm.play_state(),
+            vm.queue_visible(),
+            vm.volume(),
+            vm.repeat(),
+        )
+    });
+    assert_eq!(
+        before, after,
+        "a glyph this change gives no behaviour changed the player's state"
+    );
+    assert!(
+        cx.debug_bounds("player-42-popup").is_none(),
+        "an inert glyph opened a surface"
+    );
+}
+
+/// The clamp survived the geometry: a click at 70 % of the now full-width
+/// progress track still lands at the end of the preview window.
+#[gpui::test]
+async fn seeking_still_clamps_to_the_preview_window(cx: &mut TestAppContext) {
+    let (player, _engine, _backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_track(
+                summary("Хмурый", Some(240)),
+                Some(PlaybackLimit::Preview {
+                    duration: Duration::from_secs(30),
+                }),
+                cx,
+            )
+        });
+    });
+
+    let vm = player.clone();
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    let track = cx
+        .debug_bounds("player-progress")
+        .expect("the progress row painted no track");
+
+    let at = gpui::point(track.origin.x + track.size.width * 0.7, track.center().y);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| {
+        assert_eq!(
+            vm.position(),
+            Duration::from_secs(30),
+            "70 % of a four-minute track with a 30-second preview did not clamp"
+        );
+        // The rendered width still represents the whole track, so the clamp
+        // rewrote nothing about the track's length.
+        assert_eq!(vm.duration(), Some(Duration::from_secs(240)));
     });
 }
 

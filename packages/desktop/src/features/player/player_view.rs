@@ -1,20 +1,20 @@
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Bounds, ClickEvent, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Render, Size,
-    StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div, img, px, relative, rgba,
-    svg,
+    Bounds, ClickEvent, Context, Corner, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement, Pixels, Render, SharedString, Size, StatefulInteractiveElement, Styled,
+    StyledImage, Window, canvas, div, img, px, relative, rgba, svg,
 };
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
-use ui::{AppIcon, TRACK_ROW_HEIGHT, TypeScaleExt as _, format_duration, theme};
+use ui::{AppIcon, ContextMenu, ContextMenuItem, TRACK_ROW_HEIGHT, TypeScaleExt as _, theme};
 use ymapi::CoverSize;
 
-use crate::model::{LikedTracks, PlayState, PlaybackFault, PlaybackNotice, RepeatMode};
-use crate::viewmodel::{LikesVm, PlayerVm, SessionVm};
+use crate::model::{LikedTracks, PlayState, PlaybackFault, RepeatMode};
+use crate::viewmodel::{AppVm, LikesVm, PlayerVm, SessionVm};
+use crate::views::{MenuState, TrackMenuContext, track_menu_items};
 use crate::windowed::{ItemSizes, reached_end};
 
 /// Copy the design draws for the state with no track loaded (board
@@ -30,18 +30,43 @@ pub(crate) const QUEUE_EMPTY: &str = "Очередь пуста";
 /// its metadata is not.
 pub(crate) const QUEUE_LOADING: &str = "Загружаем очередь";
 
-/// Zone widths (design §8).
-const NOW_PLAYING_WIDTH: Pixels = px(300.);
-const OUTPUT_WIDTH: Pixels = px(260.);
+/// Zone widths (`Board - Player States`).
+const NOW_PLAYING_WIDTH: Pixels = px(325.);
+const OUTPUT_WIDTH: Pixels = px(240.);
 
-/// Track geometry (design §8). Both the progress and the volume tracks are an
-/// `h_flex` with a fractional fill and a `flex_1` remainder — no stacking, which
-/// GPUI could not give us anyway.
-const TRACK_HEIGHT: Pixels = px(3.);
+/// The bar's two rows. 4 + 50 + 2 + 12 + 2 = 70, which is
+/// [`theme::PLAYER_BAR_HEIGHT`] exactly, so the frame neither overflows the
+/// shell's mount nor leaves slack inside it.
+const MAIN_ROW_HEIGHT: Pixels = px(50.);
+const PROGRESS_ROW_HEIGHT: Pixels = px(12.);
+/// The bar's own padding and gaps. Written as the design's numbers rather than
+/// as tokens: 2, 4, 6, 11 and 12 are not `space-*` values, and inventing a
+/// token between two existing ones for a one-off surface is what
+/// *Numeric tokens are the design's whole pixel values* forbids.
+const BAR_GAP: Pixels = px(2.);
+const BAR_PAD_TOP: Pixels = px(4.);
+const BAR_PAD_BOTTOM: Pixels = px(2.);
+const BAR_PAD_X: Pixels = px(12.);
+const TRANSPORT_GAP: Pixels = px(6.);
+const OUTPUT_GAP: Pixels = px(11.);
+
+/// The NowPlaying cover, 50 square at `radius-m`.
+const COVER: Pixels = px(50.);
+
+/// Track geometry. Both the progress and the volume tracks are an `h_flex` with
+/// a fractional fill and a `flex_1` remainder — no stacking, which GPUI could
+/// not give us anyway. The two differ only in height, so the height is a
+/// parameter and the radius is not.
+const PROGRESS_TRACK_HEIGHT: Pixels = px(3.);
+const VOLUME_TRACK_HEIGHT: Pixels = px(4.);
 const TRACK_RADIUS: Pixels = px(2.);
-const VOLUME_WIDTH: Pixels = px(72.);
+const VOLUME_WIDTH: Pixels = px(60.);
 
-const PLAY_BUTTON: Pixels = px(38.);
+/// The transport's play circle, and the hit frame every other control in that
+/// row is centred inside.
+const PLAY_BUTTON: Pixels = px(44.);
+const HIT_TARGET: Pixels = px(32.);
+
 const QUEUE_PANEL_WIDTH: Pixels = px(300.);
 /// How tall the queue panel's row area may grow before it scrolls.
 ///
@@ -57,6 +82,15 @@ const QUEUE_ROWS_MAX_HEIGHT: Pixels = px(320.);
 /// surfaces other than this bar can read and drive it.
 pub struct Player {
     vm: Entity<PlayerVm>,
+    /// The navigator, so the title's `⋯` can offer `Перейти к альбому` for the
+    /// track it is playing — the one surface where "where is this from?" is
+    /// asked with no list on screen to answer it.
+    app: Entity<AppVm>,
+    /// Whether the title's context menu is open. The app's one menu rule,
+    /// shared with every other surface that opens this popup.
+    menu: MenuState,
+    /// The focus the open menu takes, so Escape reaches it.
+    menu_focus: FocusHandle,
     /// The progress track's bounds, recorded during paint so a click can be
     /// mapped to a position. GPUI hands a mouse handler a window coordinate and
     /// not the element it hit, so the bounds have to be captured.
@@ -93,9 +127,12 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(vm: Entity<PlayerVm>) -> Self {
+    pub fn new(vm: Entity<PlayerVm>, app: Entity<AppVm>, cx: &mut Context<Self>) -> Self {
         Self {
             vm,
+            app,
+            menu: MenuState::default(),
+            menu_focus: cx.focus_handle(),
             progress_bounds: Rc::new(Cell::new(Bounds::default())),
             volume_bounds: Rc::new(Cell::new(Bounds::default())),
             dragging_volume: Rc::new(Cell::new(false)),
@@ -118,8 +155,9 @@ impl Player {
         // *different* entity from inside this one's context is not re-entrant.
         self.vm.update(cx, |vm, cx| vm.toggle_play(cx));
 
-        // Capability is re-read whenever the transport starts, so the notice
-        // reflects the current session rather than a verdict from an older one.
+        // Capability is re-read whenever the transport starts, so the limit the
+        // seek clamp reads reflects the current session rather than a verdict
+        // from an older one.
         let Some(track_id) = self.vm.read(cx).track().map(|track| track.id.clone()) else {
             return;
         };
@@ -135,8 +173,33 @@ impl Player {
         self.vm.update(cx, |vm, cx| vm.next_track(cx));
     }
 
-    fn sign_in(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        SessionVm::global(cx).update(cx, |session, cx| session.sign_in(cx));
+    /// Command: the `⋯`'s own click, which is a toggle.
+    ///
+    /// Takes the window because opening moves focus to the popup: Escape is
+    /// dispatched from the focused element outwards, and the bar is not on that
+    /// path unless something in it holds focus.
+    fn toggle_menu(&mut self, row: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.menu_focus.clone();
+        if self.menu.toggle_focused(row, &focus, window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the open menu because one of its items was chosen.
+    ///
+    /// Not [`Self::close_menu`]: that one stamps the row so its own trigger does
+    /// not reopen what the press dismissed, and an item is not that press.
+    fn close_menu_after_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_after_action(window, cx) {
+            cx.notify();
+        }
+    }
+
+    /// Command: close the menu, for a press outside it or an Escape.
+    fn close_menu(&mut self, row: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.close_row(row, window, cx) {
+            cx.notify();
+        }
     }
 
     /// Toggle the loaded track's like.
@@ -195,9 +258,13 @@ fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
 }
 
 /// A track with a fractional fill: `h_flex` of a sized fill plus a `flex_1`
-/// remainder, which is the construction the design's own notes prescribe (§9).
+/// remainder, which is the construction the design's own notes prescribe.
+///
+/// The height is a parameter because the design gives the progress track 3 px
+/// and the volume track 4; the radius is 2 for both, so it is not.
 fn filled_track(
     filled: f32,
+    height: Pixels,
     fill: gpui::Hsla,
     background: gpui::Hsla,
     bounds: &Rc<Cell<Bounds<Pixels>>>,
@@ -218,7 +285,7 @@ fn filled_track(
         .child(
             h_flex()
                 .w_full()
-                .h(TRACK_HEIGHT)
+                .h(height)
                 .rounded(TRACK_RADIUS)
                 .bg(background)
                 .overflow_hidden()
@@ -254,7 +321,39 @@ fn control(
         .child(svg().path(icon.path()).size(size).text_color(color))
 }
 
-/// Whether the NowPlaying zone draws a like control, and in which state.
+/// A glyph the design draws and this change gives no behaviour.
+///
+/// A bare `svg()` and nothing else: no id, so there is no interactive element
+/// at all; no listener; no cursor; no hover ramp; no tooltip. A pointer cursor
+/// over something that does nothing is a promise the app breaks on click, and
+/// hover feedback is the same promise with a shorter fuse. It is deliberately
+/// *not* styled as disabled either — a disabled control says "not now", and the
+/// truth here is "not implemented", which the user has no way to change.
+///
+/// The tint is still set, because `svg()` rasterises to an alpha mask and a
+/// glyph that names no colour paints nothing at all.
+fn inert_glyph(icon: AppIcon, size: Pixels, color: impl Into<gpui::Hsla>) -> gpui::Svg {
+    svg()
+        .path(icon.path())
+        .size(size)
+        .flex_none()
+        .text_color(color)
+}
+
+/// One of the transport's 32×32 hit frames, around a glyph that does nothing.
+///
+/// Sized like its wired neighbours so that `player-dislike` and
+/// `player-shuffle-mode` each change one call site and no geometry.
+fn inert_control(icon: AppIcon, size: Pixels, color: impl Into<gpui::Hsla>) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .size(HIT_TARGET)
+        .items_center()
+        .justify_center()
+        .child(inert_glyph(icon, size, color))
+}
+
+/// Whether the transport draws a like control, and in which state.
 ///
 /// Absent is a real answer and not a styling of Present: with no track loaded
 /// there is nothing to like, an anonymous session has no library to put it in,
@@ -288,11 +387,19 @@ impl LikeControl {
             Self::Present { id, liked } => Some((id, liked)),
         }
     }
+
+    /// Whether a control exists at all. Read by the transport to decide the
+    /// *dislike* glyph too: the two are drawn under one condition, so they
+    /// appear and disappear together and — sitting at opposite ends of the row —
+    /// leave the play button centred either way.
+    fn is_present(&self) -> bool {
+        matches!(self, Self::Present { .. })
+    }
 }
 
 /// Decide whether the like control exists this frame.
 ///
-/// A pure function, like [`output_slot`] beside it, so the guard is checkable
+/// A pure function, like [`secondary_line`] beside it, so the guard is checkable
 /// without a window — which is the only way to assert *absence* rather than
 /// assert that something inert was drawn.
 ///
@@ -313,32 +420,39 @@ pub(crate) fn like_control(
     }
 }
 
-/// Which of the three mutually exclusive occupants the Output slot shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OutputSlot {
-    /// Playback failed.
-    Fault,
-    /// The service limited what this session may play.
-    Notice,
-    /// Repeat, volume and the queue button.
-    Cluster,
+/// What the line under the title says: the fault, the artists, or the empty
+/// state's copy.
+///
+/// The design has no pill of any kind and always draws the Output cluster, so
+/// the three-way `output_slot` this replaces had nothing left to rank — but
+/// deleting the fault surface with it would mean a stream that would not start
+/// says nothing at all, which is the one outcome none of the old slot's
+/// occupants was allowed to produce. The fault takes this line instead, so the
+/// bar's geometry is *identical* whether or not playback failed: no element
+/// appears, disappears or resizes.
+///
+/// Pure, so the precedence is assertable in an ordinary test with no window;
+/// and one function, so what is drawn and what is checked cannot disagree.
+pub(crate) fn secondary_line(artist: Option<&str>, fault: Option<PlaybackFault>) -> &str {
+    match (fault, artist) {
+        (Some(fault), _) => fault.message(),
+        (None, Some(artist)) => artist,
+        (None, None) => EMPTY_ARTIST,
+    }
 }
 
-/// Decide the slot's occupant.
+/// The title row's `⋯` and the popup it opens, or `None` when no track is
+/// loaded.
 ///
-/// A pure function, like Settings' `quality_control`, so the precedence is
-/// checkable without a window. A fault outranks a notice: when the stream would
-/// not start, the preview window is no longer the reason nothing is playing, and
-/// showing the preview pill would misdescribe the failure.
-pub(crate) fn output_slot(
-    fault: Option<PlaybackFault>,
-    notice: Option<&PlaybackNotice>,
-) -> OutputSlot {
-    match (fault, notice) {
-        (Some(_), _) => OutputSlot::Fault,
-        (None, Some(_)) => OutputSlot::Notice,
-        (None, None) => OutputSlot::Cluster,
-    }
+/// A trigger that opens nothing is the same defect as one that opens an empty
+/// popup, which is why absence is a value here rather than a disabled glyph.
+struct TitleMenu {
+    /// Names both the popup's debug selector (`{id}-popup`) and the row this
+    /// bar's [`MenuState`] tracks.
+    id: SharedString,
+    items: Vec<ContextMenuItem>,
+    open: bool,
+    focus: FocusHandle,
 }
 
 impl Render for Player {
@@ -349,8 +463,6 @@ impl Render for Player {
         let vm = self.vm.read(cx);
         let play_state = vm.play_state();
         let track = vm.track().cloned();
-        let position = vm.position();
-        let total = vm.duration();
         let progress = vm.progress();
         let volume = vm.volume();
         let repeat = vm.repeat();
@@ -363,11 +475,6 @@ impl Render for Player {
         let upcoming = vm.upcoming_count();
         let fault = vm.fault();
 
-        // Reading the session here too. The global holds the *entity*, and it is
-        // reading that entity that subscribes this bar to it — a global's own
-        // value is not tracked. When the session becomes Authenticated the
-        // notice is re-derived and disappears if it no longer applies.
-        let notice = SessionVm::global(cx).read(cx).playback_notice();
         let tokens = theme::tokens(cx);
 
         // Asked for here rather than in a constructor, because the bar outlives
@@ -378,11 +485,43 @@ impl Render for Player {
 
         // Reading the liked set's entity is the subscription, exactly as the
         // reads above are: a toggle made on any other surface repaints this
-        // heart with no observation registered anywhere.
+        // heart with no observation registered anywhere. The global holds the
+        // *entity*, and it is reading that entity that subscribes this bar to
+        // it — a global's own value is not tracked.
         let authenticated = SessionVm::global(cx).read(cx).is_authenticated();
         let track_id = track.as_ref().map(|track| track.id.as_str());
         let likes = LikesVm::global(cx).read(cx).state().clone();
+        let likeable = authenticated && likes.is_loaded();
         let like = like_control(track_id, authenticated, &likes);
+
+        // The line under the title, decided once for the frame by the pure
+        // function the test reads.
+        let secondary =
+            secondary_line(track.as_ref().map(|track| track.artists.as_str()), fault).to_string();
+
+        // The app's one track menu, for the track this bar is playing. Built
+        // here because it needs the player and the navigator, both of which the
+        // zone builder below would otherwise have to be handed.
+        let menu = track.as_ref().map(|track| {
+            let id = SharedString::from(format!("player-{}", track.id));
+
+            TitleMenu {
+                items: track_menu_items(
+                    &id,
+                    track,
+                    TrackMenuContext {
+                        likeable,
+                        player: &self.vm,
+                        // The shell owns the navigator, so unlike Search this
+                        // bar can offer `Перейти к альбому`.
+                        app: Some(&self.app),
+                    },
+                ),
+                open: self.menu.is_open(&id),
+                focus: self.menu_focus.clone(),
+                id,
+            }
+        });
 
         let play_icon = match play_state {
             PlayState::Paused => AppIcon::Play,
@@ -402,49 +541,41 @@ impl Render for Player {
             .relative()
             .size_full()
             .child(
-                h_flex()
+                // The frame is *vertical*: a 50 px row of three zones over a
+                // full-bleed progress row. The arithmetic closes exactly on
+                // `PLAYER_BAR_HEIGHT`, so the shell's mount is unchanged.
+                v_flex()
                     .id("player")
                     .w_full()
-                    .flex_1()
-                    .items_center()
-                    .gap(theme::SPACE_M)
-                    .px(theme::SPACE_M)
+                    .h(theme::PLAYER_BAR_HEIGHT)
+                    .gap(BAR_GAP)
+                    .pt(BAR_PAD_TOP)
+                    .pb(BAR_PAD_BOTTOM)
+                    .px(BAR_PAD_X)
                     .rounded(theme::RADIUS_L)
                     .bg(tokens.bg_player)
-                    .child(now_playing(track.as_ref(), like, &tokens, cx))
-                    .child(transport(
-                        play_icon,
-                        position,
-                        total,
-                        progress,
-                        &self.progress_bounds,
-                        &tokens,
-                        cx,
-                    ))
-                    // One slot, three mutually exclusive occupants. The
-                    // precedence is `output_slot`'s, so what is checked by test
-                    // and what is drawn cannot disagree.
-                    .child(match output_slot(fault, notice.as_ref()) {
-                        OutputSlot::Fault => {
-                            fault_pill(fault.expect("the slot resolved to a fault"), &tokens)
-                                .into_any_element()
-                        }
-                        OutputSlot::Notice => notice_pill(
-                            &notice.expect("the slot resolved to a notice"),
-                            &tokens,
-                            cx,
-                        )
-                        .into_any_element(),
-                        OutputSlot::Cluster => output_cluster(
-                            volume,
-                            repeat,
-                            &self.volume_bounds,
-                            &self.dragging_volume,
-                            &tokens,
-                            cx,
-                        )
-                        .into_any_element(),
-                    }),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(MAIN_ROW_HEIGHT)
+                            .flex_none()
+                            .items_center()
+                            .gap(theme::SPACE_M)
+                            .child(now_playing(track.as_ref(), &secondary, menu, &tokens, cx))
+                            .child(transport(play_icon, repeat, like, &tokens, cx))
+                            // No longer a slot with three mutually exclusive
+                            // occupants: the cluster renders in every session
+                            // state, and a fault is stated in the artist line
+                            // above without moving anything.
+                            .child(output_cluster(
+                                volume,
+                                &self.volume_bounds,
+                                &self.dragging_volume,
+                                &tokens,
+                                cx,
+                            )),
+                    )
+                    .child(progress_row(progress, &self.progress_bounds, &tokens, cx)),
             )
             // Last child of this view, and the bar's own overlay: GPUI has no
             // z-index, so paint order is the only mechanism.
@@ -452,13 +583,13 @@ impl Render for Player {
                 this.child(queue_panel(
                     &queue,
                     upcoming,
-                    // The same set and the same guard the NowPlaying heart
+                    // The same set and the same guard the transport's heart
                     // above was built from, read once for the whole frame:
                     // the panel maps over a page of tracks, so a per-row
                     // global read would be a borrow per row.
                     Hearts {
                         liked: &likes,
-                        likeable: authenticated && likes.is_loaded(),
+                        likeable,
                     },
                     queue_sizes,
                     &tokens,
@@ -472,14 +603,14 @@ impl Render for Player {
     }
 }
 
-/// Cover, title, artist and the like control (design §8).
+/// Cover, title with its `⋯`, and the line under it.
 ///
-/// Takes the control's decision rather than the raw flags, so the guard that
-/// says whether a heart exists at all is one pure function this cannot
-/// contradict, and takes a context because the heart is now a button.
+/// Takes the line already decided rather than the artists and the fault, so the
+/// precedence is one pure function this cannot contradict.
 fn now_playing(
     track: Option<&ymapi::TrackSummary>,
-    like: LikeControl,
+    secondary: &str,
+    menu: Option<TitleMenu>,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> impl IntoElement + use<> {
@@ -493,17 +624,17 @@ fn now_playing(
         None => rgba(0xFFFFFF14),
     };
 
-    // 52 px is 104 device px at 2×, so `Bar` (200×200) is the smallest named size
-    // that covers the square. The view constructs nothing and fetches nothing:
-    // `ymapi::cover_url` owns the service's size template and the cache mounted
-    // on the shell's root owns the request.
+    // 50 px is 100 device px at 2×, so `Bar` (200×200) is the smallest named
+    // size that covers the square. The view constructs nothing and fetches
+    // nothing: `ymapi::cover_url` owns the service's size template and the cache
+    // mounted on the shell's root owns the request.
     let cover_url = track
         .and_then(|track| track.cover_uri.as_deref())
         .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Bar));
 
-    let (title, artist) = match track {
-        Some(track) => (track.title.clone(), track.artists.clone()),
-        None => (EMPTY_TITLE.to_string(), EMPTY_ARTIST.to_string()),
+    let title = match track {
+        Some(track) => track.title.clone(),
+        None => EMPTY_TITLE.to_string(),
     };
 
     let title_color = if track.is_some() {
@@ -520,8 +651,8 @@ fn now_playing(
         .child(
             div()
                 .flex_none()
-                .size(theme::COVER_SIZE)
-                .rounded(theme::RADIUS_S)
+                .size(COVER)
+                .rounded(theme::RADIUS_M)
                 // The crop. `ObjectFit::Cover` deliberately returns bounds
                 // *larger* than the box on one axis for non-square artwork
                 // (`gpui-0.2.2/src/style.rs:112-132`) and `Img::paint` paints at
@@ -543,16 +674,16 @@ fn now_playing(
                 // overflowing axis, because GPUI has no rounded content mask to
                 // ask for.
                 //
-                // Layout is untouched: `flex_none` with an explicit
-                // `size(COVER_SIZE)` leaves nothing for the automatic minimum
-                // size this property alters (`.../style.rs:1155-1165`).
+                // Layout is untouched: `flex_none` with an explicit `size(COVER)`
+                // leaves nothing for the automatic minimum size this property
+                // alters (`.../style.rs:1155-1165`).
                 .overflow_hidden()
                 .bg(cover_fill)
                 // A child, not a replacement: paint order is child order and GPUI
                 // has no z-index, so the image lands on top of the fill and the
                 // fill remains the fallback with no second branch to keep in sync.
-                // `size_full()` inside a `size(COVER_SIZE)` box gives both
-                // dimensions explicitly, because a loaded image otherwise sets
+                // `size_full()` inside a `size(COVER)` box gives both dimensions
+                // explicitly, because a loaded image otherwise sets
                 // `style.aspect_ratio` from its own pixels (`gpui-0.2.2`
                 // `src/elements/img.rs:335-336`) and would resize the square.
                 // The radius is repeated on the image because a box's corner
@@ -562,7 +693,7 @@ fn now_playing(
                     this.child(
                         img(url)
                             .size_full()
-                            .rounded(theme::RADIUS_S)
+                            .rounded(theme::RADIUS_M)
                             .object_fit(ObjectFit::Cover),
                     )
                 }),
@@ -576,32 +707,221 @@ fn now_playing(
                 .gap(px(2.))
                 .overflow_hidden()
                 .child(
-                    div()
-                        .type_scale(theme::TEXT_BODY_STRONG)
-                        .text_color(title_color)
-                        .child(title),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .flex_shrink()
+                                .min_w_0()
+                                .truncate()
+                                .type_scale(theme::TEXT_STATE_TITLE)
+                                .text_color(title_color)
+                                .child(title),
+                        )
+                        .when_some(menu, |this, menu| this.child(title_menu(menu, tokens, cx))),
                 )
                 .child(
                     div()
+                        .w_full()
+                        .truncate()
                         .type_scale(theme::TEXT_SMALL)
                         .text_color(tokens.text_on_dark_dim)
-                        .child(artist),
+                        .child(secondary.to_string()),
                 ),
+        )
+}
+
+/// The `⋯` beside the title, and the popup it opens.
+///
+/// The bar is a plain consumer of the app's one menu widget, exactly as a
+/// `TrackRow` is: it hands over the actions it can perform, the corner to hang
+/// from, the focus the open menu takes and what a dismissal does, and
+/// [`ContextMenu`] owns the chrome, the deferral and the Escape handling.
+///
+/// `Corner::BottomRight` rather than the widget's `TopRight` default: this
+/// trigger sits at the bottom of the window, so a menu anchored *below* it would
+/// open off-screen. The anchor box is at the trigger's top-right, so the popup's
+/// bottom-right lands there and it grows upwards.
+fn title_menu(
+    menu: TitleMenu,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
+) -> impl IntoElement + use<> {
+    let TitleMenu {
+        id,
+        items,
+        open,
+        focus,
+    } = menu;
+
+    let popup = ContextMenu::new(id.clone(), items)
+        .corner(Corner::BottomRight)
+        .focus(focus)
+        .on_dismiss({
+            let row = id.clone();
+            let view = cx.entity();
+            move |window, cx| {
+                let row = row.clone();
+                view.update(cx, |this, cx| this.close_menu(&row, window, cx));
+            }
+        })
+        .on_activate({
+            let view = cx.entity();
+            Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |this, cx| this.close_menu_after_action(window, cx));
+            })
+        });
+    let empty = popup.is_empty();
+
+    let trigger = h_flex()
+        .id("player-menu")
+        .relative()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .opacity(0.9)
+        .hover(|this| this.opacity(1.))
+        .child(inert_glyph(
+            AppIcon::Ellipsis,
+            px(16.),
+            tokens.text_on_dark_dim,
+        ))
+        .on_click(cx.listener({
+            let row = id.clone();
+            move |this, _: &ClickEvent, window, cx| this.toggle_menu(row.clone(), window, cx)
+        }))
+        // The anchor point, and nothing else: a zero-sized box at the trigger's
+        // top-right corner. `anchored()` with no explicit position anchors at
+        // the element's own rendered location, so nothing is measured here and
+        // nothing goes stale when the bar reflows.
+        .when(open && !empty, |this| {
+            this.child(div().absolute().right_0().top_0().size(px(0.)).child(popup))
+        });
+
+    // Test-only handle on the trigger's painted bounds, so a test can press the
+    // `⋯` the bar really draws — and so its *absence* with no track loaded is
+    // checkable, which is otherwise only observable by eye.
+    #[cfg(test)]
+    let trigger = trigger.debug_selector(|| "player-menu-trigger".to_string());
+
+    trigger
+}
+
+/// The seven controls of the design's transport row, centred.
+///
+/// Dislike and shuffle are drawn and do nothing: they are wired by
+/// `player-dislike` and `player-shuffle-mode`, each of which changes one call
+/// site here and no geometry.
+fn transport(
+    play_icon: AppIcon,
+    repeat: RepeatMode,
+    like: LikeControl,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Player>,
+) -> gpui::Div {
+    let repeat_color = if repeat.is_on() {
+        tokens.text_on_dark
+    } else {
+        tokens.text_on_dark_dim
+    };
+
+    // Dislike is drawn under exactly the like control's condition, and read
+    // before that value is consumed. The two sit at opposite ends of the row,
+    // so the play button between them stays centred either way.
+    let dislike = like.is_present();
+
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .justify_center()
+        .gap(TRANSPORT_GAP)
+        .when(dislike, |this| {
+            this.child(inert_control(
+                AppIcon::Dislike,
+                px(19.),
+                tokens.text_on_dark_dim,
+            ))
+        })
+        .child(inert_control(
+            AppIcon::Shuffle,
+            px(18.),
+            tokens.text_on_dark_dim,
+        ))
+        .child(
+            control("skip-back", AppIcon::SkipBack, px(20.), tokens.text_on_dark)
+                .size(HIT_TARGET)
+                .on_click(cx.listener(Player::previous_track)),
+        )
+        .child({
+            let play = h_flex()
+                .id("play-pause")
+                .flex_none()
+                .size(PLAY_BUTTON)
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(tokens.accent)
+                .cursor_pointer()
+                .hover(|this| this.opacity(0.9))
+                .child(
+                    svg()
+                        .path(play_icon.path())
+                        .size(px(19.))
+                        // Pinned, not themed. The design names this
+                        // `text-primary`, which is #F2F0EC in dark mode and
+                        // about 1.5:1 on the yellow; the spec gives the figure
+                        // it means, #1A1A1A at 11.6:1. `accent` is
+                        // theme-independent, so its foreground must be.
+                        .text_color(theme::Tokens::light().text_primary),
+                )
+                .on_click(cx.listener(Player::toggle_play));
+
+            // Test-only handle on the row's centre, so a test can say *where*
+            // the transport is — which is what "the heart moved out of
+            // NowPlaying" is a claim about.
+            #[cfg(test)]
+            let play = play.debug_selector(|| "player-play".to_string());
+
+            play
+        })
+        .child(
+            control(
+                "skip-forward",
+                AppIcon::SkipForward,
+                px(20.),
+                tokens.text_on_dark,
+            )
+            .size(HIT_TARGET)
+            .on_click(cx.listener(Player::next_track)),
+        )
+        .child(
+            // Moved here from the Output cluster, which draws no `repeat` now.
+            control("repeat", AppIcon::Repeat, px(18.), repeat_color)
+                .size(HIT_TARGET)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.vm.update(cx, |vm, cx| vm.cycle_repeat(cx));
+                })),
         )
         .when_some(like.into_parts(), |this, (id, liked)| {
             // The same flag chooses the glyph and the tint, so there is one
             // branch rather than two that can disagree. `control` is the
             // transport's own hit target, which already carries the cursor and
-            // the hover ramp — the heart is a button now, not an indicator.
+            // the hover ramp — the heart is a button, not an indicator.
             let (icon, color) = if liked {
                 (AppIcon::HeartFilled, tokens.like_active)
             } else {
                 (AppIcon::Heart, tokens.text_on_dark_dim)
             };
 
-            let heart = control("like", icon, px(17.), color).on_click(
-                cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_like(&id, cx)),
-            );
+            let heart = control("like", icon, px(18.), color)
+                .size(HIT_TARGET)
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _window, cx| this.toggle_like(&id, cx)),
+                );
 
             // Test-only handle on this control's painted bounds, so a test can
             // click the heart the bar really draws instead of calling the
@@ -616,130 +936,72 @@ fn now_playing(
         })
 }
 
-/// Controls above the progress row (design §8).
-fn transport(
-    play_icon: AppIcon,
-    position: Duration,
-    total: Option<Duration>,
+/// The bar's second row: one full-bleed track, and no label.
+///
+/// The design disables the inline elapsed and total labels in every state, so
+/// this row has exactly one child. `ui::format_duration` is untouched where it
+/// lives — it is `TrackRow`'s function, and `player-seek-hover` will call it for
+/// the two popups this change does not draw.
+fn progress_row(
     progress: f32,
-    progress_bounds: &Rc<Cell<Bounds<Pixels>>>,
+    bounds: &Rc<Cell<Bounds<Pixels>>>,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> gpui::Div {
-    let bounds_for_click = progress_bounds.clone();
+    let bounds_for_click = bounds.clone();
 
-    v_flex()
-        .flex_1()
-        .min_w_0()
+    let track = div()
+        .id("progress")
+        .w_full()
+        .cursor_pointer()
+        .child(filled_track(
+            progress,
+            PROGRESS_TRACK_HEIGHT,
+            tokens.accent,
+            // The design records this as a deliberate literal rather than a
+            // token: this surface is dark in both themes and a themed token
+            // would move under it.
+            rgba(0xFFFFFF2E).into(),
+            bounds,
+        ))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                let fraction = fraction_at(bounds_for_click.get(), event.position.x);
+                let Some(total) = this.vm.read(cx).duration() else {
+                    return;
+                };
+
+                let target = total.mul_f32(fraction);
+                this.vm.update(cx, |vm, cx| vm.seek_to(target, cx));
+            }),
+        );
+
+    // Test-only handle on the track's painted bounds, so a seek can be driven by
+    // clicking the row the bar really paints rather than by calling the command.
+    #[cfg(test)]
+    let track = track.debug_selector(|| "player-progress".to_string());
+
+    h_flex()
+        .w_full()
+        .h(PROGRESS_ROW_HEIGHT)
+        .flex_none()
         .items_center()
-        .gap(px(5.))
-        .child(
-            h_flex()
-                .items_center()
-                .gap(theme::SPACE_M)
-                .child(
-                    control("skip-back", AppIcon::SkipBack, px(18.), tokens.text_on_dark)
-                        .on_click(cx.listener(Player::previous_track)),
-                )
-                .child(
-                    h_flex()
-                        .id("play-pause")
-                        .flex_none()
-                        .size(PLAY_BUTTON)
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(tokens.accent)
-                        .cursor_pointer()
-                        .hover(|this| this.opacity(0.9))
-                        .child(
-                            svg()
-                                .path(play_icon.path())
-                                .size(px(16.))
-                                // Pinned, not themed. The design names this
-                                // `text-primary`, which is #F2F0EC in dark mode
-                                // and about 1.5:1 on the yellow; §9 gives the
-                                // figure it means, #1A1A1A at 11.6:1. `accent` is
-                                // theme-independent, so its foreground must be.
-                                .text_color(theme::Tokens::light().text_primary),
-                        )
-                        .on_click(cx.listener(Player::toggle_play)),
-                )
-                .child(
-                    control(
-                        "skip-forward",
-                        AppIcon::SkipForward,
-                        px(18.),
-                        tokens.text_on_dark,
-                    )
-                    .on_click(cx.listener(Player::next_track)),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap(theme::SPACE_XS)
-                .child(
-                    div()
-                        .flex_none()
-                        .type_scale(theme::TEXT_MICRO)
-                        .text_color(tokens.text_on_dark_dim)
-                        .child(format_duration(position)),
-                )
-                .child(
-                    div()
-                        .id("progress")
-                        .flex_1()
-                        .min_w_0()
-                        .cursor_pointer()
-                        .child(filled_track(
-                            progress,
-                            tokens.accent,
-                            // The design records this as a deliberate literal
-                            // rather than a token (§1).
-                            rgba(0xFFFFFF26).into(),
-                            progress_bounds,
-                        ))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                let fraction =
-                                    fraction_at(bounds_for_click.get(), event.position.x);
-                                let Some(total) = this.vm.read(cx).duration() else {
-                                    return;
-                                };
-
-                                let target = total.mul_f32(fraction);
-                                this.vm.update(cx, |vm, cx| vm.seek_to(target, cx));
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .type_scale(theme::TEXT_MICRO)
-                        .text_color(tokens.text_on_dark_dim)
-                        .child(format_duration(total.unwrap_or(Duration::ZERO))),
-                ),
-        )
+        .child(track)
 }
 
-/// Repeat, volume and the queue button (design §8).
+/// Lyrics, the queue, sound settings and volume — in every session state.
+///
+/// Two of the four glyphs are inert: nothing behind lyrics or sound settings
+/// exists in this app, and no change proposes either surface, so they are drawn
+/// exactly as the design draws them and as nothing else.
 fn output_cluster(
     volume: f32,
-    repeat: RepeatMode,
     volume_bounds: &Rc<Cell<Bounds<Pixels>>>,
     dragging: &Rc<Cell<bool>>,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> gpui::Div {
-    let repeat_color = if repeat.is_on() {
-        tokens.text_on_dark
-    } else {
-        tokens.text_on_dark_dim
-    };
-
     let bounds_for_down = volume_bounds.clone();
     let bounds_for_move = volume_bounds.clone();
     let dragging_on_down = dragging.clone();
@@ -752,31 +1014,53 @@ fn output_cluster(
         .w(OUTPUT_WIDTH)
         .items_center()
         .justify_end()
-        .gap(theme::SPACE_M)
-        .child(
-            control("repeat", AppIcon::Repeat, px(16.), repeat_color).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.vm.update(cx, |vm, cx| vm.cycle_repeat(cx));
-                },
-            )),
-        )
-        .child(
-            svg()
-                .path(AppIcon::Volume2.path())
-                .size(px(16.))
-                .flex_none()
-                .text_color(tokens.text_on_dark_dim),
-        )
-        .child(
-            div()
+        .gap(OUTPUT_GAP)
+        // Lyrics. `AppIcon::Artist` is the microphone the design named
+        // `mic-vocal`; a Lucide lookalike beside it would put one glyph behind
+        // two names.
+        .child(inert_glyph(
+            AppIcon::Artist,
+            px(18.),
+            tokens.text_on_dark_dim,
+        ))
+        .child({
+            let queue = control(
+                "queue",
+                AppIcon::ListMusic,
+                px(18.),
+                tokens.text_on_dark_dim,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vm.update(cx, |vm, cx| vm.toggle_queue(cx));
+            }));
+
+            // Test-only handle: the cluster's claim is that it renders in every
+            // session state, and only a test with a window can read a painted
+            // box. It is also the anchor the inert glyphs either side of it are
+            // located from, since they register no id of their own.
+            #[cfg(test)]
+            let queue = queue.debug_selector(|| "player-queue".to_string());
+
+            queue
+        })
+        // Sound settings.
+        .child(inert_glyph(
+            AppIcon::SlidersHorizontal,
+            px(18.),
+            tokens.text_on_dark_dim,
+        ))
+        .child(inert_glyph(AppIcon::Volume2, px(19.), tokens.text_on_dark))
+        .child({
+            let volume = div()
                 .id("volume")
                 .flex_none()
                 .w(VOLUME_WIDTH)
                 .cursor_pointer()
                 .child(filled_track(
                     volume,
+                    VOLUME_TRACK_HEIGHT,
                     tokens.text_on_dark,
-                    rgba(0xFFFFFF26).into(),
+                    rgba(0xFFFFFF33).into(),
                     volume_bounds,
                 ))
                 .on_mouse_down(
@@ -795,7 +1079,7 @@ fn output_cluster(
                     let level = fraction_at(bounds_for_move.get(), event.position.x);
                     this.vm.update(cx, |vm, cx| vm.set_volume(level, cx));
                 }))
-                // GPUI has no pointer capture, so a drag that leaves the 72x3
+                // GPUI has no pointer capture, so a drag that leaves the 60x4
                 // rectangle would never end. The window-level up is what ends it.
                 .on_mouse_up_out(
                     MouseButton::Left,
@@ -808,88 +1092,16 @@ fn output_cluster(
                     cx.listener(move |_, _: &MouseUpEvent, _, _| {
                         dragging_on_track_up.set(false);
                     }),
-                ),
-        )
-        .child(
-            control(
-                "queue",
-                AppIcon::ListMusic,
-                px(16.),
-                tokens.text_on_dark_dim,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.vm.update(cx, |vm, cx| vm.toggle_queue(cx));
-            })),
-        )
-}
+                );
 
-/// The constraint on the current track, shown before the preview runs out
-/// rather than when it does.
-///
-/// Occupies the Output cluster's slot whenever a notice exists — §9 puts the
-/// notice there, and it is one slot with two mutually exclusive occupants rather
-/// than a special case for one session state.
-fn notice_pill(
-    notice: &PlaybackNotice,
-    tokens: &theme::Tokens,
-    cx: &mut Context<Player>,
-) -> gpui::Div {
-    let resolves = notice.sign_in_resolves;
+            // Test-only handle, for the same reason the queue button carries
+            // one: the cluster is now drawn in every session state and that is
+            // checkable only against a painted box.
+            #[cfg(test)]
+            let volume = volume.debug_selector(|| "player-volume".to_string());
 
-    h_flex().flex_none().w(OUTPUT_WIDTH).justify_end().child(
-        h_flex()
-            .id("playback-constraint")
-            // `min_w_0` is what lets this shrink below the text's intrinsic
-            // width, so a long message wraps inside the bar.
-            .min_w_0()
-            .items_center()
-            .gap(theme::SPACE_XS)
-            .px(theme::SPACE_S)
-            .py(theme::SPACE_XS)
-            .rounded(theme::RADIUS_S)
-            // The design records this as a deliberate literal (§8).
-            .bg(rgba(0xFFFFFF1F))
-            .type_scale(theme::TEXT_MICRO)
-            .text_color(tokens.text_on_dark_dim)
-            .child(div().flex_1().min_w_0().child(notice.message.clone()))
-            // Never a dead end: when signing in would lift the limit the
-            // whole pill is the way there, not a 12 px glyph.
-            .when(resolves, |this| {
-                this.cursor_pointer()
-                    .hover(|this| this.opacity(0.85))
-                    .child(
-                        svg()
-                            .path(AppIcon::ArrowRight.path())
-                            .size(px(12.))
-                            .flex_none()
-                            .text_color(tokens.text_on_dark_dim),
-                    )
-                    .on_click(cx.listener(Player::sign_in))
-            }),
-    )
-}
-
-/// Playback failed, in the slot the notice would have used.
-///
-/// The notice pill's geometry exactly — one slot, one treatment — but no arrow,
-/// no pointer and no click: signing in does not fix a stream that would not
-/// resolve, and offering it would send the user somewhere pointless.
-fn fault_pill(fault: PlaybackFault, tokens: &theme::Tokens) -> gpui::Div {
-    h_flex().flex_none().w(OUTPUT_WIDTH).justify_end().child(
-        h_flex()
-            .id("playback-fault")
-            .min_w_0()
-            .items_center()
-            .gap(theme::SPACE_XS)
-            .px(theme::SPACE_S)
-            .py(theme::SPACE_XS)
-            .rounded(theme::RADIUS_S)
-            // The same deliberate literal the notice pill uses (§8).
-            .bg(rgba(0xFFFFFF1F))
-            .type_scale(theme::TEXT_MICRO)
-            .text_color(tokens.text_on_dark_dim)
-            .child(div().flex_1().min_w_0().child(fault.message())),
-    )
+            volume
+        })
 }
 
 /// The queue panel. An extension beyond the design, which draws the button but

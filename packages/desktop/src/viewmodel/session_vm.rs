@@ -5,7 +5,7 @@ use ymapi::{
     AccessToken, AuthFailure, Config, DeviceFlow, PlaybackLimit, TokenSource, TokenStore, YMApi,
 };
 
-use crate::model::{Account, PlaybackNotice, Session};
+use crate::model::{Account, Session};
 
 /// The session, and every command that moves it.
 ///
@@ -103,20 +103,6 @@ impl SessionVm {
     /// so nothing that renders may imply more than this boolean.
     pub fn has_plus(&self) -> bool {
         self.session.has_plus()
-    }
-
-    /// What to tell the user about playback, or `None` when nothing constrains
-    /// it.
-    ///
-    /// With a track loaded this is the limit the API reported. Without one — the
-    /// case throughout this change, which ships no content — an anonymous
-    /// session still gets the standing constraint, stated without a duration
-    /// because no response has supplied one.
-    pub fn playback_notice(&self) -> Option<PlaybackNotice> {
-        match self.playback_limit {
-            Some(limit) => PlaybackNotice::for_limit(limit, self.is_authenticated()),
-            None => PlaybackNotice::for_session(self.is_authenticated()),
-        }
     }
 
     // --- Commands ---------------------------------------------------------

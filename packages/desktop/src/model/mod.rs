@@ -54,7 +54,7 @@ pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};
 pub use liked_card::{LikedCardLayout, LikedCardTitle, liked_card_layout};
 pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
-pub use playback::{PlaybackFault, PlaybackNotice};
+pub use playback::PlaybackFault;
 pub use playlist::{DetailState, matching};
 pub use playlist_grid::{PlaylistCell, ProvisionalId, account_uid, cells};
 pub use preferences::{Preferences, PreferencesStore};

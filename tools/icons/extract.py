@@ -124,6 +124,26 @@ def disc(cx: float, cy: float, r: float) -> str:
     )
 
 
+def hbar(x1: float, x2: float, cy: float, width: float) -> str:
+    """A horizontal bar with semicircular caps, as a closed subpath.
+
+    [`bar`]'s sibling, and separate from it because that one is written for the
+    vertical case only. `x2 - x1` must be at least `width`, or the two caps
+    overlap and the subpath crosses itself -- which `evenodd` would then cancel
+    into a notch rather than draw as a round end.
+    """
+    r = width / 2
+    if x2 - x1 < width:
+        raise SystemExit("a round-capped bar cannot be shorter than it is thick")
+    return (
+        f"M{x1 + r:g} {cy - r:g}"
+        f"L{x2 - r:g} {cy - r:g}"
+        f"A{r:g} {r:g} 0 0 1 {x2 - r:g} {cy + r:g}"
+        f"L{x1 + r:g} {cy + r:g}"
+        f"A{r:g} {r:g} 0 0 1 {x1 + r:g} {cy - r:g}Z"
+    )
+
+
 def crescent(cx, cy, r, hx, hy, hr) -> str:
     """The part of circle (cx, cy, r) that circle (hx, hy, hr) does not cover.
 
@@ -367,6 +387,23 @@ CLOUD_OFF = cloud((5.0, 8.4, 2.9), (8.4, 7.0, 3.6), (11.6, 8.8, 2.5), 11.2) + st
 # 0.8 of its outer, rotated by an animation rather than by a second file.
 LOADER_ARC = annulus_sector(8, 8, 7, 5.6, 90, 270)
 
+# The sound-settings mixer the redesigned player bar names `sliders-horizontal`
+# (design: `Board - Player States`, Output cluster). Three rails with a knob on
+# each, at the design's staggered positions.
+#
+# Each rail is drawn as **two** bars, one either side of its knob, and never as
+# one bar running underneath it. A bar through a disc is an overlap, and an
+# overlap between subpaths is what `evenodd` cancels into a hole -- the trap
+# `cross` and `cloud` above are both written to avoid. Breaking the rail leaves
+# the file with no overlapping subpaths at all, so it draws the same under
+# either fill rule.
+SLIDERS_HORIZONTAL = "".join(
+    hbar(1.6, knob - 2.3, cy, 1.4)
+    + hbar(knob + 2.3, 14.4, cy, 1.4)
+    + disc(knob, cy, 1.8)
+    for cy, knob in ((3.3, 9.6), (8.0, 5.6), (12.7, 10.4))
+)
+
 # Icons with no sprite/gravity-ui source: hand-authored to match the gravity-ui
 # style (16x16 viewBox, one filled path, solid fill -- GPUI needs a filled alpha
 # mask, not a stroked outline). stem -> (view_box, path `d`) and optionally a
@@ -398,6 +435,7 @@ INLINE_ICONS = {
     "search-x": ("0 0 16 16", SEARCH_X, "nonzero"),
     "cloud-off": ("0 0 16 16", CLOUD_OFF),
     "loader-arc": ("0 0 16 16", LOADER_ARC),
+    "sliders-horizontal": ("0 0 16 16", SLIDERS_HORIZONTAL),
 }
 
 

@@ -179,6 +179,15 @@ impl PlayerVm {
         self.track.as_ref()
     }
 
+    /// The elapsed position, in seconds of the track.
+    ///
+    /// Read by the tests, and by nothing the binary draws: the bar renders the
+    /// *fraction* through [`PlayerVm::progress`] and the design disables the
+    /// inline `m:ss` labels in every state. It stays a public read because the
+    /// position is the state the whole progress row is about — the seek
+    /// commands, the tick and the clamp are all assertions about this value —
+    /// and `player-seek-hover` draws it directly.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn position(&self) -> Duration {
         self.position
     }

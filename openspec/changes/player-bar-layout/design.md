@@ -142,7 +142,11 @@ missing heart.
 dismisses on Escape or an outside press and closes after an action. Search wires exactly this pair
 without a `TrackRow` doing anything special (`views/search.rs:778-806`), and the bar can do the
 same: `Player` gains a `MenuState` (`track_menu.rs:67`) and a `FocusHandle`, so `Player::new` gains
-`window` and an `Entity<AppVm>`, supplied at `main.rs:293` where both are in scope.
+an `Entity<AppVm>` and a `Context<Self>`, supplied at `main.rs:293` where both are in scope. Not a
+`&mut Window`, unlike `Search::new` (`views/search.rs:202`): Search takes one because it builds an
+`InputState`, and the focus handle this view needs comes from the context alone. The window reaches
+the menu where it is actually used — the trigger's own click handler, which is where `MenuState`
+moves focus.
 
 `app: Some(&app_vm)` rather than Search's `None`: the shell owns the navigator, so the bar's menu
 can offer `Перейти к альбому` for the track it is playing, which is the one surface where "where is

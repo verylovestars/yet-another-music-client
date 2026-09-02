@@ -290,7 +290,7 @@ impl AppLayout {
             liked: cx.new(|cx| Liked::new(liked_vm, player_vm.clone(), app_vm.clone(), window, cx)),
             search: cx.new(|cx| Search::new(app_vm.clone(), player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
-            player: cx.new(|_| Player::new(player_vm)),
+            player: cx.new(|cx| Player::new(player_vm, app_vm.clone(), cx)),
             app: app_vm,
             theme,
             covers,
