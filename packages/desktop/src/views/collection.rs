@@ -760,6 +760,9 @@ fn toolbar(
 
                 h_flex()
                     .id(ElementId::Name(SharedString::from(candidate.label())))
+                    // Latin, unlike the id: a selector is a test's handle on a
+                    // painted control, and the labels are Russian.
+                    .debug_selector(move || format!("collection-tab-{}", candidate.key()))
                     .items_center()
                     .px(px(12.))
                     .py(theme::SPACE_XS)

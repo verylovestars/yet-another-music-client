@@ -184,6 +184,12 @@ impl Playlist {
         // the previous entity would hide most of this one on arrival.
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
+        // And the menu. An arrival that came from a press elsewhere has already
+        // dismissed it — the press landed outside the popup — but an arrival is
+        // not always a press: `back`, and any route change made from a keystroke,
+        // reach here with the menu still open, pointing at the entity that just
+        // left and holding focus in a popup the new hero never drew.
+        self.menu.close_after_action(window, cx);
         self.scroll.set_offset(Point::default());
         self.vm.update(cx, |vm, cx| vm.open(context, cx));
     }

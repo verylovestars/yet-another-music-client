@@ -6619,6 +6619,71 @@ async fn a_card_menu_item_runs_the_action_it_was_given(cx: &mut TestAppContext) 
     });
 }
 
+/// A menu does not survive the tab it was opened on.
+///
+/// Nothing in `select_tab` closes it and nothing needs to: the press on the tab
+/// lands outside the popup, so the popup's own dismissal fires first and gives
+/// focus back. Written down because that is not obvious from either side —
+/// verified by deletion, in the sense that removing the dismissal wiring is what
+/// this fails on, not removing anything in `select_tab`.
+#[gpui::test]
+async fn switching_tabs_closes_an_open_card_menu(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let library = FakeLibrary::new();
+    *library.albums.borrow_mut() = Ok(vec![library_entry(ALBUM, "Пыль")]);
+
+    let (collection_vm, player_vm, session) = cx.update(|cx| {
+        gpui_component::init(cx);
+
+        let session = cx.new(|_| SessionVm::new());
+        SessionVm::set_global(session.clone(), cx);
+        install_likes(executor, cx);
+
+        (
+            cx.new(|_| CollectionVm::new(library)),
+            cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())),
+            session,
+        )
+    });
+
+    let (collection, cx) = cx.add_window_view({
+        let collection_vm = collection_vm.clone();
+        move |window, cx| {
+            let app = cx.new(|_| AppVm::new());
+            Collection::new(collection_vm, player_vm, app, window, cx)
+        }
+    });
+    cx.update(|_, cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        collection_vm.update(cx, |vm, cx| vm.select_tab(CollectionTab::Albums, cx));
+    });
+    cx.run_until_parked();
+
+    click_selector(cx, "collection-album-9018708-more");
+    collection.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_some(),
+            "the «⋯» opened nothing, so this test proves nothing"
+        );
+    });
+
+    // Through the toolbar, because it is the view's own command that has to do
+    // the closing — not the ViewModel's.
+    click_selector(cx, "collection-tab-tracks");
+
+    collection.read_with(cx, |collection, _| {
+        assert!(
+            collection.open_menu_row().is_none(),
+            "a card's menu survived the tab it was opened on"
+        );
+    });
+}
+
 /// The `Плейлисты` tab merges the account's own playlists with the ones it
 /// saved, and only the saved ones are *liked*. An own playlist draws no heart
 /// and offers no «Убрать из любимых»: the likes endpoint would answer `Ok` and

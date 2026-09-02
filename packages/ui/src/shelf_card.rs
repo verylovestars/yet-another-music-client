@@ -582,11 +582,7 @@ impl RenderOnce for ShelfCard {
                     // note 2). It has to: the pointer must leave the card to
                     // reach the popup's items, and a trigger that faded on
                     // the way would leave the popup hanging off nothing.
-                    if menu_open {
-                        tokens.card_control_open
-                    } else {
-                        tokens.card_control
-                    },
+                    trigger_fill(menu_open, &tokens),
                     more_right,
                     pill_top,
                     menu_open,
@@ -671,6 +667,27 @@ impl RenderOnce for ShelfCard {
     }
 }
 
+/// The «⋯»'s fill, which the design changes while its menu is open.
+///
+/// A function rather than an `if` inside `render`, for `ContextMenu`'s reason:
+/// the `entity-card` scenario "the «⋯» is opaque with no pointer over the card"
+/// is a style refinement, and `cx.debug_bounds` cannot see one. Lifting the
+/// decision out is what makes it assertable at all.
+fn trigger_fill(menu_open: bool, tokens: &theme::Tokens) -> Hsla {
+    if menu_open {
+        tokens.card_control_open
+    } else {
+        tokens.card_control
+    }
+}
+
+/// A cluster control's opacity: transparent at rest, opaque under the pointer —
+/// and opaque regardless while this card's menu is open, which is the half the
+/// hover cannot express.
+fn pill_opacity(visible: bool) -> f32 {
+    if visible { 1. } else { 0. }
+}
+
 /// One 28 px control in the cover's lower-right cluster.
 ///
 /// A function rather than two hand-written blocks: the «⋯» and the heart differ
@@ -707,7 +724,7 @@ fn pill(
         // control already follows, and for the same reason: a `when(hovered)`
         // branch changes the element tree at a hover boundary, and a
         // `StyleRefinement` can carry an opacity but cannot add a child.
-        .opacity(if visible { 1. } else { 0. })
+        .opacity(pill_opacity(visible))
         .group_hover(SHELF_CARD_GROUP, |style| style.opacity(1.))
         // Stops the card's own activation, as the play control's guard does.
         //
@@ -733,6 +750,23 @@ fn pill(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The design's note 2, and the one claim about this card that no painted
+    /// probe can check: while the menu is open the «⋯» is opaque and loses its
+    /// transparency, whether or not the pointer is anywhere near the card.
+    #[test]
+    fn an_open_menu_pins_its_trigger_opaque_and_solid() {
+        let tokens = theme::Tokens::light();
+
+        assert_eq!(pill_opacity(true), 1., "an open menu's trigger faded");
+        assert_eq!(pill_opacity(false), 0., "a resting control was drawn");
+        assert_eq!(trigger_fill(true, &tokens), tokens.card_control_open);
+        assert_eq!(trigger_fill(false, &tokens), tokens.card_control);
+        assert_ne!(
+            tokens.card_control_open, tokens.card_control,
+            "the open and resting fills are the same colour, so the rule draws nothing"
+        );
+    }
 
     #[test]
     fn a_card_starts_plain() {

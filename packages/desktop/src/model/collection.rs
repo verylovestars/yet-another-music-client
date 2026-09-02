@@ -23,6 +23,21 @@ impl CollectionTab {
         }
     }
 
+    /// A stable Latin name for this tab.
+    ///
+    /// Only a test selector uses it, and that is exactly why it is not the
+    /// label: a selector spelled in the design's Russian would change the day
+    /// the wording did, and a renamed control is not a renamed test.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Tracks => "tracks",
+            Self::Albums => "albums",
+            Self::Playlists => "playlists",
+            Self::Artists => "artists",
+        }
+    }
+
     /// Whether the tab's content needs an account bound to the session.
     ///
     /// Every implemented tab does: all three endpoints behind them are addressed
