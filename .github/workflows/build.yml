@@ -97,8 +97,15 @@ jobs:
           # ditto keeps bundle structure and resource forks; plain zip does not.
           ditto -c -k --keepParent "$APP" dist/yet-another-music-client-${{ runner.os }}-${{ runner.arch }}.zip
 
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Copy-Item target/release/desktop.exe dist/yet-another-music-client-${{ runner.os }}-${{ runner.arch }}.exe
+
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: yet-another-music-client-${{ runner.os }}-${{ runner.arch }}
           path: dist/
