@@ -13,11 +13,12 @@ so nothing downstream learns a second concept. The permutation SHALL be a pure m
 taking its randomness as a seed argument, so a test can pin it. The mode SHALL NOT be persisted:
 it is off again after a restart.
 
-This requirement supersedes the sentence "Shuffling SHALL NOT be a persistent mode: no state
-records that a queue was shuffled, nothing displays one, and a later ordinary activation plays in
-the order it was handed" in *A list can be started in a random order*. Everything else in that
-requirement stands: the one-shot command still always begins a new order and starts playback, and
-still never pauses a track it happens to hold.
+This requirement supersedes the declared non-goal of the pending change `player-shuffle`, whose
+requirement *A list can be started in a random order* carried the sentence "Shuffling SHALL NOT be
+a persistent mode…" and the scenario *Shuffle is not a mode*. Both have been struck from that
+change's delta, so the two merge in any archive order. Everything else in that requirement stands:
+the one-shot command still always begins a new order and starts playback, and still never pauses a
+track it happens to hold.
 
 #### Scenario: The mode starts off and is toggled by one command
 

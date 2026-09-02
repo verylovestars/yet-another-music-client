@@ -519,8 +519,8 @@ fn inert_glyph(
 
 /// One of the transport's 32×32 hit frames, around a glyph that does nothing.
 ///
-/// Sized like its wired neighbours so that `player-dislike` and
-/// `player-shuffle-mode` each change one call site and no geometry.
+/// Sized like its wired neighbours so that `player-dislike` changes one call
+/// site and no geometry.
 fn inert_control(
     icon: AppIcon,
     size: Pixels,
@@ -648,6 +648,7 @@ impl Render for Player {
         let progress = vm.progress();
         let volume = vm.volume();
         let repeat = vm.repeat();
+        let shuffle = vm.shuffle();
         let queue_visible = vm.queue_visible();
         // The loaded track's whole length: what the End Time popup names, and
         // what the Current Time popup's fraction is taken of. `None` is the
@@ -828,7 +829,7 @@ impl Render for Player {
                             .items_center()
                             .gap(theme::SPACE_M)
                             .child(now_playing(track.as_ref(), &secondary, menu, &tokens, cx))
-                            .child(transport(play_icon, repeat, like, &tokens, cx))
+                            .child(transport(play_icon, repeat, shuffle, like, &tokens, cx))
                             // No longer a slot with three mutually exclusive
                             // occupants: the cluster renders in every session
                             // state, and a fault is stated in the artist line
@@ -1126,17 +1127,27 @@ fn title_menu(
 
 /// The seven controls of the design's transport row, centred.
 ///
-/// Dislike and shuffle are drawn and do nothing: they are wired by
-/// `player-dislike` and `player-shuffle-mode`, each of which changes one call
-/// site here and no geometry.
+/// Dislike is drawn and does nothing: it is wired by `player-dislike`, which
+/// changes one call site here and no geometry.
 fn transport(
     play_icon: AppIcon,
     repeat: RepeatMode,
+    shuffle: bool,
     like: LikeControl,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> gpui::Div {
     let repeat_color = if repeat.is_on() {
+        tokens.text_on_dark
+    } else {
+        tokens.text_on_dark_dim
+    };
+
+    // The same two tokens repeat uses, and the same meaning: dim is *off*, not
+    // disabled. The control is interactive in every state — shuffle is a
+    // property of the queue policy and can be armed before anything is
+    // playing — so it is never removed or greyed the way the heart is absent.
+    let shuffle_color = if shuffle {
         tokens.text_on_dark
     } else {
         tokens.text_on_dark_dim
@@ -1165,12 +1176,21 @@ fn transport(
                 "player-dislike",
             ))
         })
-        .child(inert_control(
-            AppIcon::Shuffle,
-            px(18.),
-            tokens.text_on_dark_dim,
-            "player-shuffle",
-        ))
+        .child({
+            let shuffle = control("shuffle", AppIcon::Shuffle, px(18.), shuffle_color)
+                .size(HIT_TARGET)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.vm.update(cx, |vm, cx| vm.toggle_shuffle(cx));
+                }));
+
+            // Test-only handle on where the glyph paints, so a test can click
+            // the control the row actually carries rather than a re-derived
+            // callback.
+            #[cfg(test)]
+            let shuffle = shuffle.debug_selector(|| "player-shuffle".to_string());
+
+            shuffle
+        })
         .child(
             control("skip-back", AppIcon::SkipBack, px(20.), tokens.text_on_dark)
                 .size(HIT_TARGET)

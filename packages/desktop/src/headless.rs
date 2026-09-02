@@ -6217,6 +6217,475 @@ async fn the_queue_panel_lists_the_shuffled_order(cx: &mut TestAppContext) {
     }
 }
 
+// --- The shuffle mode ------------------------------------------------------
+
+/// The mode is off in a fresh player, flips on each activation of its command,
+/// and its change repaints a view that reads it. No other command touches it.
+#[gpui::test]
+async fn the_shuffle_mode_starts_off_and_toggles(cx: &mut TestAppContext) {
+    let vm = cx.update(|cx| cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new())));
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.shuffle(), "a fresh player came up with shuffle on")
+    });
+
+    let (renders, cx) = probe_window(cx, {
+        let vm = vm.clone();
+        move |cx| {
+            // The read is the subscription. Nothing observes `vm`.
+            let _ = vm.read(cx).shuffle();
+        }
+    });
+
+    let before = renders.get();
+    assert!(before > 0, "the probe never rendered");
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.toggle_shuffle(cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| assert!(vm.shuffle()));
+    let on = renders.get();
+    assert!(on > before, "turning the mode on did not repaint the bar");
+
+    cx.update(|_, cx| vm.update(cx, |vm, cx| vm.toggle_shuffle(cx)));
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| assert!(!vm.shuffle()));
+    assert!(
+        renders.get() > on,
+        "turning the mode off did not repaint the bar"
+    );
+
+    // The neighbouring transport commands leave it alone.
+    cx.update(|_, cx| {
+        vm.update(cx, |vm, cx| {
+            vm.cycle_repeat(cx);
+            vm.toggle_queue(cx);
+            vm.toggle_play(cx);
+        })
+    });
+    cx.run_until_parked();
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.shuffle(), "another command changed the shuffle mode")
+    });
+}
+
+/// A player at some entry of a long list, so the mode tests have a queue with
+/// both a history and a tail.
+async fn playing_a_long_list(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PlayerVm>,
+    Arc<FakeEngine>,
+    Rc<FakeBackend>,
+    Rc<[String]>,
+) {
+    let (player, engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 32);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+    }
+
+    (player, engine, backend, ids)
+}
+
+/// Shuffle changes what is *coming*. The track that is playing keeps playing,
+/// from the position it had, and nothing is resolved, activated or stopped.
+#[gpui::test]
+async fn turning_shuffle_on_reorders_what_is_coming_without_touching_the_track_playing(
+    cx: &mut TestAppContext,
+) {
+    let (player, engine, backend, ids) = playing_a_long_list(cx).await;
+
+    let asked = backend.asked();
+    let calls = engine.calls();
+    let (held, position, upcoming) = player.read_with(cx, |player, _| {
+        (
+            player.track().map(|track| track.id.clone()),
+            player.position(),
+            player.queue_ids_for_test(),
+        )
+    });
+    assert_eq!(held.as_deref(), Some("t2"));
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), asked, "the toggle resolved a track");
+    assert_eq!(engine.calls(), calls, "the toggle reached the audio engine");
+
+    player.read_with(cx, |player, _| {
+        assert!(player.shuffle());
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.position(), position);
+        assert_eq!(player.track().map(|track| track.id.clone()), held);
+
+        let after = player.queue_ids_for_test();
+        assert_eq!(after.first().map(String::as_str), Some("t2"));
+        assert_eq!(after.len(), upcoming.len());
+        assert_eq!(player.upcoming_count(), ids.len() - 3);
+
+        let mut sorted = after.clone();
+        sorted.sort();
+        let mut expected = upcoming.clone();
+        expected.sort();
+        assert_eq!(sorted, expected, "the shuffle lost or invented an id");
+        assert_ne!(
+            after, upcoming,
+            "the queue came back in the order it went in"
+        );
+    });
+}
+
+/// Off again puts the adopted order back, still positioned at the track that is
+/// playing.
+#[gpui::test]
+async fn turning_shuffle_off_restores_the_adopted_order_at_the_current_track(
+    cx: &mut TestAppContext,
+) {
+    let (player, _engine, backend, ids) = playing_a_long_list(cx).await;
+
+    let before = player.read_with(cx, |player, _| player.queue_ids_for_test());
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.toggle_shuffle(cx);
+            player.toggle_shuffle(cx);
+        })
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked(),
+        ids[..3].to_vec(),
+        "the round trip resolved a track"
+    );
+    player.read_with(cx, |player, _| {
+        assert!(!player.shuffle());
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.track().map(|track| track.id.clone()).as_deref(),
+            Some("t2")
+        );
+        assert_eq!(player.queue_ids_for_test(), before);
+        assert_eq!(player.queue_ids_for_test(), ids[2..].to_vec());
+    });
+}
+
+/// The row the user clicked must never be random. Everything after it is.
+#[gpui::test]
+async fn a_list_started_while_shuffle_is_on_plays_the_row_that_was_clicked(
+    cx: &mut TestAppContext,
+) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 32);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 4, cx)));
+    cx.run_until_parked();
+
+    assert_eq!(backend.asked(), vec!["t4".to_string()]);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+
+        let queued = player.queue_ids_for_test();
+        assert_eq!(queued.first().map(String::as_str), Some("t4"));
+        assert_ne!(
+            &queued[1..],
+            &ids[5..],
+            "the mode left the list in its own order"
+        );
+
+        let mut sorted = queued[1..].to_vec();
+        sorted.sort();
+        let mut expected = ids[5..].to_vec();
+        expected.sort();
+        assert_eq!(sorted, expected, "the mode lost or invented an id");
+    });
+
+    // Off again restores the list's order, positioned at what is playing.
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.queue_ids_for_test(), ids[4..].to_vec());
+    });
+}
+
+/// The shuffled order *is* the queue: the arrows walk it, repeat wraps to its
+/// own first entry, and it is not reshuffled on the way round.
+#[gpui::test]
+async fn the_transport_walks_the_shuffled_order_under_the_mode(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 6);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+
+    let order = player.read_with(cx, |player, _| player.queue_ids_for_test());
+    assert_eq!(order.len(), ids.len());
+
+    // Forwards to the end: each step resolves the entry it lands on.
+    for step in 1..order.len() {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last(),
+            order.get(step),
+            "the forward arrow left the shuffled order"
+        );
+    }
+
+    // Backwards: the previous entry of the shuffled order, not of the list.
+    cx.update(|cx| player.update(cx, |player, cx| player.previous_track(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.asked().last(),
+        order.get(order.len() - 2),
+        "the back arrow left the shuffled order"
+    );
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.next_track(cx);
+            player.cycle_repeat(cx);
+            assert_eq!(player.repeat(), RepeatMode::All);
+            player.next_track(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        backend.asked().last(),
+        order.first(),
+        "repeat wrapped to something other than the shuffled first entry"
+    );
+
+    for step in 1..order.len() {
+        cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            backend.asked().last(),
+            order.get(step),
+            "the second lap walked a different order, so the queue was reshuffled"
+        );
+    }
+}
+
+/// The panel's page cache describes an order that no longer exists, so it is
+/// dropped and refetched for the order that does.
+#[gpui::test]
+async fn the_queue_panel_refetches_after_the_mode_is_toggled(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 8);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_queue(cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        backend.metadata_requests(),
+        vec![ids[1..].to_vec()],
+        "the panel did not fetch the list's tail to begin with"
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    let requests = backend.metadata_requests();
+    assert_eq!(requests.len(), 2, "the open panel did not refetch");
+    let listed = requests[1].clone();
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            listed,
+            player.queue_ids_for_test()[1..].to_vec(),
+            "the panel refetched an order the queue does not hold"
+        );
+        assert_ne!(
+            listed,
+            ids[1..].to_vec(),
+            "the panel refetched the list order"
+        );
+    });
+}
+
+/// Shuffle is a property of the queue policy, so it can be armed before there
+/// is a queue. Arming it starts nothing.
+#[gpui::test]
+async fn arming_shuffle_with_nothing_playing_starts_nothing(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    // Constructing the player sets the application's default gain, so the
+    // claim is that arming the mode adds nothing to that.
+    let calls = engine.calls();
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    assert!(
+        backend.asked().is_empty(),
+        "arming the mode issued a request"
+    );
+    assert_eq!(engine.calls(), calls, "arming the mode reached the engine");
+    player.read_with(cx, |player, _| {
+        assert!(player.shuffle());
+        assert_eq!(player.play_state(), PlayState::Paused);
+        assert!(player.track().is_none());
+        assert!(player.fault().is_none());
+        assert!(player.queue_ids_for_test().is_empty());
+    });
+
+    // And the next list started is randomised.
+    let ids = offered_ids(&backend, 32);
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_ne!(
+            player.queue_ids_for_test(),
+            ids.to_vec(),
+            "the armed mode did not reach the next list"
+        );
+    });
+}
+
+/// «Слушать далее» while shuffled survives the restore: the inserted track is
+/// still the entry immediately after the current one.
+#[gpui::test]
+async fn a_track_queued_next_survives_turning_shuffle_off(cx: &mut TestAppContext) {
+    let (player, _engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 8);
+    backend.offer("later", PlaybackLimit::Full);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_next(track_with_id("later", Duration::from_secs(100)), cx)
+        })
+    });
+    cx.run_until_parked();
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.queue_ids_for_test().get(1).map(String::as_str),
+            Some("later")
+        );
+    });
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    player.read_with(cx, |player, _| {
+        let queued = player.queue_ids_for_test();
+        assert_eq!(
+            queued.get(1).map(String::as_str),
+            Some("later"),
+            "the inserted track was lost with the shuffled order"
+        );
+        assert_eq!(queued.iter().filter(|id| *id == "later").count(), 1);
+        assert_eq!(queued.len(), ids.len() + 1);
+        // Everything else is back in the list's order.
+        let rest: Vec<String> = queued[2..].to_vec();
+        assert_eq!(rest, ids[1..].to_vec());
+    });
+}
+
+/// The one-shot command is not the mode and is not affected by it: it still
+/// begins a fresh order and starts playback.
+///
+/// The order it adopted is the only order that queue has ever had — a list
+/// order was never handed to it — so a later shuffle-off leaves it in a random
+/// order of the same ids, at the entry that is playing, rather than producing
+/// the caller's list order. (`adopt_queue` permutes the tail of an already
+/// permuted list once more, which is a permutation of a permutation and
+/// changes nothing about the contract; the order restored is the one the
+/// one-shot itself chose.)
+#[gpui::test]
+async fn the_one_shot_shuffle_is_unaffected_by_the_mode(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    let ids = offered_ids(&backend, 16);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(ids.clone(), cx)));
+    cx.run_until_parked();
+
+    let adopted = player.read_with(cx, |player, _| player.queue_ids_for_test());
+    assert_eq!(adopted.len(), ids.len());
+    assert_eq!(backend.asked(), vec![adopted[0].clone()]);
+
+    let calls = engine.calls();
+    cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        engine.calls(),
+        calls,
+        "turning the mode off stopped the music"
+    );
+    assert_eq!(
+        backend.asked(),
+        vec![adopted[0].clone()],
+        "the toggle resolved a track"
+    );
+    player.read_with(cx, |player, _| {
+        assert!(!player.shuffle());
+        assert_eq!(player.play_state(), PlayState::Playing);
+
+        let restored = player.queue_ids_for_test();
+        assert_eq!(
+            restored.first(),
+            adopted.first(),
+            "shuffle-off moved the entry that is playing"
+        );
+        assert_ne!(
+            restored,
+            ids.to_vec(),
+            "shuffle-off produced a list order this queue was never given"
+        );
+
+        let mut sorted = restored.clone();
+        sorted.sort();
+        let mut expected = ids.to_vec();
+        expected.sort();
+        assert_eq!(sorted, expected, "the round trip lost or invented an id");
+    });
+}
+
+/// The bar's own control, clicked through the window's real hit testing: the
+/// handler that runs is the one the rendered element carries.
+///
+/// With no track loaded, because that is the state the design keeps the control
+/// interactive in — shuffle is a property of the queue policy, not of what is
+/// playing, and dim here means "off" and never "disabled".
+#[gpui::test]
+async fn the_bars_shuffle_control_toggles_the_mode_with_nothing_playing(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    // The bar reads the liked set to decide its heart, so that global has to
+    // stand before the view is built — exactly as it does in `AppLayout::new`.
+    let _likes = likes_for_search(cx);
+    let calls = engine.calls();
+
+    let vm = player.clone();
+    let (_, cx) =
+        cx.add_window_view(move |_, cx| Player::new(player, cx.new(|_| AppVm::new()), cx));
+    cx.run_until_parked();
+
+    vm.read_with(cx, |vm, _| assert!(!vm.shuffle()));
+
+    click_selector(cx, "player-shuffle");
+    vm.read_with(cx, |vm, _| {
+        assert!(vm.shuffle(), "the click did not reach the shuffle command");
+        assert!(vm.track().is_none());
+    });
+    assert!(backend.asked().is_empty(), "the click resolved a track");
+    assert_eq!(engine.calls(), calls, "the click reached the audio engine");
+
+    click_selector(cx, "player-shuffle");
+    vm.read_with(cx, |vm, _| {
+        assert!(!vm.shuffle(), "the control did not toggle back")
+    });
+}
+
 /// `Слушать далее` on a whole list interrupts nothing.
 ///
 /// What is playing keeps playing, at the position it was at, and the inserted

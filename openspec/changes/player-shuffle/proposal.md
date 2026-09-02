@@ -22,9 +22,16 @@ first is what lets both of them stay independently applicable.
   can seed it and prove it is a permutation. The order the transport walks, repeat wraps and the
   queue panel lists is the shuffled one, because it *is* the queue — nothing downstream learns
   a new concept.
-- **No shuffle mode.** There is no persistent "shuffle on" state, no toggle on the player bar and
-  no re-shuffle on wrap. A later ordinary activation plays in list order. The design draws Shuffle
-  as an action beside `Слушать`, not as a state beside `Repeat`, and the app promises exactly that.
+- **No shuffle mode — superseded by `player-shuffle-mode`.** This change was written against the
+  Collection boards, which draw Shuffle as an action beside `Слушать`, and it declared that there
+  is no persistent "shuffle on" state and no toggle on the player bar. The player-bar board
+  (`ym-app-design.pen`, `Board - Player States`) draws Shuffle as a *state* beside `Repeat`, and
+  the pending change `player-shuffle-mode` adds the requirement *Shuffle is a mode the queue can be
+  taken out of*. That non-goal is therefore retired: the sentence "Shuffling SHALL NOT be a
+  persistent mode…" and the scenario *Shuffle is not a mode* have been struck from this change's
+  delta spec so the two changes merge in any archive order. What this change ships is unchanged —
+  the one-shot command still always begins a new order, starts playback, never pauses a held track,
+  and never re-shuffles on wrap.
 - **`AppIcon::Shuffle`** — `shuffle_xs` → `shuffle` added to `SPRITE_ICONS` in
   `tools/icons/extract.py`, and the variant added to `packages/ui/src/icon.rs` in the three places
   its tests require.

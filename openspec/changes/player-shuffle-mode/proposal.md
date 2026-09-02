@@ -67,10 +67,12 @@ _None._
   queue is explicit and the transport moves through it*); there is still no
   `openspec/specs/audio-playback/`. The delta adds one requirement and modifies none, so it merges
   cleanly whichever of `audio-playback`, `player-shuffle` and this change archives first.
-  **Archive note:** `player-shuffle`'s requirement *A list can be started in a random order*
-  carries the sentence "Shuffling SHALL NOT be a persistent mode…". That sentence is superseded by
-  the requirement added here and must be struck from `openspec/specs/audio-playback/spec.md` when
-  the second of the two changes is archived — tasks §6.2 carries that instruction.
+  **Supersession, already applied:** `player-shuffle` is unarchived, so its own delta was edited
+  rather than the merged spec: the sentence "Shuffling SHALL NOT be a persistent mode…" and the
+  scenario *Shuffle is not a mode* have been struck from
+  `openspec/changes/player-shuffle/specs/audio-playback/spec.md`, and that change's proposal now
+  records that this change supersedes the non-goal. `openspec/specs/` is untouched, and whichever
+  of the two archives first leaves the other consistent — tasks §6.2 carries the record.
 - `player-bar`: gains the requirement *The shuffle control is a mode, not an action* — **ADDED
   only**. It deliberately does not `MODIFY` *The Output cluster owns repeat, volume and the queue*
   (`openspec/specs/player-bar/spec.md`), because `player-bar-layout` is rewriting that requirement

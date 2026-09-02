@@ -108,6 +108,14 @@ pub struct PlayerVm {
     position: Duration,
     volume: f32,
     repeat: RepeatMode,
+    /// Whether the upcoming entries of every queue are randomised.
+    ///
+    /// A mode, not an action: it is read by the bar, applied by
+    /// [`Self::adopt_queue`] to every queue the player takes on, and reversed
+    /// exactly by [`Self::toggle_shuffle`]. Deliberately not persisted — a
+    /// queue does not survive a restart for a remembered mode to apply to, and
+    /// `repeat` does not persist either.
+    shuffle: bool,
     /// What plays next: ids and an index, so a list activated before its
     /// metadata arrives still has a queue.
     queue: Queue,
@@ -158,6 +166,7 @@ impl PlayerVm {
             position: Duration::ZERO,
             volume: DEFAULT_VOLUME,
             repeat: RepeatMode::default(),
+            shuffle: false,
             queue: Queue::default(),
             queue_tracks: Rc::from([]),
             queue_requested: 0,
@@ -204,6 +213,10 @@ impl PlayerVm {
 
     pub fn repeat(&self) -> RepeatMode {
         self.repeat
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.shuffle
     }
 
     /// The tracks queued after the current one, as far as their metadata is
@@ -448,11 +461,16 @@ impl PlayerVm {
     /// and a restart from zero, which is exactly what "start over, at random"
     /// means.
     ///
-    /// Shuffling is not a mode: nothing here records that the queue was
-    /// shuffled, nothing displays it, and the next ordinary `play_queue` plays
-    /// the order it is handed. The permutation is the model's
-    /// ([`crate::model::shuffled`]) and stays a pure, seedable function; the
-    /// clock enters only here, at the call site.
+    /// This command is not the shuffle *mode* ([`Self::toggle_shuffle`]) and is
+    /// not affected by it: it always begins a fresh order and always starts
+    /// playback. With the mode on, the fully permuted list it hands over is the
+    /// only order that queue has ever had — [`Self::adopt_queue`] remembers
+    /// *that* order, not the caller's — so turning the mode off afterwards
+    /// leaves the order in place rather than producing a list order the queue
+    /// was never given. There is no list order to restore.
+    ///
+    /// The permutation is the model's ([`crate::model::shuffled`]) and stays a
+    /// pure, seedable function; the clock enters only here, at the call site.
     ///
     /// An empty list is a silent no-op for the same reason `play_queue`'s is:
     /// the caller is a list that may still be loading its ids, and starting
@@ -475,6 +493,14 @@ impl PlayerVm {
         self.queue = queue;
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
+
+        // The single funnel every queue passes through, which is why the mode
+        // is applied here and at no second call site. The entry the caller
+        // asked to start does not move — `shuffle_upcoming` keeps the prefix —
+        // so `play_queue(ids, 4)` still plays the row the user clicked.
+        if self.shuffle {
+            self.queue.shuffle_upcoming(seed_from_clock());
+        }
     }
 
     /// Adopt `queue` and start playing its current entry.
@@ -619,6 +645,39 @@ impl PlayerVm {
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
         self.repeat = self.repeat.next();
         cx.notify();
+    }
+
+    /// Command: turn the shuffle mode on or off.
+    ///
+    /// Turning it on reorders what is already queued rather than waiting for
+    /// the next activation: a user who presses Shuffle mid-album expects the
+    /// *next* track to be random, not the one after the next list they open.
+    /// Turning it off puts back the order the live queue was adopted in.
+    ///
+    /// Nothing is resolved, activated, sought or stopped — the track that is
+    /// playing keeps playing, from the position it had, because
+    /// [`Queue::shuffle_upcoming`] leaves the current entry and its history
+    /// where they are. With an empty queue this is the flag and nothing else.
+    ///
+    /// The panel's page cache is dropped and refetched-if-open for the reason
+    /// [`Self::play_next_all`] drops it: it is a page of `upcoming()` for an
+    /// order that no longer exists.
+    pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        self.shuffle = !self.shuffle;
+
+        if self.shuffle {
+            self.queue.shuffle_upcoming(seed_from_clock());
+        } else {
+            self.queue.restore_order();
+        }
+
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+
+        if self.queue_visible {
+            self.load_queue_metadata(cx);
+        }
     }
 
     /// Command: show or hide the queue panel.
@@ -941,6 +1000,7 @@ impl std::fmt::Debug for PlayerVm {
             .field("position", &self.position)
             .field("volume", &self.volume)
             .field("repeat", &self.repeat)
+            .field("shuffle", &self.shuffle)
             .field("queue", &self.queue)
             .field("fault", &self.fault)
             .finish_non_exhaustive()

@@ -7,10 +7,8 @@ random order and starts playing the first entry of that order. The shuffled orde
 queue itself — the same ordered ids and index the transport, repeat and the queue panel already
 read — so that what plays next, what the arrows reach and what the panel lists all agree without a
 second concept. The command SHALL always begin a new order and start playback; it SHALL NOT pause
-or resume a track that happens to be held. Shuffling SHALL NOT be a persistent mode: no state
-records that a queue was shuffled, nothing displays one, and a later ordinary activation plays in
-the order it was handed. The permutation SHALL be produced by a pure model function that takes its
-randomness as an argument, so a test can seed it.
+or resume a track that happens to be held. The permutation SHALL be produced by a pure model
+function that takes its randomness as an argument, so a test can seed it.
 
 #### Scenario: Shuffle starts the list in a new order
 
@@ -42,13 +40,6 @@ randomness as an argument, so a test can seed it.
 - **AND** the transport is playing afterwards
 - **AND** the command does not pause the held track, which is what a repeated ordinary activation
   of the held track does
-
-#### Scenario: Shuffle is not a mode
-
-- **WHEN** a list has been started shuffled and the user later activates a track from a list in
-  the ordinary way
-- **THEN** that list is queued in the order it was handed
-- **AND** no control, state or copy reports that shuffle is on or off
 
 #### Scenario: An empty list does nothing
 
