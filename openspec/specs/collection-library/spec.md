@@ -139,11 +139,11 @@ The Tracks tab SHALL represent in-flight work, a genuinely empty collection, and
 
 ### Requirement: The track count is derived from the loaded collection and agrees with it in Russian
 
-With no filter in force, the count in the actions cluster SHALL be derived from the number of liked
-track ids that were loaded — not from a constant, and not from the number of rows whose metadata has
-arrived. With a filter in force, the count SHALL state the number of matched rows and the Play-All
-pill SHALL queue exactly those rows' ids, in the displayed order; the count then follows hydration,
-because a match can only be found in a row that has arrived.
+The count in the actions cluster SHALL be derived from the number of liked track ids that were
+loaded — not from a constant, and not from the number of rows whose metadata has arrived. A filter
+SHALL NOT change it: the count describes the library, and a filter narrows what is shown, not what
+is liked. With a filter in force the Play-All pill SHALL queue exactly the matched rows' ids, in the
+displayed order, while the count keeps stating the whole library.
 
 The noun SHALL agree with whichever number is stated using the three-form Russian rule: `треков` when
 the last two digits are 11 to 14; otherwise `трек` when the last digit is 1; otherwise `трека` when
@@ -175,10 +175,10 @@ layer and SHALL be unit-testable with no `App`, `Window` or `Context`.
 - **THEN** the count already states the full number of ids
 - **AND** it does not climb as further batches arrive
 
-#### Scenario: The count and the pill follow the filter
+#### Scenario: The pill follows the filter and the count does not
 
 - **WHEN** a filter is in force and three of 128 loaded rows match
-- **THEN** the count reads `"3 трека"`
+- **THEN** the count still reads `"128 треков"`
 - **AND** activating the Play-All pill queues exactly those three tracks, in the order they are
   rendered
 - **AND** it does not queue the tracks the filter excluded

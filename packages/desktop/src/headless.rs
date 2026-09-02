@@ -14804,10 +14804,11 @@ async fn the_liked_metadata_line_states_only_what_is_known(cx: &mut TestAppConte
     });
 }
 
-/// The count follows the filter and the owner does not: the owner describes the
-/// library, not the query.
+/// Neither the count nor the owner follows the filter: both describe the
+/// library, not the query. A filter narrows the rows, and the line above them
+/// keeps saying how many tracks are liked.
 #[gpui::test]
-async fn the_liked_count_follows_the_filter(cx: &mut TestAppContext) {
+async fn the_liked_count_ignores_the_filter(cx: &mut TestAppContext) {
     let (vm, session, _player, _backend) = liked_vm(cx);
     let (ids, rows) = liked(&["1", "2", "3"]);
 
@@ -14828,10 +14829,10 @@ async fn the_liked_count_follows_the_filter(cx: &mut TestAppContext) {
             vm.read(cx).meta_parts(cx),
             vec![
                 "Ada".to_string(),
-                "1 трек".to_string(),
+                "3 трека".to_string(),
                 "10 мин".to_string()
             ],
-            "the filtered count did not reach the hero, or a part the filter does not own moved"
+            "a part the filter does not own moved with it"
         );
     });
 }

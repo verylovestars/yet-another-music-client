@@ -234,9 +234,10 @@ impl LikedVm {
     ///
     /// * the owner is the account's display label, absent when the service named
     ///   neither a display name nor a login;
-    /// * the count is the number of rows the filter leaves visible, or the id
-    ///   count when there is no filter — so it is right from the frame the ids
-    ///   land and does not climb as metadata arrives;
+    /// * the count is the id count, filter or no filter: it describes the
+    ///   library, and a filter narrows what is shown, not what is liked. So it
+    ///   is right from the frame the ids land and does not climb as metadata
+    ///   arrives, and it does not drop while a query is typed;
     /// * the total duration is [`liked_total`], which is `None` until **every**
     ///   id has a hydrated row carrying a duration. A total that climbed while
     ///   batches landed would be wrong on every frame but the last;
@@ -251,14 +252,9 @@ impl LikedVm {
             parts.push(owner.to_string());
         }
 
-        // The owner describes the library rather than the query, so it stays
-        // while a filter narrows the count beside it.
-        let count = if self.is_filtered() {
-            self.visible.0.len()
-        } else {
-            self.library.ids().len()
-        };
-        parts.push(track_count(count));
+        // The owner and the count both describe the library rather than the
+        // query, so neither moves while a filter narrows the list under them.
+        parts.push(track_count(self.library.ids().len()));
 
         if let Some(total) = self.total() {
             parts.push(duration_line(total));
