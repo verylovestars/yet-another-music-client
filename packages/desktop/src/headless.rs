@@ -4210,7 +4210,11 @@ async fn a_shuffle_of_nothing_changes_nothing(cx: &mut TestAppContext) {
     let before = backend.asked();
     let held = player.read_with(cx, |player, _| player.track().map(|track| track.id.clone()));
 
-    cx.update(|cx| player.update(cx, |player, cx| player.play_queue_shuffled(Rc::from([]), cx)));
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue_shuffled(Rc::from([]), cx)
+        })
+    });
     cx.run_until_parked();
 
     assert_eq!(backend.asked(), before, "an empty shuffle issued a request");
@@ -4336,7 +4340,11 @@ async fn the_queue_panel_lists_the_shuffled_order(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let requests = backend.metadata_requests();
-    assert_eq!(requests.len(), 2, "the panel did not refetch after a shuffle");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the panel did not refetch after a shuffle"
+    );
     let listed = requests[1].clone();
     assert_eq!(listed.len(), ids.len() - 1);
 
@@ -8781,6 +8789,65 @@ async fn the_liked_actions_queue_exactly_the_visible_rows(cx: &mut TestAppContex
             player.upcoming_count(),
             1,
             "the rest of the list did not follow the row that was activated"
+        );
+    });
+}
+
+/// Shuffle queues the **visible** list, in some order, and starts it.
+///
+/// The permutation is deliberately not asserted — that is the randomness. What
+/// is pinned is that Shuffle takes exactly the ids `Слушать` would take, so a
+/// track the filter hid cannot arrive through the other hero action, and that
+/// it starts the transport rather than toggling a mode.
+#[gpui::test]
+async fn liked_shuffle_queues_exactly_the_visible_rows(cx: &mut TestAppContext) {
+    let (vm, session, player, _backend) = liked_vm(cx);
+    let (ids, rows) = liked(&["1", "2", "3"]);
+
+    cx.update(|cx| {
+        session.update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        })
+    });
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.load_for_test(ids, rows, cx)));
+
+    cx.update(|cx| vm.update(cx, |vm, cx| vm.play_shuffled(cx)));
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(
+            player.play_state(),
+            PlayState::Playing,
+            "Shuffle did not move the transport"
+        );
+        assert_eq!(
+            player.upcoming_count(),
+            2,
+            "the shuffled queue is not the length of the visible list"
+        );
+    });
+
+    // Filtered, Shuffle takes the match set and nothing else — the same list
+    // `Слушать` takes.
+    cx.update(|cx| {
+        vm.update(cx, |vm, cx| {
+            vm.filter_changed("трек 2".to_string(), cx);
+
+            assert_eq!(
+                vm.visible_ids().as_ref(),
+                ["2".to_string()],
+                "the filter left something other than the row it matched"
+            );
+
+            vm.play_shuffled(cx);
+        })
+    });
+
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.upcoming_count(),
+            0,
+            "a track the filter excluded was shuffled into the queue"
         );
     });
 }

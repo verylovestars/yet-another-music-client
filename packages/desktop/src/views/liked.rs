@@ -69,6 +69,9 @@ const HERO_SIZE: Pixels = px(152.);
 const HERO_GLYPH: Pixels = px(56.);
 /// Action pill radius (design: 17, half of the 34 px pill).
 const PILL_RADIUS: Pixels = px(17.);
+
+/// The Shuffle button's box — round, so width and height are one number.
+const SHUFFLE_SIZE: Pixels = px(34.);
 /// The filter field's designed width. Explicit rather than `flex_1` so that
 /// `liked-genre-chips`, filling the slot beside it, does not *shrink* a designed
 /// geometry as a side effect.
@@ -604,42 +607,66 @@ fn hero(meta: &[String], cx: &mut Context<Liked>) -> AnyElement {
                         .child(SharedString::from(meta.join(" · "))),
                 )
                 .child(
-                    h_flex().items_center().gap(theme::SPACE_S).child(
-                        h_flex()
-                            .id("liked-play")
-                            .flex_none()
-                            .items_center()
-                            .gap(theme::SPACE_XS)
-                            .px(px(18.))
-                            .py(px(9.))
-                            .rounded(PILL_RADIUS)
-                            .bg(tokens.accent)
-                            .cursor_pointer()
-                            .hover(|this| this.opacity(0.9))
-                            .child(
-                                svg()
-                                    .path(AppIcon::Play.path())
-                                    .size(px(15.))
-                                    .flex_none()
-                                    .text_color(theme::Tokens::light().text_primary),
-                            )
-                            .child(
-                                div()
-                                    .type_scale(theme::TEXT_BODY_STRONG)
-                                    .text_color(theme::Tokens::light().text_primary)
-                                    .child(PLAY),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.vm.update(cx, |vm, cx| vm.play(0, cx));
-                            })),
-                    ), // TODO(player-shuffle): the Shuffle button — 34 round,
-                       // `bg-sunken`, `shuffle` at 15 in `text-primary` — goes
-                       // here, wired to the player's shuffled-start command.
-                       // `PlayerVm::play_queue_shuffled` and `AppIcon::Shuffle`
-                       // arrive with the `player-shuffle` change; until then the
-                       // control is **absent**, not dimmed and not
-                       // handler-less, because a control is drawn exactly when
-                       // it does something.
+                    h_flex()
+                        .items_center()
+                        .gap(theme::SPACE_S)
+                        .child(
+                            h_flex()
+                                .id("liked-play")
+                                .flex_none()
+                                .items_center()
+                                .gap(theme::SPACE_XS)
+                                .px(px(18.))
+                                .py(px(9.))
+                                .rounded(PILL_RADIUS)
+                                .bg(tokens.accent)
+                                .cursor_pointer()
+                                .hover(|this| this.opacity(0.9))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::Play.path())
+                                        .size(px(15.))
+                                        .flex_none()
+                                        .text_color(theme::Tokens::light().text_primary),
+                                )
+                                .child(
+                                    div()
+                                        .type_scale(theme::TEXT_BODY_STRONG)
+                                        .text_color(theme::Tokens::light().text_primary)
+                                        .child(PLAY),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.update(cx, |vm, cx| vm.play(0, cx));
+                                })),
+                        )
+                        // The Shuffle button: 34 round, `bg-sunken`, the
+                        // `shuffle` glyph at 15 in `text-primary`. A fresh
+                        // random start every time — never a toggle, so it is
+                        // drawn in no selected state and carries no active
+                        // rendering.
+                        .child(
+                            div()
+                                .id("liked-shuffle")
+                                .flex_none()
+                                .size(SHUFFLE_SIZE)
+                                .rounded_full()
+                                .bg(tokens.bg_sunken)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|this| this.opacity(0.9))
+                                .child(
+                                    svg()
+                                        .path(AppIcon::Shuffle.path())
+                                        .size(px(15.))
+                                        .flex_none()
+                                        .text_color(tokens.text_primary),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vm.update(cx, |vm, cx| vm.play_shuffled(cx));
+                                })),
+                        ),
                 ),
         )
         .into_any_element()

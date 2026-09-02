@@ -431,13 +431,6 @@ impl PlayerVm {
     /// An empty list is a silent no-op for the same reason `play_queue`'s is:
     /// the caller is a list that may still be loading its ids, and starting
     /// nothing is correct.
-    ///
-    /// No surface calls this yet — the buttons that will are specified by
-    /// `collection-overview-tab` and `liked-tracks-screen`, and the allow
-    /// goes when the first of them lands. The command, the model and the
-    /// glyph land first so both of those changes stay independently
-    /// applicable.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn play_queue_shuffled(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
         let Some(queue) = Queue::shuffled(ids, &mut rand::rng()) else {
             return;
