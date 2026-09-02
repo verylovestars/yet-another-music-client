@@ -615,11 +615,13 @@ fn liked_card(
                 // Absent, not dimmed, when there is nothing to play.
                 .when(!ids.is_empty(), |this| {
                     this.child(card_actions(&ids, tokens, cx))
-                })
-                .when(!overview.preview.is_empty(), |this| {
-                    this.child(preview_columns(&overview.preview, tokens, cx))
                 }),
         )
+        // `Liked Preview` (`i7SPh`) is a *sibling* of the info block on the
+        // card's row, beside the text column rather than beneath the actions.
+        .when(!overview.preview.is_empty(), |this| {
+            this.child(preview_columns(&overview.preview, tokens, cx))
+        })
         .into_any_element()
 }
 
@@ -725,7 +727,7 @@ fn preview_columns(
     cx: &mut Context<Collection>,
 ) -> impl IntoElement + use<> {
     h_flex()
-        .w_full()
+        .flex_none()
         .items_start()
         .gap(theme::SPACE_L)
         .children(
