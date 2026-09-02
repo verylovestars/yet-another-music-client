@@ -1,6 +1,6 @@
 //! Manual verification that this crate produces sound.
 //!
-//! `cargo run -p audio --example smoke -- [url] [bound-seconds]`
+//! `cargo run -p audio --example smoke -- [url] [bound-seconds|crossfade]`
 //!
 //! Plays a remote MP3, prints the decoder's position every 250 ms — the same
 //! interval the application polls at — pauses, resumes, seeks, and reports every
@@ -9,7 +9,9 @@
 //! is proof of the last step.
 //!
 //! The second argument caps playback at that many seconds, which is how the
-//! preview bound and `EndOfTrack { reason: Bound }` are verified.
+//! preview bound and `EndOfTrack { reason: Bound }` are verified. The literal
+//! `crossfade` instead starts the same file over itself at 3 s with a 3 s fade:
+//! both are audible for three seconds, then only the second, from its start.
 //!
 //! Not a test: it needs the network and an output device, and neither belongs in
 //! `cargo test`.
@@ -23,8 +25,10 @@ const TICK: Duration = Duration::from_millis(250);
 
 fn main() {
     let url = std::env::args().nth(1).unwrap_or(DEFAULT_URL.to_string());
-    let bound = std::env::args()
-        .nth(2)
+    let mode = std::env::args().nth(2);
+    let crossfade = mode.as_deref() == Some("crossfade");
+    let bound = mode
+        .as_deref()
         .and_then(|seconds| seconds.parse().ok())
         .map(Duration::from_secs);
 
@@ -33,10 +37,11 @@ fn main() {
 
     println!("opening {url}");
     if let Err(fault) = engine.play(PlayRequest {
-        url,
+        url: url.clone(),
         byte_len: None,
         mime_hint: Some("mp3".to_string()),
         end_bound: bound,
+        crossfade: None,
     }) {
         println!("fault: {fault}");
         return;
@@ -48,7 +53,18 @@ fn main() {
     for step in 0..40 {
         std::thread::sleep(TICK);
 
-        if bound.is_none() {
+        if crossfade && step == 12 {
+            println!("-- crossfade into the same file over 3 s");
+            if let Err(fault) = engine.play(PlayRequest {
+                url: url.clone(),
+                byte_len: None,
+                mime_hint: Some("mp3".to_string()),
+                end_bound: None,
+                crossfade: Some(Duration::from_secs(3)),
+            }) {
+                println!("fault: {fault}");
+            }
+        } else if bound.is_none() && !crossfade {
             match step {
                 12 => {
                     println!("-- pause");

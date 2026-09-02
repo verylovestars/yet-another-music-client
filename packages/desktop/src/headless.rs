@@ -29,8 +29,8 @@ use crate::features::{
 };
 use crate::model::Route;
 use crate::model::{
-    self, Account, Appearance, CollectionTab, DESIGNED_ROWS, LibrarySnapshotState, LibraryState,
-    MoreState, PlayState, PlaylistCell, PreferencesStore, RecentState, RepeatMode,
+    self, Account, Appearance, CROSSFADE, CollectionTab, DESIGNED_ROWS, LibrarySnapshotState,
+    LibraryState, MoreState, PlayState, PlaylistCell, PreferencesStore, RecentState, RepeatMode,
     SearchHistoryEntry, SearchHistoryStore, SearchState, Session, ShelfState, ThemeMode, WaveState,
     track_count,
 };
@@ -122,6 +122,27 @@ impl FakeBackend {
             id.to_string(),
             Activation {
                 track: track_with_id(id, Duration::from_secs(200)),
+                limit,
+                stream: Some(StreamSource {
+                    url: format!("https://stream.test/{id}"),
+                    codec: "mp3".to_string(),
+                    bitrate_kbps: 320,
+                    byte_len: Some(8_000_000),
+                    is_preview: None,
+                }),
+            },
+        );
+    }
+
+    /// Make `id` resolvable like [`Self::offer`], but with no known duration —
+    /// the shape a track the service did not time has.
+    fn offer_untimed(&self, id: &str, limit: PlaybackLimit) {
+        let mut track = track_with_id(id, Duration::ZERO);
+        track.duration = None;
+        self.answers.borrow_mut().insert(
+            id.to_string(),
+            Activation {
+                track,
                 limit,
                 stream: Some(StreamSource {
                     url: format!("https://stream.test/{id}"),
@@ -5669,6 +5690,225 @@ async fn a_preview_stop_does_not_walk_the_queue(cx: &mut TestAppContext) {
         vec!["a".to_string()],
         "the queue advanced on a preview stop"
     );
+}
+
+/// Turn `"Плавный переход между треками"` on for the player under test.
+fn crossfade_on(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        PreferencesVm::global(cx).update(cx, |preferences, cx| preferences.set_crossfade(true, cx));
+    });
+}
+
+/// One position poll: the decoder reports `position`, and the tick reads it.
+fn tick_at(cx: &mut TestAppContext, engine: &FakeEngine, position: Duration) {
+    engine.set_position(position);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+/// The fade length before the end, with the preference on, the queue hands
+/// over: the next entry is resolved, the engine is asked to play it *over* the
+/// current one, and the bar names it from that moment.
+#[gpui::test]
+async fn a_due_crossfade_advances_the_queue_with_a_fade(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+    crossfade_on(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    // One step short: nothing yet.
+    tick_at(
+        cx,
+        &engine,
+        Duration::from_secs(200) - CROSSFADE - Duration::from_millis(1),
+    );
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+    assert_eq!(
+        engine.last_play().and_then(|request| request.crossfade),
+        None
+    );
+
+    tick_at(cx, &engine, Duration::from_secs(200) - CROSSFADE);
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        engine.last_play().and_then(|request| request.crossfade),
+        Some(CROSSFADE),
+        "the second request did not ask for the fade"
+    );
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.track().map(|track| track.id.as_str()), Some("b"));
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(
+            player.position(),
+            Duration::ZERO,
+            "the incoming track starts at zero"
+        );
+    });
+}
+
+/// With the preference off the same position is nothing: the track plays to
+/// the engine's end, and the request that follows carries no fade.
+#[gpui::test]
+async fn crossfade_off_means_a_cut(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    tick_at(cx, &engine, Duration::from_secs(199));
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string()],
+        "advanced early with the preference off"
+    );
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    tick_at(cx, &engine, Duration::from_secs(200));
+
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        engine.last_play().and_then(|request| request.crossfade),
+        None
+    );
+}
+
+/// A preview does not walk the queue, so it must not walk it early either.
+#[gpui::test]
+async fn a_preview_never_crossfades(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer(
+        "a",
+        PlaybackLimit::Preview {
+            duration: Duration::from_secs(30),
+        },
+    );
+    backend.offer("b", PlaybackLimit::Full);
+    crossfade_on(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    // Past the point a full track would hand over at.
+    tick_at(cx, &engine, Duration::from_secs(199));
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+}
+
+/// The tick that hands over is the last poll of that stream, so the same
+/// stream cannot hand over twice; the incoming stream may hand over once itself.
+#[gpui::test]
+async fn each_stream_fades_at_most_once(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    for id in ["a", "b", "c"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+    crossfade_on(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(
+                vec!["a".to_string(), "b".to_string(), "c".to_string()].into(),
+                0,
+                cx,
+            );
+        })
+    });
+    cx.run_until_parked();
+
+    tick_at(cx, &engine, Duration::from_secs(199));
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+
+    // `b` is loaded and at zero; several polls change nothing.
+    for _ in 0..4 {
+        tick_at(cx, &engine, Duration::from_secs(1));
+    }
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+
+    // `b` reaches its own hand-over point: its one fade, into `c`.
+    tick_at(cx, &engine, Duration::from_secs(199));
+    assert_eq!(
+        backend.asked(),
+        vec!["a".to_string(), "b".to_string(), "c".to_string()]
+    );
+    assert_eq!(
+        engine.last_play().and_then(|request| request.crossfade),
+        Some(CROSSFADE)
+    );
+}
+
+/// Without a duration there is no end to measure from: the track plays to the
+/// engine's end-of-track event and advances there.
+#[gpui::test]
+async fn an_unknown_duration_plays_to_the_end(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer_untimed("a", PlaybackLimit::Full);
+    backend.offer("b", PlaybackLimit::Full);
+    crossfade_on(cx);
+
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.play_queue(vec!["a".to_string(), "b".to_string()].into(), 0, cx);
+        })
+    });
+    cx.run_until_parked();
+
+    tick_at(cx, &engine, Duration::from_secs(500));
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    tick_at(cx, &engine, Duration::from_secs(500));
+    assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        engine.last_play().and_then(|request| request.crossfade),
+        None
+    );
+}
+
+/// The last entry with repeat off has nothing to fade into: it plays to its end
+/// and stops there, as it did before crossfade existed.
+#[gpui::test]
+async fn the_last_entry_plays_to_its_end(cx: &mut TestAppContext) {
+    let (player, engine, backend) = wired_player(cx);
+    backend.offer("a", PlaybackLimit::Full);
+    crossfade_on(cx);
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
+    cx.run_until_parked();
+
+    tick_at(cx, &engine, Duration::from_secs(199));
+    assert_eq!(backend.asked(), vec!["a".to_string()]);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Playing);
+        assert_eq!(player.position(), Duration::from_secs(199));
+    });
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    tick_at(cx, &engine, Duration::from_secs(200));
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.play_state(), PlayState::Paused);
+    });
 }
 
 /// A track that ends on its own advances the queue; the last one stops unless

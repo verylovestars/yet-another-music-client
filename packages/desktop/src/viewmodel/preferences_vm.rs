@@ -66,8 +66,9 @@ impl PreferencesVm {
 
     /// Command: `"Высокое качество звука"`.
     ///
-    /// Records a preference and nothing else. There is no decoder and no output
-    /// device in this app, so there is no audio path for this to reach.
+    /// Records the preference. `PlayerVm` reads it, with the session's
+    /// entitlement, when it resolves the next stream; nothing already playing
+    /// is touched.
     pub fn set_high_quality(&mut self, high_quality: bool, cx: &mut Context<Self>) {
         if self.preferences.high_quality == high_quality {
             return;
@@ -79,6 +80,9 @@ impl PreferencesVm {
     }
 
     /// Command: `"Плавный переход между треками"`.
+    ///
+    /// Records the preference. `PlayerVm` reads it on every position tick and
+    /// hands the queue over early when the track is near its end.
     pub fn set_crossfade(&mut self, crossfade: bool, cx: &mut Context<Self>) {
         if self.preferences.crossfade == crossfade {
             return;
@@ -90,6 +94,9 @@ impl PreferencesVm {
     }
 
     /// Command: `"Продолжать в фоне"`.
+    ///
+    /// Records the preference. The shell reads it when the last window closes
+    /// and decides between quitting and keeping the process for the sound.
     pub fn set_background_playback(&mut self, background: bool, cx: &mut Context<Self>) {
         if self.preferences.background_playback == background {
             return;

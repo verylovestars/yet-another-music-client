@@ -45,14 +45,12 @@ const LANGUAGE_PRIMARY: &str = "Язык интерфейса";
 const LANGUAGE_VALUE: &str = "Русский";
 const LANGUAGE_SECONDARY: &str = "Интерфейс доступен только на русском";
 
-/// Воспроизведение copy (§6). The disclosure line is this change's.
+/// Воспроизведение copy (§6).
 const QUALITY_PRIMARY: &str = "Высокое качество звука";
 const QUALITY_SECONDARY: &str = "320 kbps, требует Плюс";
 const CROSSFADE_PRIMARY: &str = "Плавный переход между треками";
 const BACKGROUND_PRIMARY: &str = "Продолжать в фоне";
 const BACKGROUND_SECONDARY: &str = "Окно можно закрыть, воспроизведение не прервётся";
-const PLAYBACK_DISCLOSURE: &str =
-    "Настройки записываются и начнут действовать, когда появится воспроизведение";
 
 // --- Geometry the design gives that no token names (§6) -------------------
 
@@ -353,15 +351,6 @@ fn playback_group(
                         });
                     }),
                 ),
-            // SOURCE: the change that adds audio decode and output must delete
-            // this row. It exists only because two of the secondary lines above
-            // are promises about playback that nothing can keep yet; once they
-            // can be kept, the disclosure is false.
-            //
-            // Information, not a failure: a Secondary line in `text-tertiary`,
-            // the same treatment as every other supporting line on the screen,
-            // with no icon, no warning colour and no control.
-            Row::new().secondary(PLAYBACK_DISCLOSURE),
         ],
         cx,
     )

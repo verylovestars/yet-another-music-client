@@ -8,7 +8,10 @@ use audio::{AudioEngine, AudioEvent, EndReason, PlayRequest};
 use gpui::{Context, Task};
 use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
 
-use crate::model::{PlayState, PlaybackFault, Queue, RepeatMode, seed_from_clock, shuffled};
+use crate::model::{
+    CROSSFADE, PlayState, PlaybackFault, Queue, RepeatMode, crossfade_due, seed_from_clock,
+    shuffled,
+};
 use crate::viewmodel::{LikesVm, PreferencesVm, SessionVm};
 
 /// The volume a fresh launch starts at, reproducing the design board's 64 % fill.
@@ -147,6 +150,20 @@ pub struct PlayerVm {
     /// lets a second click on the loaded track pause it instead of resolving
     /// the stream again and starting over.
     stream_loaded: bool,
+    /// How the activation in flight enters the engine: `Some(fade)` overlaps
+    /// the track that is playing, `None` cuts it.
+    ///
+    /// Stashed by [`Self::activate`] and taken by [`Self::apply`], because the
+    /// stream is resolved between the two and the request is built only then.
+    /// A click in between calls `activate` again with `None`, which is a cut —
+    /// what a click means.
+    transition: Option<Duration>,
+    /// Whether the loaded stream has already handed over to the next entry.
+    ///
+    /// One fade per stream: the tick keeps polling while the incoming stream
+    /// resolves, and without this it would ask for a second transition on the
+    /// next quarter second.
+    crossfade_started: bool,
     /// Held so the activation fetch is not cancelled by being dropped.
     /// Reassigning it cancels the previous one: latest wins.
     task: Option<Task<()>>,
@@ -183,6 +200,8 @@ impl PlayerVm {
             queue_visible: false,
             fault: None,
             stream_loaded: false,
+            transition: None,
+            crossfade_started: false,
             task: None,
             tick: None,
             queue_task: None,
@@ -407,7 +426,7 @@ impl PlayerVm {
             return;
         }
 
-        self.activate(track_id, cx);
+        self.activate(track_id, None, cx);
     }
 
     /// Command: play a track whose metadata the caller already has.
@@ -536,7 +555,7 @@ impl PlayerVm {
         };
 
         self.adopt_queue(queue);
-        self.activate(&id, cx);
+        self.activate(&id, None, cx);
     }
 
     /// Command: queue a track immediately after the one playing.
@@ -609,7 +628,7 @@ impl PlayerVm {
     /// and is not reported as one.
     pub fn next_track(&mut self, cx: &mut Context<Self>) {
         match self.queue.next_index(self.repeat) {
-            Some(index) => self.go_to(index, cx),
+            Some(index) => self.go_to(index, None, cx),
             None => self.stop_playback(cx),
         }
     }
@@ -681,7 +700,7 @@ impl PlayerVm {
             .previous_index()
             .unwrap_or_else(|| self.queue.index());
 
-        self.go_to(index, cx);
+        self.go_to(index, None, cx);
     }
 
     /// Command: move the position.
@@ -815,6 +834,7 @@ impl PlayerVm {
         self.engine.stop();
         self.play_state = PlayState::Paused;
         self.stream_loaded = false;
+        self.transition = None;
         self.tick = None;
         self.task = None;
         cx.notify();
@@ -843,7 +863,10 @@ impl PlayerVm {
     // --- Internals --------------------------------------------------------
 
     /// Move the queue to `index` and start what is there.
-    fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
+    ///
+    /// `transition` is how the entry enters the engine: `Some(fade)` over the
+    /// track that is playing, `None` after cutting it.
+    fn go_to(&mut self, index: usize, transition: Option<Duration>, cx: &mut Context<Self>) {
         let Some(id) = self.queue.go_to(index).map(str::to_string) else {
             return;
         };
@@ -855,7 +878,7 @@ impl PlayerVm {
         self.queue_tracks = Rc::from([]);
         self.queue_requested = 0;
 
-        self.activate(&id, cx);
+        self.activate(&id, transition, cx);
 
         // Only refill if someone is looking. `fetch_queue_metadata` is a no-op
         // for a closed panel because `extend_queue` guards on visibility, so the
@@ -869,7 +892,7 @@ impl PlayerVm {
     ///
     /// One request pass answers all three questions — metadata, limit, stream —
     /// so an activation costs what it cost before audio existed.
-    fn activate(&mut self, track_id: &str, cx: &mut Context<Self>) {
+    fn activate(&mut self, track_id: &str, transition: Option<Duration>, cx: &mut Context<Self>) {
         let track_id = track_id.to_string();
         let token = SessionVm::global(cx).read(cx).account_token();
         let quality = Self::quality(cx);
@@ -879,6 +902,8 @@ impl PlayerVm {
         // failure from the track before this one while this one is loading.
         self.fault = None;
         self.stream_loaded = false;
+        self.transition = transition;
+        self.crossfade_started = false;
         self.position = Duration::ZERO;
         self.play_state = PlayState::Playing;
         cx.notify();
@@ -931,6 +956,7 @@ impl PlayerVm {
             // a preview stops the sound itself rather than relying on anything
             // watching the position.
             end_bound: limit.preview_duration(),
+            crossfade: self.transition.take(),
         };
 
         match self.engine.play(request) {
@@ -1025,9 +1051,43 @@ impl PlayerVm {
                     cx.notify();
                 }
 
+                // The hand-over, when it is due. `go_to` starts a resolution
+                // that ends in its own tick, so this one is done: polling on
+                // would read the outgoing track's position under the incoming
+                // track's title.
+                if self.crossfade_is_due(cx)
+                    && let Some(index) = self.queue.next_index(self.repeat)
+                {
+                    self.crossfade_started = true;
+                    self.go_to(index, Some(CROSSFADE), cx);
+                    return false;
+                }
+
                 true
             }
         }
+    }
+
+    /// Whether the loaded stream should hand over to the next entry now.
+    ///
+    /// Every guard is a reason a fade would be wrong rather than merely early:
+    /// nothing loaded or nothing playing means there is nothing to fade from; a
+    /// preview does not walk the queue, so it must not walk it early either; the
+    /// preference is the user's; and one stream fades at most once.
+    fn crossfade_is_due(&self, cx: &Context<Self>) -> bool {
+        if self.crossfade_started
+            || !self.stream_loaded
+            || self.play_state != PlayState::Playing
+            || !matches!(self.limit, Some(PlaybackLimit::Full))
+        {
+            return false;
+        }
+
+        if !PreferencesVm::global(cx).read(cx).preferences().crossfade {
+            return false;
+        }
+
+        crossfade_due(self.position, self.duration())
     }
 
     /// Fetch the first page of upcoming titles.
