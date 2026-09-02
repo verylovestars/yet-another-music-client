@@ -47,9 +47,7 @@ pub use config::{Config, DEFAULT_DEVICE_NAME};
 pub use cover::{CoverSize, cover_url, fetch_cover};
 pub use detail::{AlbumResponse, ContextDetail, ContextKind, PlaylistResponse};
 pub use error::{ApiError, AuthFailure};
-pub use library::{
-    AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary,
-};
+pub use library::{AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary};
 pub use recent::{ContextRef, RecentContext, RecentResponse};
 pub use runtime::run;
 pub use search::{LAST_SEARCH_PAGE, SearchPage, SearchScope};

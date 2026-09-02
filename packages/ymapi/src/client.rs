@@ -5,6 +5,7 @@ use yandex_music::api::album::get_albums::GetAlbumsOptions;
 use yandex_music::api::artist::get_artist::GetArtistOptions;
 use yandex_music::api::collection::sync::{CollectionSyncOption, CollectionSyncOptions};
 use yandex_music::api::playlist::get_all_playlists::GetAllPlaylistsOptions;
+use yandex_music::api::playlist::get_playlists::GetPlaylistsOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
 use yandex_music::api::search::get_search::SearchOptions;
 use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
@@ -22,7 +23,9 @@ use crate::account::AccountSummary;
 use crate::capability::{PlaybackLimit, playback_limit};
 use crate::detail::{AlbumResponse, ContextDetail, PlaylistResponse};
 use crate::error::ApiError;
-use crate::library::{AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistSummary};
+use crate::library::{
+    AlbumSummary, ArtistSummary, CollectionSnapshot, PlaylistRef, PlaylistSummary,
+};
 use crate::recent::{ContextRef, RecentContext, RecentResponse};
 use crate::runtime::run;
 use crate::search::{SearchPage, SearchScope};
@@ -583,6 +586,79 @@ impl YMApi {
         .await?
     }
 
+    /// Metadata for a set of liked playlist refs, in the order they were asked
+    /// for.
+    ///
+    /// The endpoint takes **one owner and many kinds**, while liked refs span
+    /// many owners, so the refs are grouped by `uid` and one request goes out per
+    /// distinct owner. The union is re-ordered back into the requested ref order
+    /// afterwards, the same rule [`YMApi::tracks`] applies to its batches.
+    ///
+    /// Account-bound but not uid-addressed by *this* account: the uid in the path
+    /// is the playlist's owner, which the ref states, so a client that has not
+    /// read account status can still issue it.
+    ///
+    /// An owner whose request failed costs that owner's playlists and nothing
+    /// else, and a playlist the reduction cannot read is skipped.
+    ///
+    /// Defined here rather than in `collection-playlists-tab`, which is the only
+    /// surface that draws them, so that change consumes an interface instead of
+    /// widening one.
+    pub async fn liked_playlists(
+        &self,
+        refs: &[PlaylistRef],
+    ) -> Result<Vec<PlaylistSummary>, ApiError> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.require_account()?;
+
+        let requested: Vec<ContextRef> = refs.iter().copied().map(ContextRef::from).collect();
+
+        // Grouped rather than one request per ref: an account that likes eight
+        // playlists by one editor is one request, not eight.
+        let mut by_owner: Vec<(u64, Vec<u32>)> = Vec::new();
+        for reference in refs {
+            // A kind the endpoint's type cannot carry is skipped, never
+            // truncated — the same rule the album batch follows.
+            let Ok(kind) = u32::try_from(reference.kind) else {
+                continue;
+            };
+
+            match by_owner.iter_mut().find(|(uid, _)| *uid == reference.uid) {
+                Some((_, kinds)) => kinds.push(kind),
+                None => by_owner.push((reference.uid, vec![kind])),
+            }
+        }
+
+        let client = self.detached();
+
+        run(async move {
+            let mut by_context: HashMap<ContextRef, PlaylistSummary> = HashMap::new();
+
+            for (uid, kinds) in by_owner {
+                let Ok(answered) = client
+                    .get_playlists(&GetPlaylistsOptions::new(uid).kinds(kinds))
+                    .await
+                else {
+                    // One owner's request failing must not empty the tab.
+                    continue;
+                };
+
+                for summary in answered.iter().filter_map(PlaylistSummary::from_playlist) {
+                    by_context.insert(summary.context, summary);
+                }
+            }
+
+            Ok(requested
+                .iter()
+                .filter_map(|context| by_context.remove(context))
+                .collect())
+        })
+        .await?
+    }
+
     /// The personal-playlist entities behind the landing feed, reduced to what a
     /// shelf card renders.
     ///
@@ -1112,6 +1188,7 @@ mod tests {
 
         let mut artist_id = None;
         let mut album_ids: Vec<u64> = Vec::new();
+        let mut liked_playlists: Vec<(u64, Vec<u64>)> = Vec::new();
 
         if let Some(mut sync) = sync {
             let sections = sync["result"]["values"].take();
@@ -1140,6 +1217,24 @@ mod tests {
                 .filter_map(|entry| entry["albumId"].as_u64())
                 .take(3)
                 .collect();
+
+            for entry in sections["likedPlaylists"]["values"]["liked"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let (Some(uid), Some(kind)) = (
+                    entry["compositeData"]["uid"].as_u64(),
+                    entry["compositeData"]["kind"].as_u64(),
+                ) else {
+                    continue;
+                };
+
+                match liked_playlists.iter_mut().find(|(owner, _)| *owner == uid) {
+                    Some((_, kinds)) => kinds.push(kind),
+                    None => liked_playlists.push((uid, vec![kind])),
+                }
+            }
 
             // The question the whole fallback hinges on.
             match serde_json::from_value::<Collection>(sections) {
@@ -1204,7 +1299,28 @@ mod tests {
             println!("albums: skipped, the sync named no liked album");
         }
 
-        // 4. The account's own playlists.
+        // 4. The playlists this account has *liked*, which belong to other
+        //    owners: one request per owner, many kinds each.
+        for (uid, kinds) in &liked_playlists {
+            let kinds = kinds
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+
+            capture(
+                http.get(format!(
+                    "{}users/{uid}/playlists?kinds={kinds}&mixed=false\
+                     &withTracks=false&richTracks=false",
+                    yandex_music::API_PATH
+                )),
+                &format!("liked_playlists_{uid}"),
+                dir,
+            )
+            .await;
+        }
+
+        // 5. The account's own playlists.
         let body = capture(
             http.get(format!(
                 "{}users/{uid}/playlists/list",

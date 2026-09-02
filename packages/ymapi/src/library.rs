@@ -233,6 +233,9 @@ mod tests {
     const LIVE_ARTIST: &str = include_str!("../fixtures/artist.json");
     const LIVE_ALBUMS: &str = include_str!("../fixtures/albums.json");
     const LIVE_PLAYLISTS: &str = include_str!("../fixtures/own_playlists.json");
+    /// A playlist this account *likes* rather than owns, so the answer comes
+    /// from another user's `users/{uid}/playlists?kinds=`.
+    const LIVE_LIKED_PLAYLISTS: &str = include_str!("../fixtures/liked_playlists.json");
 
     fn at(timestamp: &str) -> DateTime<Utc> {
         timestamp.parse().expect("a fixed timestamp parses")
@@ -515,6 +518,34 @@ mod tests {
             assert!(matches!(summary.context, ContextRef::Album { .. }));
             assert!(!summary.title.is_empty());
         }
+    }
+
+    /// A liked playlist belongs to someone else, and the endpoint that answers
+    /// for it is a different one. Pinned separately so the two cannot drift.
+    #[test]
+    fn the_captured_liked_playlist_reduces_to_a_card() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(LIVE_LIKED_PLAYLISTS).expect("the fixture is JSON");
+        let playlists: Vec<Playlist> = serde_json::from_value(body["result"].take())
+            .expect("the vendor's Playlist reads another owner's answer too");
+
+        let summaries: Vec<_> = playlists
+            .iter()
+            .filter_map(PlaylistSummary::from_playlist)
+            .collect();
+
+        assert_eq!(
+            summaries.first().map(|summary| summary.context),
+            Some(ContextRef::Playlist {
+                uid: 2287949645,
+                kind: 1148841
+            }),
+            "a liked playlist opens at its own owner's route, not this account's"
+        );
+        assert_eq!(
+            summaries.first().map(|summary| summary.title.as_str()),
+            Some("Мой 2025")
+        );
     }
 
     #[test]
