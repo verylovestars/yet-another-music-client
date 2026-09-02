@@ -21,6 +21,7 @@ mod search;
 mod search_history;
 mod search_scope;
 mod session;
+mod share;
 mod theme;
 mod track_count;
 
@@ -45,5 +46,6 @@ pub use search_history::{QUERY_SUBTITLE, TRACK_SUBTITLE};
 pub use search_history::{SearchHistory, SearchHistoryEntry, SearchHistoryStore};
 pub use search_scope::SearchScope;
 pub use session::{Account, Identity, Session, SignIn};
+pub use share::liked_playlist_url;
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;

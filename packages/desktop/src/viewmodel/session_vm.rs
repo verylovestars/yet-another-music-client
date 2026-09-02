@@ -79,6 +79,23 @@ impl SessionVm {
         self.session.account().and_then(|a| a.summary().label())
     }
 
+    /// The bound account's login, trimmed, or `None` when there is not one to
+    /// use.
+    ///
+    /// Distinct from [`Self::account_label`], which falls back through the
+    /// display name and exists to be *read*: this one is the account's
+    /// identifier in a public URL, so a display name would compose an address
+    /// that does not resolve. Blank is rejected here rather than at the call
+    /// site because `AccountSummary` documents that the service returns `""`
+    /// for an account that never named itself.
+    pub fn account_login(&self) -> Option<&str> {
+        self.session
+            .account()
+            .and_then(|account| account.summary().login.as_deref())
+            .map(str::trim)
+            .filter(|login| !login.is_empty())
+    }
+
     /// Whether the bound account holds Plus, `false` in every other state.
     ///
     /// The only subscription fact the API supplies: `AccountSummary` carries

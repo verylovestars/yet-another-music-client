@@ -157,6 +157,32 @@ impl Queue {
         true
     }
 
+    /// Put every id in `ids` immediately after the current entry, in order.
+    ///
+    /// The whole-list form of [`Queue::insert_next`], and it exists rather than
+    /// a loop over that one for three reasons: N calls would be N memmoves over
+    /// a queue the size of a library, each would rebuild the `Rc<[String]>`,
+    /// and each inserting at `index + 1` would leave the list *reversed* unless
+    /// the caller tracked an offset. One `Vec::splice` does all of it, keeps
+    /// the order, and copies the list exactly once.
+    ///
+    /// Refused with `false` for an empty queue, for the reason
+    /// [`Queue::insert_next`] gives — there is no current entry for anything to
+    /// be next after — and for an empty input, where there is nothing to insert
+    /// and reporting success would be a lie.
+    pub fn insert_next_all(&mut self, ids: impl IntoIterator<Item = String>) -> bool {
+        let inserted: Vec<String> = ids.into_iter().collect();
+        if self.is_empty() || inserted.is_empty() {
+            return false;
+        }
+
+        let at = self.index + 1;
+        let mut queue = self.ids.to_vec();
+        queue.splice(at..at, inserted);
+        self.ids = Rc::from(queue);
+        true
+    }
+
     /// Move to `index` and hand back the id there.
     pub fn go_to(&mut self, index: usize) -> Option<&str> {
         if index >= self.len() {
@@ -221,6 +247,62 @@ mod tests {
 
         assert!(!queue.insert_next("x".into()));
         assert!(queue.is_empty());
+    }
+
+    /// A whole list goes in behind the current entry **in its own order**, and
+    /// the current entry does not move. Order is the claim: a loop over
+    /// `insert_next` would have put `z` first.
+    #[test]
+    fn an_inserted_list_keeps_its_order_behind_the_current_track() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into(), "c".into()]), 0)
+            .expect("a queue of three starting at the first");
+
+        assert!(queue.insert_next_all(["x".to_string(), "y".to_string(), "z".to_string()]));
+
+        assert_eq!(queue.current_id(), Some("a"));
+        assert_eq!(queue.index(), 0);
+        assert_eq!(queue.upcoming(), ["x", "y", "z", "b", "c"]);
+        assert_eq!(queue.len(), 6);
+    }
+
+    /// The splice follows the index, not the start — the same claim
+    /// `insert_next` makes, and the one an offset-free loop would break.
+    #[test]
+    fn the_list_insertion_follows_the_index_rather_than_the_start() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into(), "c".into()]), 1)
+            .expect("a queue of three starting at the second");
+
+        assert!(queue.insert_next_all(["x".to_string(), "y".to_string()]));
+
+        assert_eq!(queue.current_id(), Some("b"));
+        assert_eq!(queue.upcoming(), ["x", "y", "c"]);
+    }
+
+    /// After the last entry the splice is an ordinary append, and the queue is
+    /// no longer at its end.
+    #[test]
+    fn inserting_a_list_after_the_last_entry_appends() {
+        let mut queue =
+            Queue::new(Rc::from(["a".into(), "b".into()]), 1).expect("a queue at its last entry");
+
+        assert_eq!(queue.next_index(RepeatMode::Off), None);
+        assert!(queue.insert_next_all(["x".to_string(), "y".to_string()]));
+
+        assert_eq!(queue.upcoming(), ["x", "y"]);
+        assert_eq!(queue.next_index(RepeatMode::Off), Some(2));
+    }
+
+    /// An empty queue refuses, and so does an empty list: both would report a
+    /// success that changed nothing.
+    #[test]
+    fn an_empty_queue_or_an_empty_list_refuses_the_insertion() {
+        let mut empty = Queue::default();
+        assert!(!empty.insert_next_all(["x".to_string()]));
+        assert!(empty.is_empty());
+
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into()]), 0).expect("a queue of two");
+        assert!(!queue.insert_next_all(Vec::new()));
+        assert_eq!(queue.upcoming(), ["b"]);
     }
 
     use super::*;
