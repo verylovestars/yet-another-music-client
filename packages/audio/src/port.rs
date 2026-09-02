@@ -20,6 +20,13 @@ pub struct PlayRequest {
     /// A hard stop. The played source is truncated here, so the bound holds
     /// whether or not anything is watching the position.
     pub end_bound: Option<Duration>,
+    /// Start this request *over* what is already playing, fading the new
+    /// source in and the old one out across this length. `None` is a cut: the
+    /// old source is dropped before the new one starts.
+    ///
+    /// An attribute of the request rather than a second method, so a test
+    /// double that records requests records this with no extra machinery.
+    pub crossfade: Option<Duration>,
 }
 
 /// Why a track stopped.

@@ -24,6 +24,7 @@ fn a_remote_mp3_plays_and_the_position_advances() {
             byte_len: None,
             mime_hint: Some("mp3".to_string()),
             end_bound: None,
+            crossfade: None,
         })
         .expect("an output device opens");
 
@@ -66,6 +67,7 @@ fn an_end_bound_stops_the_audio_and_reports_why() {
             byte_len: None,
             mime_hint: Some("mp3".to_string()),
             end_bound: Some(Duration::from_secs(3)),
+            crossfade: None,
         })
         .expect("an output device opens");
 
@@ -105,6 +107,7 @@ fn an_unreachable_url_faults_instead_of_panicking() {
             byte_len: None,
             mime_hint: None,
             end_bound: None,
+            crossfade: None,
         })
         .expect("an output device opens");
 

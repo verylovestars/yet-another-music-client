@@ -10,6 +10,7 @@
 //! its own tests demonstrate.
 
 mod collection;
+mod crossfade;
 mod duration;
 mod entity_play;
 mod genre;
@@ -40,8 +41,10 @@ mod shuffle;
 mod theme;
 mod track_count;
 mod track_id_set;
+mod window_policy;
 
 pub use collection::CollectionTab;
+pub use crossfade::{CROSSFADE, crossfade_due};
 pub use duration::{duration_line, liked_total};
 pub use entity_play::EntityPlay;
 pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
@@ -73,3 +76,4 @@ pub use shuffle::{seed_from_clock, shuffled};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;
 pub use track_id_set::{RemovedId, TrackIdSet};
+pub use window_policy::{AfterLastWindow, after_last_window};

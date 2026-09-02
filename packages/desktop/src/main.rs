@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use audio::{AudioEngine, RodioEngine};
 use gpui::{
-    AppContext, Application, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, Styled, Subscription, Window, WindowAppearance,
-    WindowBounds, WindowOptions, actions, div, px, size,
+    App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Window, WindowBounds,
+    WindowOptions, actions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 
@@ -14,7 +14,7 @@ use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 use cover::{CoverCache, LiveCoverSource};
 
 use features::{AccountMenu, Player};
-use model::{Appearance, PreferencesStore, Route};
+use model::{AfterLastWindow, Appearance, PreferencesStore, Route, after_last_window};
 use viewmodel::{
     AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveEntities, LiveGenres,
     LiveLibrary, LiveLikes, LivePlaylistCreate, PlayerVm, PlaylistCreateVm, PreferencesVm,
@@ -46,6 +46,15 @@ actions!(
 fn main() {
     let app = Application::new().with_assets(Assets);
 
+    // A Dock click on a running app with no window. GPUI fires this only when
+    // no window is visible, so a windowed app is untouched. The ViewModels are
+    // still in the global, so the new window shows what is playing.
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_main_window(cx);
+        }
+    });
+
     app.run(|cx| {
         gpui_component::init(cx);
         cx.activate(true);
@@ -66,21 +75,181 @@ fn main() {
             KeyBinding::new("ctrl-k", OpenSearch, Some(KEY_CONTEXT)),
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
-        let options = WindowOptions {
-            titlebar: Some(TitleBar::title_bar_options()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(760.), px(520.))),
-            ..Default::default()
-        };
+        // Before the window, and once: the graph outlives every window so the
+        // sound can, and a second window must find the same graph.
+        let services = services(cx);
+        cx.set_global(services);
 
-        cx.open_window(options, |window, cx| {
-            window.set_window_title("Music");
-            let layout = cx.new(|cx| AppLayout::new(window, cx));
-            cx.new(|cx| Root::new(layout, window, cx))
-        })
-        .expect("failed to open window");
+        open_main_window(cx);
     });
+}
+
+/// The ViewModel graph, built once per process and held by the `App`.
+///
+/// Held here rather than by the window's root view so that closing the window
+/// does not drop the player and, with it, the engine and the sound. Six of
+/// these were already reachable through their own globals; the four that were
+/// not — the app, the collection, the player and the liked library — died with
+/// `AppLayout`, which is why "close the window" used to mean "stop the music
+/// and keep a silent process in the Dock".
+struct Services {
+    app: Entity<AppVm>,
+    collection: Entity<CollectionVm>,
+    player: Entity<PlayerVm>,
+    liked: Entity<LikedVm>,
+    theme: Entity<ThemeVm>,
+    library: Entity<LibraryVm>,
+    /// Quits a windowless process when the sound stops. Retained: dropping
+    /// the subscription silently stops delivery.
+    _player_watch: Subscription,
+    /// Asks the close rule when the last window goes. Retained for the same
+    /// reason.
+    _window_watch: Subscription,
+}
+
+impl Global for Services {}
+
+/// Build the graph. Called once, before the first window.
+fn services(cx: &mut App) -> Services {
+    let app = cx.new(|_| AppVm::new());
+    let collection = cx.new(|_| CollectionVm::new(Rc::new(LiveEntities)));
+    // One engine per run, injected rather than global: it is not observable
+    // state, and a global would be reachable from surfaces that have no
+    // business making sound. The output device is not opened here — the
+    // engine opens it when the first track is activated, so a machine with
+    // no working audio still starts, renders and navigates.
+    let engine: Arc<dyn AudioEngine> = Arc::new(RodioEngine::new());
+    let player = cx.new(|_| PlayerVm::new(engine, Rc::new(LiveBackend)));
+    // One liked library for the whole app. Collection no longer holds it:
+    // the `Треки` tab is gone, and the Overview's card reads the liked
+    // *ids* from `LikesVm` and previews six of them itself.
+    let liked = cx.new(|_| LikedVm::new(player.clone(), Rc::new(LiveGenres)));
+    let session = cx.new(|_| SessionVm::new());
+
+    // Read before the window paints, so the stored mode is in effect on the
+    // first frame rather than one repaint later.
+    let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::new()));
+    PreferencesVm::set_global(preferences.clone(), cx);
+    let stored_mode = preferences.read(cx).preferences().theme_mode;
+
+    // There is no window yet to ask, so the system appearance starts as a
+    // guess; `AppLayout::new` corrects it from the window before the first
+    // frame, through the same command the appearance observer uses.
+    let theme = cx.new(|cx| ThemeVm::new(Appearance::Light, cx));
+    // Through the command, not by construction: `ThemeVm` owns the mode and
+    // the palette it resolves to, and this is the same call the Settings
+    // segmented control makes. A stored `Системная` is already the starting
+    // mode, so the command returns without publishing anything.
+    theme.update(cx, |theme, cx| theme.set_mode(stored_mode, cx));
+    ThemeVm::set_global(theme.clone(), cx);
+
+    // Long-lived and read by four unrelated surfaces, so it is discoverable
+    // through a global that *wraps* the entity. Globals are not
+    // auto-tracked; entities are, so the wrapping is what keeps a read in
+    // `render` working as a subscription.
+    SessionVm::set_global(session.clone(), cx);
+
+    // The app opens anonymous and paints immediately. Restoring a stored
+    // token happens behind the first frame and never blocks it.
+    session.update(cx, |session, cx| session.restore(cx));
+
+    // After the global is installed, because the watch reads it. Signing out
+    // stops the sound; an anonymous session is still allowed to play the
+    // previews the service grants it.
+    player.update(cx, |player, cx| player.watch_session(cx));
+
+    // The one answer to "is this track id liked", read by Collection's
+    // rows, the search results and the player bar. A global for the same
+    // reason the session is one: three unrelated surfaces need it and none
+    // of them owns it. Installed before the watch is armed, because the
+    // watch reads the session global and loads through this entity.
+    let likes = cx.new(|_| LikesVm::new(Rc::new(LiveLikes)));
+    LikesVm::set_global(likes.clone(), cx);
+    likes.update(cx, |likes, cx| likes.watch_session(cx));
+
+    // The one answer to "what is in this account's collection", read by
+    // every Collection tab and the Overview shelves. A global beside the
+    // liked set and for the same reason, and armed the same way: the watch
+    // reads the session global, so it is installed after it.
+    let library = cx.new(|_| LibraryVm::new(Rc::new(LiveLibrary)));
+    LibraryVm::set_global(library.clone(), cx);
+    library.update(cx, |library, cx| library.watch_session(cx));
+
+    // Creating a playlist. A global because two surfaces reach the command —
+    // the `Плейлисты` grid's Create card and, when
+    // `collection-overview-tab` places one, the Overview's shelf — and
+    // neither owns the other. It writes through `LibraryVm`'s global, so it
+    // is installed after it.
+    let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
+    PlaylistCreateVm::set_global(playlist_create.clone(), cx);
+    playlist_create.update(cx, |create, cx| create.watch_session(cx));
+
+    // Both watches ask the same rule. The player one fires on every notify,
+    // which is cheap and covers the queue ending, a fault and a sign-out;
+    // the window one is the moment the rule was written for.
+    let player_watch = cx.observe(&player, |_, cx| settle_windowless(cx));
+    let window_watch = cx.on_window_closed(settle_windowless);
+
+    Services {
+        app,
+        collection,
+        player,
+        liked,
+        theme,
+        library,
+        _player_watch: player_watch,
+        _window_watch: window_watch,
+    }
+}
+
+/// Quit, or keep the process for the sound, once no window is open.
+///
+/// A no-op while a window exists. The decision itself is
+/// [`model::after_last_window`], a pure rule of the `"Продолжать в фоне"`
+/// preference and the player's state; this only reads the two and acts.
+fn settle_windowless(cx: &mut App) {
+    if !cx.windows().is_empty() {
+        return;
+    }
+
+    // `try_global`: the player watch is armed inside `services`, a moment
+    // before the global exists, and a notify in that gap must not panic.
+    let Some(player) = cx
+        .try_global::<Services>()
+        .map(|services| services.player.clone())
+    else {
+        return;
+    };
+    let play_state = player.read(cx).play_state();
+    let background = PreferencesVm::global(cx)
+        .read(cx)
+        .preferences()
+        .background_playback;
+
+    if after_last_window(background, play_state) == AfterLastWindow::Quit {
+        cx.quit();
+    }
+}
+
+/// Open the one window, on the graph the global holds.
+///
+/// Shared by launch and by a Dock reopen, so a reopened window is built the
+/// way the first one was.
+fn open_main_window(cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+    let options = WindowOptions {
+        titlebar: Some(TitleBar::title_bar_options()),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(760.), px(520.))),
+        ..Default::default()
+    };
+
+    cx.open_window(options, |window, cx| {
+        window.set_window_title("Music");
+        let layout = cx.new(|cx| AppLayout::new(window, cx));
+        cx.new(|cx| Root::new(layout, window, cx))
+    })
+    .expect("failed to open window");
 }
 
 /// The shell shared by every route: navbar rail, route outlet, player bar.
@@ -134,37 +303,24 @@ struct AppLayout {
 
 impl AppLayout {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let app_vm = cx.new(|_| AppVm::new());
-        let collection_vm = cx.new(|_| CollectionVm::new(Rc::new(LiveEntities)));
-        // One engine per run, injected rather than global: it is not observable
-        // state, and a global would be reachable from surfaces that have no
-        // business making sound. The output device is not opened here — the
-        // engine opens it when the first track is activated, so a machine with
-        // no working audio still starts, renders and navigates.
-        let engine: Arc<dyn AudioEngine> = Arc::new(RodioEngine::new());
-        let player_vm = cx.new(|_| PlayerVm::new(engine, Rc::new(LiveBackend)));
-        // One liked library for the whole app. Collection no longer holds it:
-        // the `Треки` tab is gone, and the Overview's card reads the liked
-        // *ids* from `LikesVm` and previews six of them itself.
-        let liked_vm = cx.new(|_| LikedVm::new(player_vm.clone(), Rc::new(LiveGenres)));
-        let session = cx.new(|_| SessionVm::new());
-
-        // Read before the window paints, so the stored mode is in effect on the
-        // first frame rather than one repaint later.
-        let preferences = cx.new(|_| PreferencesVm::new(PreferencesStore::new()));
-        PreferencesVm::set_global(preferences.clone(), cx);
-        let stored_mode = preferences.read(cx).preferences().theme_mode;
+        // Views only. The ViewModels were built before any window and live in
+        // the global, so a second window — after a close with the music kept —
+        // renders the same state the first one did.
+        let services = cx.global::<Services>();
+        let app_vm = services.app.clone();
+        let collection_vm = services.collection.clone();
+        let player_vm = services.player.clone();
+        let liked_vm = services.liked.clone();
+        let theme = services.theme.clone();
+        let library = services.library.clone();
 
         // Resolved from the window before the first frame, so a dark system
-        // never gets one light frame first.
-        let system = appearance_of(window.appearance());
-        let theme = cx.new(|cx| ThemeVm::new(system, cx));
-        // Through the command, not by construction: `ThemeVm` owns the mode and
-        // the palette it resolves to, and this is the same call the Settings
-        // segmented control makes. A stored `Системная` is already the starting
-        // mode, so the command returns without publishing anything.
-        theme.update(cx, |theme, cx| theme.set_mode(stored_mode, cx));
-        ThemeVm::set_global(theme.clone(), cx);
+        // never gets one light frame first. The same command the observer
+        // below forwards to, because it is the same event: the app has just
+        // learnt what the system looks like.
+        theme.update(cx, |theme, cx| {
+            theme.system_appearance_changed(window.appearance(), cx)
+        });
 
         // The observation runs whatever the mode is, so the ViewModel always
         // holds a current system appearance and a later switch to Системная
@@ -175,47 +331,6 @@ impl AppLayout {
                 theme.system_appearance_changed(appearance, cx)
             });
         });
-
-        // Long-lived and read by four unrelated surfaces, so it is discoverable
-        // through a global that *wraps* the entity. Globals are not
-        // auto-tracked; entities are, so the wrapping is what keeps a read in
-        // `render` working as a subscription.
-        SessionVm::set_global(session.clone(), cx);
-
-        // The app opens anonymous and paints immediately. Restoring a stored
-        // token happens behind the first frame and never blocks it.
-        session.update(cx, |session, cx| session.restore(cx));
-
-        // After the global is installed, because the watch reads it. Signing out
-        // stops the sound; an anonymous session is still allowed to play the
-        // previews the service grants it.
-        player_vm.update(cx, |player, cx| player.watch_session(cx));
-
-        // The one answer to "is this track id liked", read by Collection's
-        // rows, the search results and the player bar. A global for the same
-        // reason the session is one: three unrelated surfaces need it and none
-        // of them owns it. Installed before the watch is armed, because the
-        // watch reads the session global and loads through this entity.
-        let likes = cx.new(|_| LikesVm::new(Rc::new(LiveLikes)));
-        LikesVm::set_global(likes.clone(), cx);
-        likes.update(cx, |likes, cx| likes.watch_session(cx));
-
-        // The one answer to "what is in this account's collection", read by
-        // every Collection tab and the Overview shelves. A global beside the
-        // liked set and for the same reason, and armed the same way: the watch
-        // reads the session global, so it is installed after it.
-        let library = cx.new(|_| LibraryVm::new(Rc::new(LiveLibrary)));
-        LibraryVm::set_global(library.clone(), cx);
-        library.update(cx, |library, cx| library.watch_session(cx));
-
-        // Creating a playlist. A global because two surfaces reach the command —
-        // the `Плейлисты` grid's Create card and, when
-        // `collection-overview-tab` places one, the Overview's shelf — and
-        // neither owns the other. It writes through `LibraryVm`'s global, so it
-        // is installed after it.
-        let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
-        PlaylistCreateVm::set_global(playlist_create.clone(), cx);
-        playlist_create.update(cx, |create, cx| create.watch_session(cx));
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would
@@ -487,15 +602,6 @@ impl Render for AppLayout {
                     .h(theme::PLAYER_BAR_HEIGHT)
                     .child(self.player.clone()),
             )
-    }
-}
-
-/// The plain appearance behind a window appearance. The vibrancy variants
-/// describe a translucent material this app does not use.
-fn appearance_of(appearance: WindowAppearance) -> Appearance {
-    match appearance {
-        WindowAppearance::Light | WindowAppearance::VibrantLight => Appearance::Light,
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
     }
 }
 
