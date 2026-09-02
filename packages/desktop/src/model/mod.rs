@@ -3,10 +3,16 @@
 //! Nothing in this module may import `gpui` or `gpui_component`. That rule is
 //! what makes the types here constructible in an ordinary `cargo test` with no
 //! `App`, `Window` or `Context` — see the tests beside each type.
+//!
+//! [`grid`] is the one exception, and it takes `gpui::Pixels` alone: a `Copy`
+//! newtype over `f32` with no runtime behind it. The property the rule exists
+//! for — a plain `cargo test` with no `App`, `Window` or `Context` — is what
+//! its own tests demonstrate.
 
 mod collection;
 mod duration;
 mod genre;
+mod grid;
 mod home;
 mod library;
 // The published interface of `collection-sync-library`, which ships no view: the
@@ -35,6 +41,7 @@ mod track_count;
 pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
 pub use genre::{GENRE_CHIP_CAP, GenreChip, genre_chips};
+pub use grid::{columns, rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};

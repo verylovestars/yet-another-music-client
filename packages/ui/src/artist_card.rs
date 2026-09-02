@@ -157,6 +157,13 @@ impl RenderOnce for ArtistCard {
                     // `design.md` decision 8 carries it here.
                     .w(self.width)
                     .min_w_0()
+                    // The line the declared card height was computed from. The
+                    // font's own 12 × 1.35 is 16.2, and a fractional line under
+                    // an integer row height is a windowed grid that drifts a
+                    // fifth of a pixel per row; stating it is what makes
+                    // [`ARTIST_CARD_HEIGHT`] a description of this element
+                    // rather than an estimate of it.
+                    .h(NAME_LINE)
                     .overflow_hidden()
                     .text_center()
                     // 12/500: `TEXT_SMALL`'s size at `TEXT_BODY_STRONG`'s
