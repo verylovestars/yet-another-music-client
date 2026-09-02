@@ -152,7 +152,7 @@ mod tests {
     /// Named for what it checks and no more: it cannot see *which* closure ended
     /// up on which item, because an item's action is only reachable through a
     /// click. That half is pinned where a click exists —
-    /// `headless::a_card_menu_item_runs_the_action_it_was_given`.
+    /// `headless::track_rows::a_card_menu_item_runs_the_action_it_was_given`.
     #[test]
     fn building_the_menu_runs_none_of_it() {
         let ran = Rc::new(Cell::new(false));

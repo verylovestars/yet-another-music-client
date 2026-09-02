@@ -84,7 +84,7 @@
       `.id("liked-shuffle")` selector. Both `// TODO(player-shuffle)` markers are gone, as are the
       two `#[cfg_attr(not(test), allow(dead_code))]` the shuffle change left on `Queue::shuffled` and
       `PlayerVm::play_queue_shuffled` — this is the first surface that calls them. §4.2's shuffle
-      half is closed with it, and `headless::liked_shuffle_queues_exactly_the_visible_rows` pins that
+      half is closed with it, and `headless::liked::liked_shuffle_queues_exactly_the_visible_rows` pins that
       Shuffle queues exactly the ids `Слушать` would.
 
 ## 5b. Notes on §5's verification
@@ -93,7 +93,7 @@ Tasks 5.1–5.3 and 5.5 name a running app as their check. The app was not run f
 each was verified as far as it can be without a display: `cargo clippy --workspace --all-targets`
 and `cargo test --workspace` are green; the declared header height, the memoised size vector and the
 window bound are asserted by `views::liked::tests` and by
-`headless::the_liked_screen_renders_in_every_state`; the queue commands, the filter's one-way flow,
+`headless::liked::the_liked_screen_renders_in_every_state`; the queue commands, the filter's one-way flow,
 the arrival clear and the scroll-reset split by the five `headless` tests added beside them. The
 purely visual claims — the hero against `Jl2FO`, hover affordances, one wheel notch per notch — are
 the ones §6.2–§6.5 still hold open.
