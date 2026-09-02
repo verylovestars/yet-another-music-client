@@ -4,7 +4,7 @@ use std::sync::Arc;
 use audio::{AudioEngine, RodioEngine};
 use gpui::{
     AppContext, Application, Bounds, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Render, Styled, Subscription, Window, WindowAppearance,
+    KeyBinding, ParentElement, Pixels, Render, Styled, Subscription, Window, WindowAppearance,
     WindowBounds, WindowOptions, actions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
@@ -17,7 +17,8 @@ use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
     AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveGenres, LiveLibrary,
-    LiveLikes, PlayerVm, PreferencesVm, RouteChanged, SessionVm, ThemeVm,
+    LiveLikes, LivePlaylistCreate, PlayerVm, PlaylistCreateVm, PreferencesVm, RouteChanged,
+    SessionVm, ThemeVm,
 };
 use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
@@ -33,6 +34,29 @@ mod windowed;
 
 /// The key context the shell dispatches its own chords in.
 const KEY_CONTEXT: &str = "Music";
+
+/// Everything between the window's edges and a route body's own content box.
+///
+/// A windowed grid has to decide its column count *before* it builds a row, and
+/// GPUI hands an element no width until layout has already run — so the count is
+/// derived from the window's width minus this, rather than measured. Stated here
+/// because every term of it is this file's: nothing below the shell can see the
+/// rail, the outlet's border or the shell's own padding.
+///
+/// The terms, in order across the window:
+///
+/// * the shell's left padding, `SPACE_XS` (7);
+/// * the navbar rail, [`theme::NAVBAR_WIDTH`] (72);
+/// * the gap between the rail and the outlet, `SPACE_S` (10);
+/// * the outlet's own hairline border, 1 on each side (2);
+/// * the body's horizontal padding, `ui::BODY_PADDING_X` on each side (42);
+/// * the shell's right padding, `SPACE_S` (10).
+///
+/// An over-estimate would waste a column; an under-estimate would overflow one.
+/// It is exact, and the test beside it pins it against the constants it is the
+/// sum of, so a change to any of them is a failing test rather than a grid that
+/// is one card too wide.
+pub const SHELL_CHROME_WIDTH: Pixels = px(143.);
 
 actions!(
     music,
@@ -206,6 +230,14 @@ impl AppLayout {
         let library = cx.new(|_| LibraryVm::new(Rc::new(LiveLibrary)));
         LibraryVm::set_global(library.clone(), cx);
         library.update(cx, |library, cx| library.watch_session(cx));
+
+        // Creating a playlist. A global because two surfaces reach the command —
+        // the `Плейлисты` grid's Create card and, when
+        // `collection-overview-tab` places one, the Overview's shelf — and
+        // neither owns the other. It writes through `LibraryVm`'s global, so it
+        // is installed after it.
+        let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
+        PlaylistCreateVm::set_global(playlist_create, cx);
 
         // One cache per run, injected rather than global, for the same reason
         // the audio engine is: it is not observable state, and a global would

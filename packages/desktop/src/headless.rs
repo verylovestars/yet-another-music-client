@@ -34,10 +34,10 @@ use crate::model::{
     track_count,
 };
 use crate::viewmodel::{
-    ARTIST_CHUNK, AppVm, CollectionVm, GenresBackend, HomeVm, LibraryBackend, LibraryChanged,
-    LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm, LikesBackend, LikesVm,
-    PlayerBackend, PlayerVm, PreferencesVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm,
-    ThemeVm, UNLIKE_FAILED,
+    ARTIST_CHUNK, AppVm, CREATE_FAILED, CollectionVm, GenresBackend, HomeVm, LibraryBackend,
+    LibraryChanged, LibraryPart, LibraryVm, LikeChanged, LikeRefused, LikedVm, LikesBackend,
+    LikesVm, PlayerBackend, PlayerVm, PlaylistCreateBackend, PlaylistCreateVm, PreferencesVm,
+    SearchBackend, SearchHistoryVm, SearchVm, SessionVm, ThemeVm, UNLIKE_FAILED,
 };
 use crate::views::{
     AccountAction, Collection, Home, Liked, Playlist, QualityControl, Search, account_row,
@@ -11215,5 +11215,279 @@ async fn resolving_a_token_that_clear_already_dropped_does_nothing(cx: &mut Test
             library.created_playlists().is_empty(),
             "a response for the previous account drew a card"
         );
+    });
+}
+
+/// The chrome width is a sum, not a guess. Pinned against the constants it is
+/// the sum of, so moving any of them is a failing test rather than a grid one
+/// card too wide.
+#[gpui::test]
+async fn the_shell_chrome_width_is_the_sum_of_its_parts(_cx: &mut TestAppContext) {
+    let expected = ui::theme::SPACE_XS         // the shell's left padding
+        + ui::theme::NAVBAR_WIDTH              // the rail
+        + ui::theme::SPACE_S                   // rail to outlet
+        + gpui::px(2.)                         // the outlet's hairline border
+        + ui::BODY_PADDING_X * 2.              // the body's own padding
+        + ui::theme::SPACE_S; // the shell's right padding
+
+    assert_eq!(crate::SHELL_CHROME_WIDTH, expected);
+}
+
+/// A creation whose answer the test decides, and whose timing it controls.
+///
+/// A seam rather than the live client, and emphatically so: this is the app's
+/// first write, and a suite that reached the service would leave real playlists
+/// on a real account behind.
+struct FakeCreate {
+    /// Titles asked for, in order — the "exactly one request" assertion.
+    asked: RefCell<Vec<String>>,
+    refuse: Cell<bool>,
+    delay: Cell<Option<Duration>>,
+    executor: BackgroundExecutor,
+}
+
+impl FakeCreate {
+    fn new(executor: BackgroundExecutor) -> Rc<Self> {
+        Rc::new(Self {
+            asked: RefCell::new(Vec::new()),
+            refuse: Cell::new(false),
+            delay: Cell::new(None),
+            executor,
+        })
+    }
+}
+
+impl PlaylistCreateBackend for FakeCreate {
+    fn create(
+        &self,
+        _token: AccessToken,
+        title: String,
+    ) -> Pin<Box<dyn Future<Output = Result<PlaylistSummary, ApiError>>>> {
+        self.asked.borrow_mut().push(title.clone());
+
+        let refuse = self.refuse.get();
+        let delay = self.delay.get();
+        let executor = self.executor.clone();
+
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                executor.timer(delay).await;
+            }
+
+            if refuse {
+                return Err(ApiError::Service("refused".to_string()));
+            }
+
+            Ok(PlaylistSummary {
+                context: ContextRef::Playlist { uid: 7, kind: 1010 },
+                title,
+                cover_uri: None,
+                owner_name: None,
+                track_count: Some(0),
+            })
+        })
+    }
+}
+
+/// `LibraryVm` and `PlaylistCreateVm` wired together over fakes, with both
+/// globals installed — the create command reaches the library through the
+/// global, so the test has to install it the way the shell does.
+fn create_vm(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<PlaylistCreateVm>,
+    Entity<LibraryVm>,
+    Entity<SessionVm>,
+    Rc<FakeCreate>,
+) {
+    let (library, session, backend) = library_vm(cx);
+    backend.answer_with(&[], &[]);
+
+    let executor = cx.executor();
+    let create_backend = FakeCreate::new(executor);
+    let create = cx.update(|cx| {
+        let create = cx.new(|_| PlaylistCreateVm::new(create_backend.clone()));
+        PlaylistCreateVm::set_global(create.clone(), cx);
+        create
+    });
+
+    sign_in(&session, cx);
+    cx.run_until_parked();
+
+    (create, library, session, create_backend)
+}
+
+/// The provisional card is on screen in the same frame the dialog closes, and
+/// the success replaces it in place.
+#[gpui::test]
+async fn a_confirmed_title_becomes_a_card_before_the_service_answers(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+    backend.delay.set(Some(Duration::from_millis(50)));
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            assert!(create.open(cx));
+            // Surrounding whitespace is not part of the name.
+            create.create("  Вечер  ", cx);
+        });
+    });
+
+    // Before the answer: the dialog is closed and the card is already there.
+    create.read_with(cx, |create, _| {
+        assert!(
+            !create.is_open(),
+            "the dialog did not close with the confirm"
+        );
+        assert_eq!(create.notice(), None);
+    });
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 1);
+        assert_eq!(cells[0].title(), "Вечер", "the title was not trimmed");
+        assert!(cells[0].is_provisional());
+        assert!(
+            cells[0].context().is_none(),
+            "a card with no identity must not be activatable"
+        );
+    });
+
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+
+    assert_eq!(
+        backend.asked.borrow().as_slice(),
+        &["Вечер".to_string()],
+        "exactly one request, carrying the trimmed title"
+    );
+    library.read_with(cx, |library, _| {
+        let cells = library.created_playlists();
+
+        assert_eq!(cells.len(), 1, "the grid reordered around the settled card");
+        assert!(!cells[0].is_provisional());
+        assert!(
+            cells[0].context().is_some(),
+            "it did not become activatable"
+        );
+    });
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), None);
+        assert_eq!(
+            create.kept_title(),
+            "",
+            "the next opening of the dialog must start empty after a success"
+        );
+    });
+}
+
+/// A failure removes the card, states one line, and keeps the typed title so a
+/// retry does not require retyping it.
+#[gpui::test]
+async fn a_failed_creation_removes_the_card_and_keeps_the_title(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+    backend.refuse.set(true);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("Вечер", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    library.read_with(cx, |library, _| {
+        assert!(
+            library.created_playlists().is_empty(),
+            "a playlist that does not exist was left on screen"
+        );
+    });
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), Some(CREATE_FAILED));
+        assert_eq!(
+            create.kept_title(),
+            "Вечер",
+            "the typed title did not survive for the retry"
+        );
+    });
+
+    // Nothing retries by itself.
+    assert_eq!(backend.asked.borrow().len(), 1);
+
+    // And a retry that succeeds clears the line and the kept title.
+    backend.refuse.set(false);
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("Вечер", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    create.read_with(cx, |create, _| {
+        assert_eq!(create.notice(), None, "the line outlived the failure");
+        assert_eq!(create.kept_title(), "");
+    });
+    assert_eq!(backend.asked.borrow().len(), 2);
+}
+
+/// A blank title issues nothing and reports nothing: the user has not finished,
+/// rather than done something wrong. This is the keyboard path — the confirm
+/// action is not drawn at all in this state.
+#[gpui::test]
+async fn a_blank_title_issues_no_request_and_reports_no_failure(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.create("   ", cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(backend.asked.borrow().is_empty(), "a blank title was sent");
+    create.read_with(cx, |create, _| {
+        assert!(create.is_open(), "the dialog closed on a blank confirm");
+        assert_eq!(create.notice(), None, "a failure was reported");
+    });
+    library.read_with(cx, |library, _| {
+        assert!(library.created_playlists().is_empty());
+    });
+}
+
+/// At most one dialog, and a second activation does not disturb the first.
+#[gpui::test]
+async fn a_second_activation_opens_no_second_dialog(cx: &mut TestAppContext) {
+    let (create, _library, _session, _backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            assert!(create.open(cx), "the first activation did not open one");
+            assert!(
+                !create.open(cx),
+                "a second activation opened a second dialog"
+            );
+        });
+    });
+}
+
+/// Cancelling issues nothing and leaves no card behind. Every way out is the
+/// same way out, so there is one command for all three.
+#[gpui::test]
+async fn cancelling_creates_nothing(cx: &mut TestAppContext) {
+    let (create, library, _session, backend) = create_vm(cx);
+
+    cx.update(|cx| {
+        create.update(cx, |create, cx| {
+            create.open(cx);
+            create.cancel(cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert!(backend.asked.borrow().is_empty());
+    create.read_with(cx, |create, _| assert!(!create.is_open()));
+    library.read_with(cx, |library, _| {
+        assert!(library.created_playlists().is_empty());
     });
 }
