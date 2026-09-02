@@ -16,10 +16,10 @@ use cover::{CoverCache, LiveCoverSource};
 use features::{AccountMenu, Player};
 use model::{Appearance, PreferencesStore, Route};
 use viewmodel::{
-    AppVm, CollectionVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm, RouteChanged,
-    SessionVm, ThemeVm,
+    AppVm, CollectionVm, LikedVm, LikesVm, LiveBackend, LiveLikes, PlayerVm, PreferencesVm,
+    RouteChanged, SessionVm, ThemeVm,
 };
-use views::{Collection, Home, Playlist, Search, Settings};
+use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
 mod copy;
 mod cover;
@@ -95,6 +95,12 @@ struct AppLayout {
     /// than leaking an entity per visit.
     playlist: Entity<Playlist>,
     collection: Entity<Collection>,
+    /// The account's liked tracks. Built once, like every other route's view.
+    ///
+    /// It renders from the **one** `LikedVm` the shell builds, which the `Треки`
+    /// tab reads too until `collection-overview-tab` removes it: two instances
+    /// would hydrate the same ids twice and disagree after an unlike.
+    liked: Entity<Liked>,
     search: Entity<Search>,
     settings: Entity<Settings>,
     player: Entity<Player>,
@@ -135,6 +141,10 @@ impl AppLayout {
         // no working audio still starts, renders and navigates.
         let engine: Arc<dyn AudioEngine> = Arc::new(RodioEngine::new());
         let player_vm = cx.new(|_| PlayerVm::new(engine, Rc::new(LiveBackend)));
+        // One liked library for the whole app, handed by handle to the Liked
+        // screen and — until `collection-overview-tab` removes the tab — to
+        // Collection as well.
+        let liked_vm = cx.new(|_| LikedVm::new(player_vm.clone()));
         let session = cx.new(|_| SessionVm::new());
 
         // Read before the window paints, so the stored mode is in effect on the
@@ -216,6 +226,17 @@ impl AppLayout {
                         .update(cx, |playlist, cx| playlist.open(context, window, cx));
                 }
 
+                // The Liked route carries no identity, so arrival is all there
+                // is to tell the screen. The load is idempotent about the ids —
+                // `LikesVm::ensure_loaded` answers a second arrival from the set
+                // it already holds — and the field is cleared with it, so a
+                // query left over from a previous visit does not hide most of
+                // the library.
+                if *route == Route::Liked {
+                    this.liked
+                        .update(cx, |liked, cx| liked.arrive(window, cx));
+                }
+
                 if *route == Route::Search {
                     this.search
                         .update(cx, |search, cx| search.focus(window, cx));
@@ -240,7 +261,17 @@ impl AppLayout {
             home: cx.new(|cx| Home::new(app_vm.clone(), player_vm.clone(), cx)),
             playlist: cx.new(|cx| Playlist::new(app_vm.clone(), player_vm.clone(), window, cx)),
             collection: cx.new(|cx| {
-                Collection::new(collection_vm, player_vm.clone(), app_vm.clone(), window, cx)
+                Collection::new(
+                    collection_vm,
+                    liked_vm.clone(),
+                    player_vm.clone(),
+                    app_vm.clone(),
+                    window,
+                    cx,
+                )
+            }),
+            liked: cx.new(|cx| {
+                Liked::new(liked_vm, player_vm.clone(), app_vm.clone(), window, cx)
             }),
             search: cx.new(|cx| Search::new(player_vm.clone(), window, cx)),
             settings: cx.new(|_| Settings::new()),
@@ -287,6 +318,7 @@ impl AppLayout {
             Route::Collection => self.collection.clone().into_any_element(),
             Route::Settings => self.settings.clone().into_any_element(),
             Route::Context(_) => self.playlist.clone().into_any_element(),
+            Route::Liked => self.liked.clone().into_any_element(),
         };
 
         div()
@@ -313,7 +345,7 @@ impl AppLayout {
 /// lit.
 fn navbar_id(route: Route) -> &'static str {
     match route {
-        Route::Home | Route::Context(_) => "home",
+        Route::Home | Route::Context(_) | Route::Liked => "home",
         Route::Search => "search",
         Route::Collection => "collection",
         Route::Settings => "settings",
@@ -323,7 +355,7 @@ fn navbar_id(route: Route) -> &'static str {
 /// The design's rail glyphs (§2).
 fn navbar_icon(route: Route) -> AppIcon {
     match route {
-        Route::Home | Route::Context(_) => AppIcon::House,
+        Route::Home | Route::Context(_) | Route::Liked => AppIcon::House,
         Route::Search => AppIcon::Search,
         Route::Collection => AppIcon::Heart,
         Route::Settings => AppIcon::Settings,

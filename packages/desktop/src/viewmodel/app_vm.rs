@@ -130,6 +130,43 @@ mod tests {
         });
     }
 
+    /// The Liked screen is the second non-rail route, and it needs **no change
+    /// to `AppVm`**: the origin machinery `Route::Context` already uses answers
+    /// every question about it. This test is what pins that — a future edit that
+    /// special-cased Liked here would have to delete it.
+    #[gpui::test]
+    fn liked_returns_to_the_destination_it_was_opened_from(cx: &mut TestAppContext) {
+        let app = cx.update(|cx| cx.new(|_| AppVm::new()));
+
+        cx.update(|cx| {
+            app.update(cx, |app: &mut AppVm, cx| {
+                app.navigate(Route::Collection, cx);
+                app.navigate(Route::Liked, cx);
+            });
+        });
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), Route::Liked);
+            assert_eq!(
+                app.rail_route(),
+                Route::Collection,
+                "the rail must light the destination the Liked screen was opened from"
+            );
+            assert_eq!(
+                app.rail_route().title(),
+                "Коллекция",
+                "the crumb must name where back goes"
+            );
+        });
+
+        cx.update(|cx| app.update(cx, |app: &mut AppVm, cx| app.back(cx)));
+
+        app.read_with(cx, |app: &AppVm, _| {
+            assert_eq!(app.route(), Route::Collection);
+            assert_eq!(app.rail_route(), Route::Collection);
+        });
+    }
+
     /// One detail route to another leaves the origin alone: the first playlist
     /// was never a place the rail could show, so "back" must not land on it.
     #[gpui::test]
@@ -165,6 +202,7 @@ mod tests {
             Route::Settings,
             PLAYLIST,
             ALBUM,
+            Route::Liked,
         ] {
             cx.update(|cx| app.update(cx, |app: &mut AppVm, cx| app.navigate(route, cx)));
 
