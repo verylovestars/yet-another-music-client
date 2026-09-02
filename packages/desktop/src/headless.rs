@@ -971,6 +971,135 @@ async fn a_preview_rows_menu_opens_and_closes_under_the_shared_state(cx: &mut Te
     });
 }
 
+/// The Liked card's three responsive states, from `Board - Liked Card Responsive
+/// States`: the preview sits beside the info block on a wide card, beneath it on
+/// a medium one, and collapses to one column under a 72 px cover on a narrow
+/// one.
+///
+/// Driven from the *window*, which is the only input the card has: the state is
+/// decided before layout runs, from `body_content_width(viewport)`.
+///
+/// One test rather than three, because the claim is that the same card moves
+/// between the states as the window resizes — three separate windows would each
+/// prove only that one width draws something.
+#[gpui::test]
+async fn the_liked_card_takes_its_three_responsive_states(cx: &mut TestAppContext) {
+    let (_view, _player, _likes, cx) = preview_page(cx, &["1", "2", "3", "4", "5", "6"]);
+
+    // Wide. `body_content_width(1400) = 1257`, comfortably over the 959 the
+    // board's own wide screen draws the card at.
+    cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(1080.)));
+    cx.run_until_parked();
+
+    let cover = cx
+        .debug_bounds("collection-liked-cover")
+        .expect("the wide card drew no cover");
+    let play = cx
+        .debug_bounds("collection-liked-play")
+        .expect("the wide card drew no play pill");
+    let first = cx
+        .debug_bounds("collection-preview-1-activate")
+        .expect("the wide card drew no preview row");
+
+    assert_eq!(
+        cover.size.width,
+        gpui::px(96.),
+        "the wide card did not draw the designed 96 px cover"
+    );
+    assert!(
+        first.origin.x > cover.origin.x + cover.size.width,
+        "the wide preview is not to the right of the cover ({:?} vs {:?})",
+        first.origin.x,
+        cover.origin.x + cover.size.width
+    );
+    assert!(
+        first.origin.x > play.origin.x + play.size.width,
+        "the wide preview is not to the right of the info column's actions"
+    );
+
+    // Medium. `body_content_width(900) = 757`: under 959 and over 560, so the
+    // card stacks but keeps two preview columns and the 96 px cover.
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(1080.)));
+    cx.run_until_parked();
+
+    let cover = cx
+        .debug_bounds("collection-liked-cover")
+        .expect("the medium card drew no cover");
+    let play = cx
+        .debug_bounds("collection-liked-play")
+        .expect("the medium card drew no play pill");
+    let first = cx
+        .debug_bounds("collection-preview-1-activate")
+        .expect("the medium card drew no preview row");
+    let fourth = cx
+        .debug_bounds("collection-preview-4-activate")
+        .expect("the medium card drew no fourth preview row");
+
+    assert_eq!(
+        cover.size.width,
+        gpui::px(96.),
+        "the medium card resized the cover, which only the compact state does"
+    );
+    assert!(
+        first.origin.y >= play.origin.y + play.size.height,
+        "the medium preview is not below the actions row"
+    );
+    assert!(
+        fourth.origin.x > first.origin.x,
+        "the medium preview lost its second column"
+    );
+
+    // Compact. `body_content_width(600) = 457`, under 560.
+    cx.simulate_resize(gpui::size(gpui::px(600.), gpui::px(1080.)));
+    cx.run_until_parked();
+
+    let cover = cx
+        .debug_bounds("collection-liked-cover")
+        .expect("the compact card drew no cover");
+    let play = cx
+        .debug_bounds("collection-liked-play")
+        .expect("the compact card drew no play pill");
+    let rows: Vec<gpui::Bounds<gpui::Pixels>> = [
+        "collection-preview-1-activate",
+        "collection-preview-2-activate",
+        "collection-preview-3-activate",
+        "collection-preview-4-activate",
+        "collection-preview-5-activate",
+        "collection-preview-6-activate",
+    ]
+    .into_iter()
+    .map(|selector| {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the compact card drew no {selector}"))
+    })
+    .collect();
+
+    assert_eq!(
+        cover.size.width,
+        gpui::px(72.),
+        "the compact card did not step the cover down to 72"
+    );
+    assert!(
+        rows[0].origin.y >= play.origin.y + play.size.height,
+        "the compact preview is not below the actions row"
+    );
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.origin.x,
+            rows[0].origin.x,
+            "compact row {} is not in the single column",
+            index + 1
+        );
+        if index > 0 {
+            assert!(
+                row.origin.y > rows[index - 1].origin.y,
+                "compact row {} is not stacked under the one before it",
+                index + 1
+            );
+        }
+    }
+}
+
 // --- The `Артисты` tab ------------------------------------------------------
 
 /// The whole Collection route, wired to fakes and handed a `LibraryVm` whose

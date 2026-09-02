@@ -139,6 +139,49 @@ A preview row SHALL offer exactly what the same track's row on the Liked screen 
 - **AND** the count decreases by one
 - **AND** the next liked id in order takes the freed place once its metadata is at hand
 
+### Requirement: The Liked card has three responsive states
+
+The Liked card SHALL take one of three states from the width of the body's content box
+(`body_content_width(viewport)`), which is the card's own width. The state SHALL be decided by a
+framework-free function in the model layer (`model::liked_card_layout`) from that width alone, and
+never from a measured element: GPUI resolves layout after `render` returns, so a measurement would
+apply one frame late and every resize would draw the previous state once.
+
+- **Wide** (card ≥ 959 px — the width `Board - Liked Card Responsive States` draws its own wide
+  screen at, so the boundary is inclusive): one row, `gap 21, padding 21`, `bg-sunken` at radius 14.
+  The info block is `flex_none`, holding the 96 px cover (heart at 40) and the 349 px info column;
+  the preview is its sibling on the row and takes every remaining pixel (`flex_1 min_w_0`).
+- **Medium** (560 ≤ card < 959): a column, `gap 21`. The info block is the card's full width with
+  the same 96 px cover and an info column that fills it; the preview is the row beneath it, two
+  columns of up to three rows, each `flex_1 min_w_0`.
+- **Compact** (card < 560): a column, with the cover stepped down to 72 px, the heart to 30 and the
+  title to 20/700 (`ui::theme::TEXT_HERO_COMPACT`). The kicker, the meta line and the actions row
+  are unchanged. The preview is a single column of up to six rows at `gap 14`.
+
+The rows SHALL be the real `ui::TrackRow`s of the requirement above in every state; the board's
+30 px mini rows are not reinstated, and the wide state's fixed 205 px preview columns are replaced
+by the board's *ratio* — a fixed-width info column and a preview that takes the rest — because a
+54 px row with a cover, a heart and a duration does not fit 205 px.
+
+#### Scenario: Wide
+
+- **WHEN** the card is at least 959 px wide
+- **THEN** the first preview row is to the right of the cover and of the actions row
+- **AND** the cover is 96 px
+
+#### Scenario: Medium
+
+- **WHEN** the card is between 560 and 959 px wide
+- **THEN** the first preview row is below the actions row
+- **AND** the fourth row starts a second column beside the first
+- **AND** the cover is still 96 px
+
+#### Scenario: Compact
+
+- **WHEN** the card is under 560 px wide
+- **THEN** the cover is 72 px
+- **AND** all six preview rows share one left edge and are stacked below the actions row
+
 ### Requirement: The Liked card plays, shuffles and opens the liked tracks
 
 The card's actions row SHALL be `h_flex gap 10` holding the play pill — fill `accent`, radius 16,

@@ -86,6 +86,14 @@ impl TypeScale {
 
 /// Hero title — `"Моя волна"` (§4.1).
 pub const TEXT_HERO: TypeScale = TypeScale::new(26., FontWeight::BOLD, 1.15);
+/// The hero title one step down, for a card too narrow to carry the full one.
+///
+/// The row `Board - Liked Card Responsive States` adds to the scale: its
+/// compact Liked card draws the title at 20/700 where the wide one draws 24/700.
+/// A token rather than a literal at the card, because the design names the
+/// step, and its own row rather than a reuse of [`TEXT_PAGE_TITLE`] because 18
+/// and 20 are a visible step apart on the one element a narrow card leads with.
+pub const TEXT_HERO_COMPACT: TypeScale = TypeScale::new(20., FontWeight::BOLD, 1.15);
 /// Page title in the header (§3).
 pub const TEXT_PAGE_TITLE: TypeScale = TypeScale::new(18., FontWeight::BOLD, 1.2);
 /// Shelf and section titles (§4.2, §4.3).

@@ -15,6 +15,7 @@ mod genre;
 mod grid;
 mod home;
 mod library;
+mod liked_card;
 // The published interface of `collection-sync-library`, which ships no view: the
 // four tabs and two shelves that read it arrive in the sibling changes. Under
 // `test` every item below is exercised, so the allowance covers the shipped
@@ -48,6 +49,7 @@ pub use grid::{columns as grid_columns, row as grid_row, rows as grid_rows};
 pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 pub use library::{LibraryState, RemovedTrack};
 pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};
+pub use liked_card::{LikedCardLayout, LikedCardTitle, liked_card_layout};
 pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::{PlaybackFault, PlaybackNotice};

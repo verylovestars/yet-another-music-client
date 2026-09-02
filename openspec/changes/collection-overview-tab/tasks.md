@@ -270,3 +270,13 @@ Recorded so the next change reads the code rather than the plan.
   preview column is `flex_1 min_w_0` and `PREVIEW_COLUMN` / `PREVIEW_COVER` are gone. `ui::TrackRow`
   gained one thing for it: a `{id}-activate` debug selector, so a test can press the activation
   region — the trailing control already had one, and activation had none.
+- **The Liked card has three responsive states**, from `Board - Liked Card Responsive States`
+  (`f2qA0`), which the plan predates: wide (≥ 959 px, the width the board's own wide screen draws
+  the card at) keeps the preview beside the info block, medium stacks it under a full-width info
+  block, and compact (< 560 px) steps the cover to 72, the title to 20/700 and the preview to one
+  column. The decision is `model::liked_card_layout`, a pure function over
+  `body_content_width(viewport)` — GPUI resolves layout after `render`, so the width is derived, not
+  measured. The board's fixed 205 px preview columns are the one number not taken: a 54 px
+  `ui::TrackRow` does not fit them, so the wide state keeps the board's *ratio* instead (a
+  `flex_none` 349 px info column, a `flex_1 min_w_0` preview). `ui::theme` gained
+  `TEXT_HERO_COMPACT` (20/700) for the compact title.

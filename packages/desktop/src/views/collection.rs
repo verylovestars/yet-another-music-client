@@ -14,7 +14,10 @@ use ui::{
 use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{CollectionTab, Hydrated, HydrationState, LikedTracks, Route, track_count};
+use crate::model::{
+    CollectionTab, Hydrated, HydrationState, LikedCardLayout, LikedCardTitle, LikedTracks, Route,
+    liked_card_layout, track_count,
+};
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
 use crate::views::CollectionPlaylists;
 use crate::windowed::ItemSizes;
@@ -41,18 +44,20 @@ const SHELF_FAILED: &str = "Не удалось загрузить";
 const ANONYMOUS_TITLE: &str = "Войдите, чтобы увидеть свою коллекцию";
 const SIGN_IN: &str = "Войти";
 
-/// The card, from `Liked Card` on `WkRkf`.
-const CARD_COVER: Pixels = px(96.);
-const CARD_GLYPH: Pixels = px(40.);
 /// Pill radius. Larger than any radius token, so it is the design's own value.
 const PILL_RADIUS: Pixels = px(16.);
 const SHUFFLE_SIZE: Pixels = px(32.);
 
-/// The preview: two columns of up to three `ui::TrackRow`s.
+/// The preview: up to two columns of up to three `ui::TrackRow`s.
 ///
 /// No width of its own. A `TrackRow` is a full 54 px row with a 40 px cover and
 /// a trailing control, so a column pinned to the design's 205 px would squeeze
 /// it; each column takes an equal share of whatever the card has left instead.
+/// `Board - Liked Card Responsive States` draws the wide card's two preview
+/// columns at a fixed 205 px each, which is the one number of the board this
+/// card does not take: 205 px is narrower than the row it would have to hold.
+/// The board's *ratio* is kept instead — the info column stays `flex_none` at
+/// its designed width and the preview takes everything left of it.
 const PREVIEW_COLUMN_ROWS: usize = 3;
 /// `Liked Info` (`OkvHp`) is 349 wide on `WkRkf`.
 const CARD_INFO_WIDTH: Pixels = px(349.);
@@ -439,6 +444,16 @@ impl Render for Collection {
                 .into_any_element();
         }
 
+        // The card's state is decided from the *window*, not from a measured
+        // card: GPUI resolves layout after `render` returns, so a measurement
+        // would land one frame late and every resize would draw the previous
+        // state once. The card spans the body's content box, so
+        // `body_content_width` — the same width every Collection grid derives
+        // its columns from — is the card's width.
+        let card_layout = liked_card_layout(f32::from(crate::body_content_width(
+            window.viewport_size().width,
+        )));
+
         let content = match tab {
             // `Плейлисты` windows its grid, so it takes the **framing** form for
             // the reason the `Артисты` grid above does.
@@ -446,7 +461,7 @@ impl Render for Collection {
                 .child(self.playlists.clone())
                 .into_any_element(),
             _ => PageContent::new("collection-body", &self.scroll_handle)
-                .children(body(tab, signed_in, &overview, cx))
+                .children(body(tab, signed_in, &overview, card_layout, cx))
                 .into_any_element(),
         };
 
@@ -511,6 +526,7 @@ fn body(
     tab: CollectionTab,
     signed_in: bool,
     overview: &Overview,
+    card_layout: LikedCardLayout,
     cx: &mut Context<Collection>,
 ) -> Vec<AnyElement> {
     let tokens = theme::tokens(cx);
@@ -526,7 +542,7 @@ fn body(
     // `LikesVm`, the shelves follow `LibraryVm`, and neither gates the other. A
     // snapshot failure must not blank a perfectly good Liked card, which is
     // exactly what one page-level `is_loading` would do.
-    let mut children = vec![liked_card(overview, &tokens, cx)];
+    let mut children = vec![liked_card(overview, card_layout, &tokens, cx)];
     children.extend(artists_section(&overview.artists, &tokens, cx));
     children.extend(playlists_section(
         &overview.playlists,
@@ -543,6 +559,7 @@ fn body(
 /// two-column preview.
 fn liked_card(
     overview: &Overview,
+    layout: LikedCardLayout,
     tokens: &theme::Tokens,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
@@ -550,7 +567,7 @@ fn liked_card(
         // `cloud-off` and a retry (design §12.4). The icon and the action are
         // what separate this from an empty library; the wording alone never was
         // enough.
-        return card_frame(tokens)
+        return card_frame(tokens, layout)
             .child(
                 EmptyState::new(AppIcon::CloudOff, FAILED_TITLE)
                     .detail(CONNECTION_HINT)
@@ -573,25 +590,72 @@ fn liked_card(
             .into_any_element();
     }
 
+    let cover = px(layout.cover_size());
+
     let Some(count) = overview.likes.count() else {
         // Loading, in the shape the card will take: the cover block and the
         // three text bars beside it. `ui::SkeletonList` is not used — it draws
         // rows, and this is not a list.
-        return card_frame(tokens)
-            .child(Skeleton::block(CARD_COVER, CARD_COVER, theme::RADIUS_L))
+        //
+        // Its own row, not the frame's: the frame is a column in two of the
+        // three states, and the loading block is a row in all three.
+        return card_frame(tokens, layout)
             .child(
-                v_flex()
-                    .gap(theme::SPACE_XS)
-                    .child(Skeleton::bar(px(60.), px(11.)))
-                    .child(Skeleton::bar(px(180.), px(26.)))
-                    .child(Skeleton::bar(px(90.), px(12.))),
+                h_flex()
+                    .items_center()
+                    .gap(theme::SPACE_L)
+                    .child(Skeleton::block(cover, cover, theme::RADIUS_L))
+                    .child(
+                        v_flex()
+                            .gap(theme::SPACE_XS)
+                            .child(Skeleton::bar(px(60.), px(11.)))
+                            .child(Skeleton::bar(px(180.), px(26.)))
+                            .child(Skeleton::bar(px(90.), px(12.))),
+                    ),
             )
             .into_any_element();
     };
 
     let ids = overview.likes.shared_ids();
 
-    card_frame(tokens)
+    card_frame(tokens, layout)
+        .child(info_block(count, &ids, layout, tokens, cx))
+        // `Liked Preview` (`i7SPh`). A *sibling* of the info block: beside it on
+        // the wide card's row, beneath it on the two stacked states.
+        .when(!overview.preview.is_empty(), |this| {
+            this.child(preview_columns(overview, layout, cx))
+        })
+        .into_any_element()
+}
+
+/// `Liked Info Block`: the cover and the text column that names the playlist.
+///
+/// One element in all three states, because the board keeps it one: what the
+/// state decides is the cover's size, the title's scale, and whether the block
+/// is `flex_none` beside a preview or the card's full width above one.
+fn info_block(
+    count: usize,
+    ids: &Rc<[String]>,
+    layout: LikedCardLayout,
+    tokens: &theme::Tokens,
+    cx: &mut Context<Collection>,
+) -> impl IntoElement + use<> {
+    let cover = px(layout.cover_size());
+
+    h_flex()
+        .items_center()
+        .gap(theme::SPACE_L)
+        .map(|this| {
+            if layout.is_row() {
+                // Wide: the block is its designed width and no more, so the
+                // preview beside it takes every remaining pixel.
+                this.flex_none()
+            } else {
+                // Stacked: the block is the card's whole width, with the preview
+                // on the row below.
+                this.w_full()
+            }
+        })
         .child(
             // The activate target is the cover and the text column, never the
             // card itself: GPUI's click listeners are bubble-phase with no
@@ -605,7 +669,7 @@ fn liked_card(
                 .id("collection-liked-cover")
                 .debug_selector(|| "collection-liked-cover".to_string())
                 .flex_none()
-                .size(CARD_COVER)
+                .size(cover)
                 .rounded(theme::RADIUS_L)
                 .bg(tokens.accent)
                 .flex()
@@ -615,7 +679,7 @@ fn liked_card(
                 .child(
                     svg()
                         .path(AppIcon::HeartFilled.path())
-                        .size(CARD_GLYPH)
+                        .size(px(layout.glyph_size()))
                         // `svg()` keeps only the alpha channel, so the glyph
                         // takes its colour from this element — and `accent` is
                         // theme-independent, so its foreground has to be too.
@@ -624,12 +688,18 @@ fn liked_card(
                 .on_click(cx.listener(|this, _, _, cx| this.open_liked(cx))),
         )
         .child(
-            // `Liked Info` (`OkvHp`): a fixed 349 px column, vertically centred
-            // in the card with the cover, so the preview beside it takes every
-            // remaining pixel rather than the other way round.
+            // `Liked Info` (`OkvHp`): the design's 349 px column on the wide
+            // card, where the preview beside it is what takes the rest; an equal
+            // share of the block on the two stacked states, where the board
+            // draws it `fill_container`.
             v_flex()
-                .flex_none()
-                .w(CARD_INFO_WIDTH)
+                .map(|this| {
+                    if layout.is_row() {
+                        this.flex_none().w(CARD_INFO_WIDTH)
+                    } else {
+                        this.flex_1()
+                    }
+                })
                 .min_w_0()
                 .gap(theme::SPACE_M)
                 .child(
@@ -645,7 +715,13 @@ fn liked_card(
                         )
                         .child(
                             div()
-                                .type_scale(theme::TEXT_HERO)
+                                // The one thing the compact state changes about
+                                // the text: 20/700 under a 72 px cover, where
+                                // the other two draw the hero scale.
+                                .type_scale(match layout.title() {
+                                    LikedCardTitle::Hero => theme::TEXT_HERO,
+                                    LikedCardTitle::Compact => theme::TEXT_HERO_COMPACT,
+                                })
                                 .text_color(tokens.text_primary)
                                 .child(CARD_TITLE),
                         )
@@ -671,30 +747,35 @@ fn liked_card(
                 )
                 // Absent, not dimmed, when there is nothing to play.
                 .when(!ids.is_empty(), |this| {
-                    this.child(card_actions(&ids, tokens, cx))
+                    this.child(card_actions(ids, tokens, cx))
                 }),
         )
-        // `Liked Preview` (`i7SPh`) is a *sibling* of the info block on the
-        // card's row, beside the text column rather than beneath the actions.
-        .when(!overview.preview.is_empty(), |this| {
-            this.child(preview_columns(overview, cx))
-        })
-        .into_any_element()
 }
 
 /// The card's own surface: a flat `bg-sunken` fill, and — for the reason
 /// [`liked_card`] records — no click handler of its own.
-fn card_frame(tokens: &theme::Tokens) -> Div {
-    // Everything on the card — cover, info column, preview — is vertically
-    // centred, as `Liked Card` (`sr4RS`) draws it: the preview's six rows set
-    // the height, and the shorter cover and text sit in the middle of it.
-    h_flex()
+///
+/// The direction is the state's: one row on the wide card, where the preview
+/// sits beside the info block, and a column on the other two, where it sits
+/// beneath it.
+fn card_frame(tokens: &theme::Tokens, layout: LikedCardLayout) -> Div {
+    let frame = div()
         .w_full()
-        .items_center()
+        .flex()
         .p(theme::SPACE_L)
         .gap(theme::SPACE_L)
         .rounded(theme::RADIUS_XL)
-        .bg(tokens.bg_sunken)
+        .bg(tokens.bg_sunken);
+
+    if layout.is_row() {
+        // Everything on the wide card — cover, info column, preview — is
+        // vertically centred, as `Liked Card` (`sr4RS`) draws it: the preview's
+        // six rows set the height, and the shorter cover and text sit in the
+        // middle of it.
+        frame.flex_row().items_center()
+    } else {
+        frame.flex_col().items_start()
+    }
 }
 
 /// `Слушать` and shuffle, siblings of every clickable region on the card.
@@ -786,17 +867,44 @@ fn card_actions(
 /// No placeholder row is drawn for a missing sixth: the derive stops at the
 /// first id whose metadata has not landed, and a shorter preview is what that
 /// looks like.
-fn preview_columns(overview: &Overview, cx: &mut Context<Collection>) -> impl IntoElement + use<> {
+fn preview_columns(
+    overview: &Overview,
+    layout: LikedCardLayout,
+    cx: &mut Context<Collection>,
+) -> AnyElement {
     // The whole liked set, not the six that are drawn: a preview row starts the
     // same queue the card's `Слушать` does, from its own place in it.
     let ids = overview.likes.shared_ids();
 
+    if layout.preview_columns() == 1 {
+        // Compact: one column, all six rows stacked. A 54 px row with a cover
+        // and a trailing control has no room to be halved at this width.
+        return v_flex()
+            .w_full()
+            .gap(theme::SPACE_S)
+            .children(
+                overview
+                    .preview
+                    .iter()
+                    .enumerate()
+                    .map(|(index, track)| preview_row(track, index, &ids, overview, cx))
+                    .collect::<Vec<_>>(),
+            )
+            .into_any_element();
+    }
+
     h_flex()
         // A share of the card, not a designed width. A `TrackRow` is 54 px tall
         // with a 40 px cover and a trailing control, so each column takes an
-        // equal part of what the card has left and shrinks with it.
-        .flex_1()
-        .min_w_0()
+        // equal part of what is left — of the card beside the info block on the
+        // wide state, of the whole card on the medium one.
+        .map(|this| {
+            if layout.is_row() {
+                this.flex_1().min_w_0()
+            } else {
+                this.w_full()
+            }
+        })
         .items_start()
         .gap(theme::SPACE_L)
         .children(
@@ -820,6 +928,7 @@ fn preview_columns(overview: &Overview, cx: &mut Context<Collection>) -> impl In
                 })
                 .collect::<Vec<_>>(),
         )
+        .into_any_element()
 }
 
 /// One preview row: a `ui::TrackRow` with every control the Liked screen gives
