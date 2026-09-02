@@ -7,12 +7,15 @@ use yandex_music::api::collection::sync::{CollectionSyncOption, CollectionSyncOp
 use yandex_music::api::playlist::get_all_playlists::GetAllPlaylistsOptions;
 use yandex_music::api::playlist::get_playlists::GetPlaylistsOptions;
 use yandex_music::api::rotor::get_station_tracks::GetStationTracksOptions;
+use yandex_music::api::track::add_disliked_tracks::AddDislikedTracksOptions;
 use yandex_music::api::track::add_liked_tracks::AddLikedTracksOptions;
+use yandex_music::api::track::get_disliked_tracks::GetDislikedTracksOptions;
 use yandex_music::api::track::get_download_info::GetDownloadInfoOptions;
 use yandex_music::api::track::get_file_info::GetFileInfoOptions;
 use yandex_music::api::track::get_liked_tracks::GetLikedTracksOptions;
 use yandex_music::api::track::get_track::GetTrackOptions;
 use yandex_music::api::track::get_tracks::GetTracksOptions;
+use yandex_music::api::track::remove_disliked_tracks::RemoveDislikedTracksOptions;
 use yandex_music::api::track::remove_liked_tracks::RemoveLikedTracksOptions;
 use yandex_music::model::info::download_info::TrackDownloadInfo;
 use yandex_music::model::landing::LandingType;
@@ -362,6 +365,33 @@ impl YMApi {
         .await?
     }
 
+    /// The ids of the account's disliked tracks.
+    ///
+    /// The mirror image of [`YMApi::liked_track_ids`]: same two guards, same
+    /// detached client, the other endpoint, and the same `Library` shape read
+    /// back. The service's order is preserved so a caller can restore one id at
+    /// the index it held.
+    pub async fn disliked_track_ids(&self) -> Result<Vec<String>, ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let client = self.detached();
+
+        run(async move {
+            let library = client
+                .get_disliked_tracks(&GetDislikedTracksOptions::new(uid))
+                .await?;
+
+            Ok(library.tracks.into_iter().map(|track| track.id).collect())
+        })
+        .await?
+    }
+
     /// Metadata for a batch of track ids, in the order they were asked for.
     ///
     /// One request per batch instead of one per track: a library of hundreds
@@ -439,6 +469,64 @@ impl YMApi {
         run(async move {
             client
                 .remove_liked_tracks(&RemoveLikedTracksOptions::new(uid, [track_id]))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Record a dislike for a track.
+    ///
+    /// The mirror image of [`YMApi::like_track`] against the dislikes family:
+    /// same guards, same detached client. The service drops the like when a
+    /// dislike is added; the revision it returns is discarded, because nothing
+    /// in this app tracks library revisions.
+    pub async fn dislike_track(&self, track_id: &str) -> Result<(), ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let track_id = track_id.to_string();
+        let client = self.detached();
+
+        run(async move {
+            client
+                .add_disliked_tracks(&AddDislikedTracksOptions::new(uid, [track_id]))
+                .await
+                .map_err(ApiError::from)?;
+
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Remove a dislike from a track.
+    ///
+    /// The mirror image of [`YMApi::dislike_track`]. Its address is
+    /// `dislikes/tracks/remove` — the vendor's transcription of the service,
+    /// asymmetric with every `-multiple` sibling in this family and pinned by
+    /// `the_dislike_calls_build_the_documented_paths`.
+    pub async fn undislike_track(&self, track_id: &str) -> Result<(), ApiError> {
+        self.require_account()?;
+
+        let Auth::Account { uid: Some(uid) } = self.auth else {
+            // Authenticated, but account status has not been read yet, so the
+            // uid these endpoints are addressed by is unknown.
+            return Err(ApiError::RequiresAccount);
+        };
+
+        let track_id = track_id.to_string();
+        let client = self.detached();
+
+        run(async move {
+            client
+                .remove_disliked_tracks(&RemoveDislikedTracksOptions::new(uid, [track_id]))
                 .await
                 .map_err(ApiError::from)?;
 
@@ -1851,6 +1939,68 @@ mod tests {
                 yandex_music::API_PATH
             )
         );
+    }
+
+    /// The dislike addresses, read off the vendored endpoint types rather than
+    /// off a constant this crate spells for itself, so a crate update that moved
+    /// either address fails here rather than in production.
+    ///
+    /// The removal is `dislikes/tracks/remove` — **no** `-multiple`, where every
+    /// sibling in this family carries one. That asymmetry is the vendor's
+    /// transcription of the service and the whole point of this test.
+    #[test]
+    fn the_dislike_calls_build_the_documented_paths() {
+        use yandex_music::api::Endpoint;
+
+        assert_eq!(
+            AddDislikedTracksOptions::new(1, ["2"]).path(),
+            "users/1/dislikes/tracks/add-multiple"
+        );
+        assert_eq!(
+            RemoveDislikedTracksOptions::new(1, ["2"]).path(),
+            "users/1/dislikes/tracks/remove"
+        );
+        assert_eq!(
+            GetDislikedTracksOptions::new(1).path(),
+            "users/1/dislikes/tracks"
+        );
+    }
+
+    /// The dislike endpoints are addressed by the account's uid, which only
+    /// [`YMApi::account`] can supply. Anonymous and authenticated-but-unread are
+    /// two different states and both are refused before a round trip is spent.
+    #[tokio::test]
+    async fn a_dislike_is_refused_until_the_account_uid_is_known() {
+        let anonymous = YMApi::anonymous().expect("built");
+
+        assert!(matches!(
+            anonymous.disliked_track_ids().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            anonymous.dislike_track("2").await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            anonymous.undislike_track("2").await,
+            Err(ApiError::RequiresAccount)
+        ));
+
+        let unread = YMApi::authenticated(&AccessToken::new("a-token")).expect("token accepted");
+
+        assert!(unread.require_account().is_ok(), "the token is accepted");
+        assert!(matches!(
+            unread.disliked_track_ids().await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            unread.dislike_track("2").await,
+            Err(ApiError::RequiresAccount)
+        ));
+        assert!(matches!(
+            unread.undislike_track("2").await,
+            Err(ApiError::RequiresAccount)
+        ));
     }
 
     /// The colon form the rest of this crate reads identities in. A hyphen here

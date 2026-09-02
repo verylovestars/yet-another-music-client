@@ -9,7 +9,7 @@ use gpui::{Context, Task};
 use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
 
 use crate::model::{PlayState, PlaybackFault, Queue, RepeatMode, seed_from_clock, shuffled};
-use crate::viewmodel::{PreferencesVm, SessionVm};
+use crate::viewmodel::{LikesVm, PreferencesVm, SessionVm};
 
 /// The volume a fresh launch starts at, reproducing the design board's 64 % fill.
 const DEFAULT_VOLUME: f32 = 0.64;
@@ -612,6 +612,46 @@ impl PlayerVm {
             Some(index) => self.go_to(index, cx),
             None => self.stop_playback(cx),
         }
+    }
+
+    /// Command: record a dislike for a track, or take one away.
+    ///
+    /// The one place that decides whether a dislike moves the music, so the
+    /// transport's control and the track menu's `Не нравится` cannot disagree
+    /// about it. `LikesVm` cannot make the decision — it has no queue — and a
+    /// view making it would put a copy of the rule on every surface that offers
+    /// the control.
+    ///
+    /// Disliking the track the player currently holds advances the transport,
+    /// because a control that agrees the user does not want to hear this track
+    /// and then keeps playing it contradicts itself. The advance goes through
+    /// [`PlayerVm::next_track`], so repeat's wrap and the end-of-queue stop are
+    /// decided in one place; reaching the end of a non-repeating queue stops
+    /// playback, which is the right answer and is not a failure.
+    ///
+    /// Disliking any other id moves nothing, and removing a dislike moves
+    /// nothing.
+    ///
+    /// `LikesVm` is a *different* entity, so it is updated through the inner
+    /// closure context and never read back through the outer one in this same
+    /// command.
+    pub fn set_track_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) {
+        LikesVm::global(cx).update(cx, |likes, cx| likes.set_disliked(track_id, disliked, cx));
+
+        if disliked && self.queue.current_id() == Some(track_id) {
+            self.next_track(cx);
+        }
+    }
+
+    /// Command: dislike the track if it is not disliked, un-dislike it if it is.
+    ///
+    /// The transport's control, which is one glyph with two states. The menu's
+    /// named item goes through [`PlayerVm::set_track_disliked`] instead, because
+    /// `Не нравится` is an outcome the user picked off a list rather than a
+    /// toggle activated twice.
+    pub fn toggle_track_disliked(&mut self, track_id: &str, cx: &mut Context<Self>) {
+        let disliked = !LikesVm::global(cx).read(cx).disliked().contains(track_id);
+        self.set_track_disliked(track_id, disliked, cx);
     }
 
     /// Command: move to the previous queue entry, or restart the current track

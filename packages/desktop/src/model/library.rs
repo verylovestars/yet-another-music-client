@@ -86,7 +86,7 @@ impl LibraryState {
     ///
     /// No production caller today, for the same reason [`Self::queue_ids`] has
     /// none: the Collection Overview's card counts the liked *ids*
-    /// (`LikedTracks::count`), which is right a hydration earlier than this.
+    /// (`TrackIdSet::count`), which is right a hydration earlier than this.
     #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub fn count(&self) -> Option<usize> {
@@ -260,7 +260,7 @@ impl LibraryState {
         };
 
         // Already there, so putting it back would put it back twice. The same
-        // guard `LikedTracks::restoring` carries, for the same reason: the two
+        // guard `TrackIdSet::restoring` carries, for the same reason: the two
         // halves of one restore must not each insert the row. A duplicate id
         // here is not a cosmetic double row — the list keys its elements by
         // track id, so two rows would claim one `ElementId`.
@@ -870,7 +870,7 @@ mod tests {
     /// The refusal path's half of the same defect. If anything else has already
     /// put the id back — a batch that landed in the meantime, a reload, a second
     /// delivery of the event — restoring must not insert it a second time.
-    /// `LikedTracks::restoring` has carried this guard from the start.
+    /// `TrackIdSet::restoring` has carried this guard from the start.
     #[test]
     fn restoring_a_row_that_is_already_there_inserts_nothing() {
         let library = hydrated(&["1", "2", "3"]);

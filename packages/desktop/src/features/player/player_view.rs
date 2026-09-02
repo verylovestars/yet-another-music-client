@@ -16,7 +16,7 @@ use ui::{
 };
 use ymapi::CoverSize;
 
-use crate::model::{LikedTracks, PlayState, PlaybackFault, RepeatMode};
+use crate::model::{PlayState, PlaybackFault, RepeatMode, TrackIdSet};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, SessionVm};
 use crate::views::{MenuState, TrackMenuContext, track_menu_items};
 use crate::windowed::{ItemSizes, reached_end};
@@ -342,7 +342,7 @@ impl Player {
         }
 
         let likes = LikesVm::global(cx);
-        let state = likes.read(cx).state();
+        let state = likes.read(cx).liked();
 
         if state.is_loaded() || state.is_loading() || state.has_failed() {
             return;
@@ -517,24 +517,6 @@ fn inert_glyph(
     glyph
 }
 
-/// One of the transport's 32×32 hit frames, around a glyph that does nothing.
-///
-/// Sized like its wired neighbours so that `player-dislike` changes one call
-/// site and no geometry.
-fn inert_control(
-    icon: AppIcon,
-    size: Pixels,
-    color: impl Into<gpui::Hsla>,
-    selector: &'static str,
-) -> gpui::Div {
-    h_flex()
-        .flex_none()
-        .size(HIT_TARGET)
-        .items_center()
-        .justify_center()
-        .child(inert_glyph(icon, size, color, selector))
-}
-
 /// Whether the transport draws a like control, and in which state.
 ///
 /// Absent is a real answer and not a styling of Present: with no track loaded
@@ -569,14 +551,6 @@ impl LikeControl {
             Self::Present { id, liked } => Some((id, liked)),
         }
     }
-
-    /// Whether a control exists at all. Read by the transport to decide the
-    /// *dislike* glyph too: the two are drawn under one condition, so they
-    /// appear and disappear together and — sitting at opposite ends of the row —
-    /// leave the play button centred either way.
-    fn is_present(&self) -> bool {
-        matches!(self, Self::Present { .. })
-    }
 }
 
 /// Decide whether the like control exists this frame.
@@ -591,7 +565,7 @@ impl LikeControl {
 pub(crate) fn like_control(
     track: Option<&str>,
     authenticated: bool,
-    likes: &LikedTracks,
+    likes: &TrackIdSet,
 ) -> LikeControl {
     match (track, authenticated && likes.is_loaded()) {
         (Some(id), true) => LikeControl::Present {
@@ -599,6 +573,29 @@ pub(crate) fn like_control(
             liked: likes.contains(id),
         },
         _ => LikeControl::Absent,
+    }
+}
+
+/// Decide whether the transport draws a dislike control this frame, and for
+/// which id.
+///
+/// The same three questions [`like_control`] asks — is there a track, is there
+/// an account, has the set answered — read against the **disliked** set, which
+/// is the set this control renders from. In practice the two coincide, because
+/// one `ensure_loaded` starts both fetches; if they ever diverge, this is the
+/// binding condition, because it is what the glyph reads.
+///
+/// Shaped as `when_some` parts rather than as a second enum: absence here is
+/// expressed by building no element at all, and the pair `(id, disliked)` is
+/// everything the click and the tint need.
+pub(crate) fn dislike_control(
+    track: Option<&str>,
+    authenticated: bool,
+    disliked: &TrackIdSet,
+) -> Option<(String, bool)> {
+    match (track, authenticated && disliked.is_loaded()) {
+        (Some(id), true) => Some((id.to_string(), disliked.contains(id))),
+        _ => None,
     }
 }
 
@@ -686,9 +683,16 @@ impl Render for Player {
         // it — a global's own value is not tracked.
         let authenticated = SessionVm::global(cx).read(cx).is_authenticated();
         let track_id = track.as_ref().map(|track| track.id.as_str());
-        let likes = LikesVm::global(cx).read(cx).state().clone();
+        let likes = LikesVm::global(cx).read(cx).liked().clone();
         let likeable = authenticated && likes.is_loaded();
         let like = like_control(track_id, authenticated, &likes);
+        // Read from the disliked set, which the same entity owns and the same
+        // read subscribes this bar to.
+        let dislike = dislike_control(
+            track_id,
+            authenticated,
+            LikesVm::global(cx).read(cx).disliked(),
+        );
 
         // The line under the title, decided once for the frame by the pure
         // function the test reads.
@@ -853,7 +857,9 @@ impl Render for Player {
                             .items_center()
                             .gap(theme::SPACE_M)
                             .child(now_playing(track.as_ref(), &secondary, menu, &tokens, cx))
-                            .child(transport(play_icon, repeat, shuffle, like, &tokens, cx))
+                            .child(transport(
+                                play_icon, repeat, shuffle, like, dislike, &tokens, cx,
+                            ))
                             // No longer a slot with three mutually exclusive
                             // occupants: the cluster renders in every session
                             // state, and a fault is stated in the artist line
@@ -1158,6 +1164,7 @@ fn transport(
     repeat: RepeatMode,
     shuffle: bool,
     like: LikeControl,
+    dislike: Option<(String, bool)>,
     tokens: &theme::Tokens,
     cx: &mut Context<Player>,
 ) -> gpui::Div {
@@ -1177,11 +1184,6 @@ fn transport(
         tokens.text_on_dark_dim
     };
 
-    // Dislike is drawn under exactly the like control's condition, and read
-    // before that value is consumed. The two sit at opposite ends of the row,
-    // so the play button between them stays centred either way.
-    let dislike = like.is_present();
-
     let zone = h_flex()
         .flex_1()
         // The floor the two side zones shrink against. `min_w_0` let the row be
@@ -1192,13 +1194,33 @@ fn transport(
         .items_center()
         .justify_center()
         .gap(TRANSPORT_GAP)
-        .when(dislike, |this| {
-            this.child(inert_control(
-                AppIcon::Dislike,
-                px(19.),
-                tokens.text_on_dark_dim,
-                "player-dislike",
-            ))
+        .when_some(dislike, |this, (id, disliked)| {
+            // `text-on-dark` is what this row already means by "this mode is
+            // on" — repeat says it three controls away, at the same size. Not
+            // `like-active`, which means *liked* on every surface, and not
+            // `accent`, which the play button and the progress fill already
+            // use. The glyph and the frame are the same in both states, so the
+            // control does not move or resize when it toggles.
+            let color = if disliked {
+                tokens.text_on_dark
+            } else {
+                tokens.text_on_dark_dim
+            };
+
+            let dislike = control("dislike", AppIcon::Dislike, px(19.), color)
+                .size(HIT_TARGET)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.vm
+                        .update(cx, |vm, cx| vm.toggle_track_disliked(&id, cx));
+                }));
+
+            // Test-only handle on this control's painted bounds, so a test can
+            // click the glyph the bar really draws rather than call the command
+            // by hand. `debug_selector` is a no-op outside a test build.
+            #[cfg(test)]
+            let dislike = dislike.debug_selector(|| "player-dislike".to_string());
+
+            this.child(dislike)
         })
         .child({
             let shuffle = control("shuffle", AppIcon::Shuffle, px(18.), shuffle_color)
@@ -1677,7 +1699,7 @@ fn output_cluster(
 /// read once per frame in [`Player::render`] and handed down together so the
 /// row builder cannot take one without the other.
 struct Hearts<'a> {
-    liked: &'a LikedTracks,
+    liked: &'a TrackIdSet,
     likeable: bool,
 }
 
@@ -1845,7 +1867,7 @@ fn queue_panel(
 /// cache entry and a fetch task per row in a single frame. A windowed list
 /// builds only what is on screen, which is the same bound Collection, Home and
 /// search already draw covers under.
-fn queue_row(track: &ymapi::TrackSummary, liked: &LikedTracks, likeable: bool) -> ui::TrackRow {
+fn queue_row(track: &ymapi::TrackSummary, liked: &TrackIdSet, likeable: bool) -> ui::TrackRow {
     let row = ui::TrackRow::new(
         gpui::SharedString::from(format!("queue-{}", track.id)),
         track.title.clone(),

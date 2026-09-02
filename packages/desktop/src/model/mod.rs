@@ -23,7 +23,6 @@ mod liked_card;
 // binary only and a genuinely dead item still shows up in the suite's build.
 #[cfg_attr(not(test), allow(dead_code))]
 mod library_snapshot;
-mod likes;
 mod play_state;
 mod playback;
 mod playlist;
@@ -40,6 +39,7 @@ mod session;
 mod shuffle;
 mod theme;
 mod track_count;
+mod track_id_set;
 
 pub use collection::CollectionTab;
 pub use duration::{duration_line, liked_total};
@@ -52,7 +52,6 @@ pub use home::{DESIGNED_CARDS, DESIGNED_ROWS, RecentState, ShelfState, WaveState
 pub use library::{LibraryState, RemovedTrack};
 pub use library_snapshot::{Hydrated, HydrationState, LibrarySnapshotState};
 pub use liked_card::{LikedCardLayout, LikedCardTitle, liked_card_layout};
-pub use likes::{LikedTracks, RemovedLike};
 pub use play_state::PlayState;
 pub use playback::PlaybackFault;
 pub use playlist::{DetailState, matching};
@@ -73,3 +72,4 @@ pub use session::{Account, Identity, Session, SignIn};
 pub use shuffle::{seed_from_clock, shuffled};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;
+pub use track_id_set::{RemovedId, TrackIdSet};

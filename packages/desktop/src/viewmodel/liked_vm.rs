@@ -8,7 +8,7 @@ use gpui::{App, Context, Entity, Subscription, Task};
 use ymapi::{AccessToken, ApiError, GenreTitle, TrackSummary, YMApi};
 
 use crate::model::{
-    GENRE_CHIP_CAP, GenreChip, LibraryState, LikedTracks, RemovedTrack, duration_line, genre_chips,
+    GENRE_CHIP_CAP, GenreChip, LibraryState, RemovedTrack, TrackIdSet, duration_line, genre_chips,
     liked_total, track_count,
 };
 use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, PlayerVm, SessionVm};
@@ -445,11 +445,11 @@ impl LikedVm {
                 return;
             }
 
-            let published = likes.read(cx).state().clone();
+            let published = likes.read(cx).liked().clone();
             this.hydrate(&published, cx);
         }));
 
-        let published = likes.read(cx).state().clone();
+        let published = likes.read(cx).liked().clone();
         self.hydrate(&published, cx);
     }
 
@@ -502,7 +502,7 @@ impl LikedVm {
     /// A set that has not answered yet leaves the surface loading; a set that
     /// failed fails it, because the ids are the library and there is nothing
     /// partial to show without them.
-    fn hydrate(&mut self, published: &LikedTracks, cx: &mut Context<Self>) {
+    fn hydrate(&mut self, published: &TrackIdSet, cx: &mut Context<Self>) {
         if published.has_failed() {
             self.task = None;
             self.set_library(LibraryState::Failed, cx);

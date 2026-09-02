@@ -15,7 +15,7 @@ use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary}
 
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{
-    CollectionTab, Hydrated, HydrationState, LikedCardLayout, LikedCardTitle, LikedTracks, Route,
+    CollectionTab, Hydrated, HydrationState, LikedCardLayout, LikedCardTitle, Route, TrackIdSet,
     liked_card_layout, track_count,
 };
 use crate::viewmodel::{AppVm, CollectionVm, LibraryVm, LikesVm, PlayerVm, SessionVm};
@@ -368,7 +368,7 @@ struct Overview {
     /// The player the preview rows activate and their menus queue into. Carried
     /// for the same reason `app` is.
     player: Entity<PlayerVm>,
-    likes: LikedTracks,
+    likes: TrackIdSet,
     preview: Vec<TrackSummary>,
     /// Which preview row's menu is open, and the focus it takes. Copied out of
     /// the view because the card is built by free functions that are handed a
@@ -415,7 +415,7 @@ impl Render for Collection {
         let overview = Overview {
             app: self.app.clone(),
             player: self.player.clone(),
-            likes: LikesVm::global(cx).read(cx).state().clone(),
+            likes: LikesVm::global(cx).read(cx).liked().clone(),
             preview: self.vm.read(cx).preview(cx),
             menu: self.menu.clone(),
             menu_focus: self.menu_focus.clone(),

@@ -237,7 +237,7 @@ impl CollectionVm {
     /// skipping past it: the rows are a preview of the top of the list, and
     /// drawing the fifth where the second belongs would state a false order.
     pub fn preview(&self, cx: &App) -> Vec<TrackSummary> {
-        let ids = LikesVm::global(cx).read(cx).state().shared_ids();
+        let ids = LikesVm::global(cx).read(cx).liked().shared_ids();
 
         ids.iter()
             .take(PREVIEW_ROWS)
@@ -493,7 +493,7 @@ impl CollectionVm {
     /// There is no batching. Six ids never need splitting, so the chunking that
     /// the whole liked library needs went to `LikedVm` with the library.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let ids = LikesVm::global(cx).read(cx).state().shared_ids();
+        let ids = LikesVm::global(cx).read(cx).liked().shared_ids();
 
         let missing: Vec<String> = ids
             .iter()

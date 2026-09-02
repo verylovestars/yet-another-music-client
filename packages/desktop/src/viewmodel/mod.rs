@@ -59,6 +59,11 @@ pub use liked_vm::{LikedVm, LiveGenres};
 /// [`LiveLikes`], so naming the trait outside tests would be noise.
 #[cfg(test)]
 pub(crate) use likes_vm::LikesBackend;
+/// The dislike's two announcements have no shipped subscriber yet — the views
+/// that care read the set in `render`, which is its own subscription — so under
+/// `test` alone are they named here.
+#[cfg(test)]
+pub use likes_vm::{DislikeChanged, DislikeRefused};
 pub use likes_vm::{LikeChanged, LikeRefused, LikesVm, LiveLikes};
 pub use player_vm::{LiveBackend, PlayerVm};
 /// The seam the headless suite implements. Production only ever needs

@@ -1,18 +1,18 @@
 ## 1. `packages/ymapi` — the dislike trio
 
-- [ ] 1.1 Add `disliked_track_ids(&self) -> Result<Vec<String>, ApiError>` beside `liked_track_ids`
+- [x] 1.1 Add `disliked_track_ids(&self) -> Result<Vec<String>, ApiError>` beside `liked_track_ids`
       (`src/client.rs:344`): `require_account()?`, then the
       `let Auth::Account { uid: Some(uid) } = self.auth else { return Err(ApiError::RequiresAccount) }`
       guard, then `self.detached()` and `run(async move { client.get_disliked_tracks(&GetDislikedTracksOptions::new(uid)).await })`,
       mapping the `Library`'s tracks to their ids exactly as the liked version does. Import
       `yandex_music::api::track::get_disliked_tracks::GetDislikedTracksOptions`. Verify
       `cargo check -p ymapi`.
-- [ ] 1.2 Add `dislike_track(&self, track_id: &str)` and `undislike_track(&self, track_id: &str)`
+- [x] 1.2 Add `dislike_track(&self, track_id: &str)` and `undislike_track(&self, track_id: &str)`
       beside `like_track` (`:400`) and `unlike_track` (`:427`), same two guards, same detached
       client, `AddDislikedTracksOptions::new(uid, [track_id])` /
       `RemoveDislikedTracksOptions::new(uid, [track_id])`, returning `Ok(())` and discarding the
       revision. Verify `cargo clippy -p ymapi --all-targets` clean.
-- [ ] 1.3 Unit test `the_dislike_calls_build_the_documented_paths` beside
+- [x] 1.3 Unit test `the_dislike_calls_build_the_documented_paths` beside
       `the_like_calls_build_the_documented_paths` (`:1822`): assert
       `AddDislikedTracksOptions::new(1, ["2"]).path()` is `"users/1/dislikes/tracks/add-multiple"`,
       `RemoveDislikedTracksOptions::new(1, ["2"]).path()` is `"users/1/dislikes/tracks/remove"`
@@ -20,41 +20,41 @@
       `GetDislikedTracksOptions::new(1).path()` is `"users/1/dislikes/tracks"`. Read them through
       `yandex_music::api::Endpoint`, not through a constant this crate spells. Verify
       `cargo test -p ymapi the_dislike_calls`.
-- [ ] 1.4 Unit test `a_dislike_is_refused_until_the_account_uid_is_known`, mirroring
+- [x] 1.4 Unit test `a_dislike_is_refused_until_the_account_uid_is_known`, mirroring
       `an_entity_like_is_refused_until_the_account_uid_is_known` (`:1806`): an anonymous client and
       an authenticated-but-unread client both answer `ApiError::RequiresAccount` from all three new
       methods. Verify `cargo test -p ymapi`.
 
 ## 2. `packages/desktop` — one honest set type
 
-- [ ] 2.1 Rename `model::LikedTracks` → `model::TrackIdSet` and `model::RemovedLike` →
+- [x] 2.1 Rename `model::LikedTracks` → `model::TrackIdSet` and `model::RemovedLike` →
       `model::RemovedId`, moving `model/likes.rs` to `model/track_id_set.rs` and updating
       `model/mod.rs:55`, `viewmodel/likes_vm.rs:10`, `viewmodel/liked_vm.rs:11`, and the doc
       comments in `model/library.rs` that name the old types. Name-only: no variant, method body or
       test assertion changes. Verify `cargo check --workspace` and that
       `git diff -U0 | grep -v '^[-+].*\(TrackIdSet\|RemovedId\|LikedTracks\|RemovedLike\|likes.rs\|track_id_set\)'`
       shows no other edited line.
-- [ ] 2.2 Verify the rename kept `model/` free of `gpui` (`! grep -rn '^use gpui' packages/desktop/src/model/`)
+- [x] 2.2 Verify the rename kept `model/` free of `gpui` (`! grep -rn '^use gpui' packages/desktop/src/model/`)
       and that `cargo test -p desktop track_id_set` runs the moved module's own unit tests unchanged.
 
 ## 3. `packages/desktop` — the disliked set on `LikesVm`
 
-- [ ] 3.1 Add `disliked_ids(&self, token) -> IdsFuture` and
+- [x] 3.1 Add `disliked_ids(&self, token) -> IdsFuture` and
       `set_disliked(&self, token, track_id: String, disliked: bool) -> MutationFuture` to
       `LikesBackend` (`viewmodel/likes_vm.rs:27`), and implement them on `LiveLikes` (`:38`) the way
       the like pair is implemented: build the client from the token, `api.account().await?` first,
       then the new `ymapi` method. Verify `cargo check -p desktop`.
-- [ ] 3.2 Add `DislikeChanged { id, disliked }` and `DislikeRefused { id, attempted }` beside
+- [x] 3.2 Add `DislikeChanged { id, disliked }` and `DislikeRefused { id, attempted }` beside
       `LikeChanged` (`:76`) / `LikeRefused` (`:86`), with their `EventEmitter` impls, and export them
       from `viewmodel/mod.rs:62`. Verify `cargo check -p desktop`.
-- [ ] 3.3 Rename `LikesVm::state` to `liked` and add `disliked: TrackIdSet` plus a second
+- [x] 3.3 Rename `LikesVm::state` to `liked` and add `disliked: TrackIdSet` plus a second
       `dislikes_load_task: Option<Task<()>>` field (`:103-120`), with accessors `liked()` /
       `disliked()` (keep a `state()` alias only if the diff to existing call sites would otherwise
       exceed the rename in §2.1). Extend `ensure_loaded` (`:151`) to start both fetches, each behind
       its own `is_loaded() || is_loading()` guard and each landing in its own state; extend `clear`
       (`:211`) to reset both states and drop both tasks. `watch_session` (`:190`) is unchanged.
       Verify `cargo check -p desktop` and that no second `cx.observe` was added.
-- [ ] 3.4 Add `set_disliked(&mut self, track_id: &str, disliked: bool, cx)` and
+- [x] 3.4 Add `set_disliked(&mut self, track_id: &str, disliked: bool, cx)` and
       `toggle_disliked(&mut self, track_id: &str, cx)`, modelled on `set_liked` (`:262`) /
       `toggle` (`:242`): `prune_finished_tasks()`, the token guard, `with`/`without` on the disliked
       set returning early when nothing changes, then — **in the same command, before the single
@@ -63,20 +63,27 @@
       `DislikeChanged` always, and `LikeChanged { liked: false }` only when the liked half actually
       changed. Key the spawned task in the existing per-id `tasks` map. Verify
       `cargo clippy -p desktop --all-targets` clean.
-- [ ] 3.5 Extend `set_liked` (`:262`) to drop the id from the disliked set in the same command,
+      **Landed without `LikesVm::toggle_disliked`.** The only toggle site is the bar, which routes
+      through `PlayerVm::toggle_track_disliked` (§5.1) — and that command has to know the *direction*
+      before it calls, because the direction is what decides the skip. A `toggle_disliked` beside it
+      would compute the same thing a second time and is dead code in the shipped binary, which
+      `cargo clippy --all-targets` reports. `set_disliked` is the whole command.
+- [x] 3.5 Extend `set_liked` (`:262`) to drop the id from the disliked set in the same command,
       emitting `DislikeChanged { disliked: false }` when it changed something, and extend `revert`
       (`:320`) — or add its dislike twin — so a refusal restores **both** halves at their own
       indices and emits both refusal events. Verify `cargo check -p desktop`.
-- [ ] 3.6 Add the `#[cfg(test)]` helpers the suite needs beside `load_for_test` (`:365`):
+- [x] 3.6 Add the `#[cfg(test)]` helpers the suite needs beside `load_for_test` (`:365`):
       `load_dislikes_for_test(ids, cx)` and a disliked-order reader. Verify `cargo check -p desktop --all-targets`.
+      The order reader is `disliked_order(&LikesVm)` in `headless.rs`, beside the `liked_order` the
+      suite already reads the other set through, rather than a second method on the ViewModel.
 
 ## 4. `packages/desktop` — the headless suite
 
-- [ ] 4.1 Extend `FakeLikes` (`headless.rs:10074`) with `disliked_ids: RefCell<Vec<String>>`,
+- [x] 4.1 Extend `FakeLikes` (`headless.rs:10074`) with `disliked_ids: RefCell<Vec<String>>`,
       `dislike_fetches: Cell<usize>` and `dislike_mutations: RefCell<Vec<(String, bool)>>`, and
       implement the two new `LikesBackend` methods with the same `delay` / `refuse` behaviour the
       like pair has (`:10116-10155`). Verify `cargo check -p desktop --all-targets`.
-- [ ] 4.2 `LikesVm` cases against `likes_vm` (`headless.rs:10159`), named:
+- [x] 4.2 `LikesVm` cases against `likes_vm` (`headless.rs:10159`), named:
       `both_opinion_sets_load_once_per_session` (one fetch each, a second `ensure_loaded` in the same
       frame adds none);
       `a_failed_dislike_fetch_leaves_the_likes_loaded`;
@@ -93,12 +100,12 @@
       `has_task_for` false);
       `a_repeated_dislike_is_latest_wins` (with `delay` set, as the existing latest-wins like case
       does). Verify `cargo test -p desktop likes`.
-- [ ] 4.3 A `LikedVm` case proving the screen follows the dislike through the events it already
+- [x] 4.3 A `LikedVm` case proving the screen follows the dislike through the events it already
       subscribes to (`viewmodel/liked_vm.rs:651`, `:668`), named
       `disliking_a_liked_track_takes_its_row_out_and_a_refusal_puts_it_back`. No new subscription may
       be added to `LikedVm` for this to pass — assert that by leaving `liked_vm.rs` unedited in this
       task. Verify `cargo test -p desktop liked`.
-- [ ] 4.4 `PlayerVm` cases against `wired_player` (`headless.rs:344`), with the likes global
+- [x] 4.4 `PlayerVm` cases against `wired_player` (`headless.rs:344`), with the likes global
       installed the way `likes_for_search` (`:10159`) installs it, named:
       `disliking_the_playing_track_advances_the_queue` (the next id is loaded, `PlayState::Playing`);
       `disliking_the_last_track_of_a_queue_stops_without_a_fault` (`fault()` is `None`);
@@ -113,14 +120,14 @@
 *Requires `player-bar-layout` to have landed the Dislike button as an inert 32 × 32 element with a
 stable id. §1-§4 and §6 do not.*
 
-- [ ] 5.1 Add `PlayerVm::set_track_disliked(&mut self, track_id: &str, disliked: bool, cx)` and
+- [x] 5.1 Add `PlayerVm::set_track_disliked(&mut self, track_id: &str, disliked: bool, cx)` and
       `toggle_track_disliked(&mut self, track_id: &str, cx)` to `viewmodel/player_vm.rs`: forward to
       `LikesVm::global(cx).update(cx, ..)` using the **inner** closure context, then, when
       `disliked` and `self.queue.current_id() == Some(track_id)`, call `next_track` (`:552`) so
       repeat's wrap and the end-of-queue stop stay in one place. Verify `cargo clippy -p desktop --all-targets`
       clean and that §4.4's cases go green through these commands rather than through `LikesVm`
       directly.
-- [ ] 5.2 Wire the transport's Dislike button at the call site `player-bar-layout` already drew in
+- [x] 5.2 Wire the transport's Dislike button at the call site `player-bar-layout` already drew in
       `features/player/player_view.rs`, adding only a handler, an element id and the second colour —
       no glyph, size, frame, gap or order changes. Render it only when a track is loaded, the
       session is `Authenticated` and the disliked set is loaded; `heart-off` 19 with `text_color`
@@ -130,7 +137,21 @@ stable id. §1-§4 and §6 do not.*
       (`headless.rs:398`) so the handler the element actually carries is the one that runs, plus
       `the_bar_draws_no_dislike_control_without_an_account` and
       `the_bar_draws_no_dislike_control_before_the_set_loads`.
-- [ ] 5.3 Rewire `Не нравится` in `views/track_menu.rs:251-268`: split the two-item loop so
+      Three consequences worth recording:
+      (a) the call site's condition moved from the *liked* control's presence to a new pure guard
+      `dislike_control(track, authenticated, &TrackIdSet) -> Option<(String, bool)>`, beside
+      `like_control`, because this specification keys the control to the **disliked** set;
+      (b) `inert_control` (`player_view.rs:524`) had exactly one caller — this button — so wiring it
+      left the helper dead and it is deleted, as is `LikeControl::is_present`, which existed only to
+      draw the inert glyph under the like's condition. No geometry moved: the same `HIT_TARGET`
+      frame, the same `heart-off` at 19, the same place in the row;
+      (c) `the_transport_holds_the_like_control` asserted the heart's *absence* after a sign-out in a
+      window that had already drawn it. `Frame::clear` does not clear `debug_bounds`
+      (`gpui-0.2.2/src/window.rs:740-760`), so a painted selector stays in that frame buffer for the
+      life of the window and the assertion was passing on frame parity alone; this change's extra
+      fetch flipped that parity. The case now asserts absence in a window opened anonymous, which is
+      the only window in which a `debug_bounds` miss is a real absence.
+- [x] 5.3 Rewire `Не нравится` in `views/track_menu.rs:251-268`: split the two-item loop so
       `Нравится` keeps `LikesVm::set_liked(&id, true, cx)` and `Не нравится` calls
       `context.player`'s `set_track_disliked(&id, true, cx)` — the player entity is already on
       `TrackMenuContext` (`:240`). Leave the `context.likeable` condition and the `DISLIKE` constant
@@ -138,15 +159,15 @@ stable id. §1-§4 and §6 do not.*
       `the_menu_dislike_records_a_dislike_rather_than_an_unlike` (the id is in `disliked()`, out of
       `liked()`, and `FakeLikes::mutations()` records no un-like), and by
       `a_menu_dislike_on_a_row_that_is_not_playing_moves_nothing`.
-- [ ] 5.4 Confirm no other surface grew a control: `git diff --stat` names only the files §1-§5
+- [x] 5.4 Confirm no other surface grew a control: `git diff --stat` names only the files §1-§5
       list, and `grep -rn "HeartOff\|toggle_track_disliked" packages/desktop/src/views/` matches
       nothing outside `track_menu.rs`. Verify by reading the diff.
 
 ## 6. Verification
 
-- [ ] 6.1 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green.
-- [ ] 6.2 `openspec validate player-dislike --strict` passes.
-- [ ] 6.3 `cargo run -p desktop`, signed in: play a track, press the transport's Dislike — the glyph
+- [x] 6.1 `cargo clippy --workspace --all-targets` clean; `cargo test --workspace` green.
+- [x] 6.2 `openspec validate player-dislike --strict` passes.
+- [ ] 6.3 *(by eye, not run — see the report)* `cargo run -p desktop`, signed in: play a track, press the transport's Dislike — the glyph
       brightens for the instant before the queue advances and the next track starts; open the same
       track's row menu elsewhere and confirm `Не нравится` leaves its heart empty; sign out and
       confirm both the Like and the Dislike controls are gone rather than dimmed.

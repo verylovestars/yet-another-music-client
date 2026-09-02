@@ -7,7 +7,7 @@ use std::task::{Context as PollContext, Waker};
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription, Task};
 use ymapi::{AccessToken, ApiError, YMApi};
 
-use crate::model::{LikedTracks, RemovedLike};
+use crate::model::{RemovedId, TrackIdSet};
 use crate::viewmodel::SessionVm;
 
 type IdsFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>>;
@@ -32,6 +32,13 @@ pub trait LikesBackend: 'static {
     /// state being left, so the two directions are one call site here and one
     /// branch in the implementation.
     fn set_liked(&self, token: AccessToken, track_id: String, liked: bool) -> MutationFuture;
+
+    /// Every disliked track id, in the order the service answers them.
+    fn disliked_ids(&self, token: AccessToken) -> IdsFuture;
+
+    /// Record or remove one track's dislike. `disliked` is the state being
+    /// asked for, the same way [`LikesBackend::set_liked`] reads.
+    fn set_disliked(&self, token: AccessToken, track_id: String, disliked: bool) -> MutationFuture;
 }
 
 /// The real service.
@@ -65,6 +72,32 @@ impl LikesBackend for LiveLikes {
             }
         })
     }
+
+    fn disliked_ids(&self, token: AccessToken) -> IdsFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            // `account()` first, for the reason `liked_ids` states: the dislike
+            // endpoints are addressed by a uid the client learns only from
+            // account status.
+            api.account().await?;
+            api.disliked_track_ids().await
+        })
+    }
+
+    fn set_disliked(&self, token: AccessToken, track_id: String, disliked: bool) -> MutationFuture {
+        Box::pin(async move {
+            let mut api = YMApi::authenticated(&token)?;
+
+            api.account().await?;
+
+            if disliked {
+                api.dislike_track(&track_id).await
+            } else {
+                api.undislike_track(&track_id).await
+            }
+        })
+    }
 }
 
 /// A like landed, optimistically. `liked` is the state the id is now in.
@@ -88,11 +121,47 @@ pub struct LikeRefused {
     pub attempted: bool,
 }
 
+/// A dislike landed, optimistically. `disliked` is the state the id is now in.
+///
+/// The dislike's twin of [`LikeChanged`], and emitted for the same reason: the
+/// glyph answers in the frame the click happened in.
+///
+/// No shipped surface subscribes to it yet — every dislike-aware view reads the
+/// set in `render`, which is its own subscription — so the fields are read by
+/// the suite alone. Emitted anyway, because a state change announced for one
+/// opinion and silent for the other is the asymmetry the next subscriber would
+/// have to discover the hard way.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct DislikeChanged {
+    pub id: String,
+    pub disliked: bool,
+}
+
+/// The service refused a dislike, and this ViewModel has already put its own
+/// state back. `attempted` is the state that was asked for and did not happen.
+///
+/// Read by the suite alone, for the reason [`DislikeChanged`] states.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct DislikeRefused {
+    pub id: String,
+    pub attempted: bool,
+}
+
 impl EventEmitter<LikeChanged> for LikesVm {}
 impl EventEmitter<LikeRefused> for LikesVm {}
+impl EventEmitter<DislikeChanged> for LikesVm {}
+impl EventEmitter<DislikeRefused> for LikesVm {}
 
-/// The one answer to "is this track id liked", for every surface that draws a
-/// heart.
+/// The one answer to "is this track id liked" and to "is this track id
+/// disliked", for every surface that draws a heart.
+///
+/// It owns **both** opinions, because the service applies them as one exclusive
+/// pair: recording a dislike drops the like and recording a like drops the
+/// dislike. Holding the two sets in one place is what lets a single command do
+/// both halves before one `cx.notify()`, and what lets it announce the like half
+/// through the events surfaces already consume.
 ///
 /// Installed as a global that wraps the entity, the way [`SessionVm`] is: a
 /// global holding the set directly would not be tracked, and a view reading it
@@ -101,12 +170,20 @@ impl EventEmitter<LikeRefused> for LikesVm {}
 /// It does **not** implement `Render`. That absence is the whole of what makes
 /// it a ViewModel rather than a view.
 pub struct LikesVm {
-    state: LikedTracks,
+    liked: TrackIdSet,
+    /// The other opinion, guarded independently of [`LikesVm::liked`]: each set
+    /// answers its own "already loaded or already loading" question and records
+    /// its own failure, so a failed dislike fetch cannot present as an empty
+    /// dislike set and cannot disturb the likes.
+    disliked: TrackIdSet,
     backend: Rc<dyn LikesBackend>,
     /// Retained: dropping a `Task` cancels the work. Also the in-flight guard's
     /// other half — the `Loading` state is what [`Self::ensure_loaded`] tests,
     /// and this is what keeps the fetch alive long enough for that to be true.
     load_task: Option<Task<()>>,
+    /// The dislike fetch's own handle, a named field for the same reason
+    /// [`LikesVm::load_task`] is one.
+    dislikes_load_task: Option<Task<()>>,
     /// One in-flight mutation per track id.
     ///
     /// Keyed by id rather than kept as one field, so a like on track A cannot
@@ -123,16 +200,22 @@ pub struct LikesVm {
 impl LikesVm {
     pub fn new(backend: Rc<dyn LikesBackend>) -> Self {
         Self {
-            state: LikedTracks::Idle,
+            liked: TrackIdSet::Idle,
+            disliked: TrackIdSet::Idle,
             backend,
             load_task: None,
+            dislikes_load_task: None,
             tasks: HashMap::new(),
             session_watch: None,
         }
     }
 
-    pub fn state(&self) -> &LikedTracks {
-        &self.state
+    pub fn liked(&self) -> &TrackIdSet {
+        &self.liked
+    }
+
+    pub fn disliked(&self) -> &TrackIdSet {
+        &self.disliked
     }
 
     // --- Commands ---------------------------------------------------------
@@ -149,35 +232,70 @@ impl LikesVm {
     /// well as the load: nothing else has to exist for a failed set to be asked
     /// for again.
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
-        if self.state.is_loaded() || self.state.is_loading() {
-            return;
-        }
-
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             // Anonymous: no request is issued at all, and no state is claimed.
             // Every heart in the app reads unliked, which is the truth.
             return;
         };
 
-        self.state = LikedTracks::Loading;
+        // Two fetches, two guards, two states. Each is skipped on its own
+        // answer, so a loaded liked set cannot suppress the dislike request and
+        // a failed dislike fetch cannot stop the likes being retried.
+        let load_liked = !(self.liked.is_loaded() || self.liked.is_loading());
+        let load_disliked = !(self.disliked.is_loaded() || self.disliked.is_loading());
+
+        if !(load_liked || load_disliked) {
+            return;
+        }
+
+        if load_liked {
+            self.liked = TrackIdSet::Loading;
+        }
+
+        if load_disliked {
+            self.disliked = TrackIdSet::Loading;
+        }
+
+        // One notify for both pending states: two would paint an extra frame
+        // for a single command, and nothing can observe the set between them.
         cx.notify();
 
-        let backend = self.backend.clone();
+        if load_liked {
+            let backend = self.backend.clone();
+            let token = token.clone();
 
-        self.load_task = Some(cx.spawn(async move |this, cx| {
-            let ids = backend.liked_ids(token).await;
+            self.load_task = Some(cx.spawn(async move |this, cx| {
+                let ids = backend.liked_ids(token).await;
 
-            this.update(cx, |this, cx| {
-                this.state = match ids {
-                    Ok(ids) => LikedTracks::loaded(ids),
-                    // A failure is a state, never an unwrap, and never an empty
-                    // library.
-                    Err(_) => LikedTracks::Failed,
-                };
-                cx.notify();
-            })
-            .ok();
-        }));
+                this.update(cx, |this, cx| {
+                    this.liked = match ids {
+                        Ok(ids) => TrackIdSet::loaded(ids),
+                        // A failure is a state, never an unwrap, and never an
+                        // empty library.
+                        Err(_) => TrackIdSet::Failed,
+                    };
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
+
+        if load_disliked {
+            let backend = self.backend.clone();
+
+            self.dislikes_load_task = Some(cx.spawn(async move |this, cx| {
+                let ids = backend.disliked_ids(token).await;
+
+                this.update(cx, |this, cx| {
+                    this.disliked = match ids {
+                        Ok(ids) => TrackIdSet::loaded(ids),
+                        Err(_) => TrackIdSet::Failed,
+                    };
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
     }
 
     /// Command: watch the session, so the set follows the account.
@@ -204,14 +322,16 @@ impl LikesVm {
         }));
     }
 
-    /// Command: forget everything this account liked.
+    /// Command: forget both opinions this account held.
     ///
-    /// Both task fields go too. Dropping them cancels the work, which is what
+    /// Every task field goes too. Dropping them cancels the work, which is what
     /// stops a response for the previous account from landing on the next one.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.load_task = None;
+        self.dislikes_load_task = None;
         self.tasks.clear();
-        self.state = LikedTracks::Idle;
+        self.liked = TrackIdSet::Idle;
+        self.disliked = TrackIdSet::Idle;
         cx.notify();
     }
 
@@ -241,7 +361,7 @@ impl LikesVm {
     /// which does not exist yet.
     pub fn toggle(&mut self, track_id: &str, cx: &mut Context<Self>) {
         // What the click asks for, which is the opposite of what is true now.
-        let liked = !self.state.contains(track_id);
+        let liked = !self.liked.contains(track_id);
         self.set_liked(track_id, liked, cx);
     }
 
@@ -276,18 +396,34 @@ impl LikesVm {
         // its own index is the difference between a revert and a reorder, and on
         // a newest-first list a reorder is a visible lie.
         let (next, removed) = if liked {
-            match self.state.with(track_id) {
+            match self.liked.with(track_id) {
                 Some(next) => (next, None),
                 None => return,
             }
         } else {
-            match self.state.without(track_id) {
+            match self.liked.without(track_id) {
                 Some((next, removed)) => (next, Some(removed)),
                 None => return,
             }
         };
 
-        self.state = next;
+        self.liked = next;
+
+        // Mutual exclusion, applied here rather than awaited from the service:
+        // a like removes the dislike, in this same command, before the single
+        // notify and before the first await, so no frame can draw both.
+        let dropped_dislike = if liked {
+            match self.disliked.without(track_id) {
+                Some((next, removed)) => {
+                    self.disliked = next;
+                    Some(removed)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
         cx.notify();
 
         let id = track_id.to_string();
@@ -295,6 +431,13 @@ impl LikesVm {
             id: id.clone(),
             liked,
         });
+
+        if dropped_dislike.is_some() {
+            cx.emit(DislikeChanged {
+                id: id.clone(),
+                disliked: false,
+            });
+        }
 
         let backend = self.backend.clone();
         let request_id = id.clone();
@@ -304,8 +447,100 @@ impl LikesVm {
                 return;
             }
 
-            this.update(cx, |this, cx| this.revert(&id, liked, removed.as_ref(), cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.revert_like(&id, liked, removed.as_ref(), dropped_dislike.as_ref(), cx);
+            })
+            .ok();
+        });
+
+        self.tasks.insert(track_id.to_string(), task);
+    }
+
+    /// Command: record a dislike for the track, or take one away.
+    ///
+    /// [`LikesVm::set_liked`] for the other opinion, and it carries the same
+    /// ordering guarantee: both sets are mutated, the notify is requested and
+    /// both events are emitted before the first await, so the two glyphs answer
+    /// in the frame the click happened in and no frame ever draws them both
+    /// active. The task is keyed by the track id in the same map, so a dislike
+    /// of A cannot cancel a like of B and a repeated dislike of A is
+    /// latest-wins.
+    ///
+    /// A no-op when the disliked set is not loaded, when the session is
+    /// anonymous, or when the track is already in the asked-for state —
+    /// `with`/`without` answer `None` and nothing is requested.
+    ///
+    /// The skip that follows a dislike of the *playing* track is not decided
+    /// here: this ViewModel has no queue. See
+    /// [`crate::viewmodel::PlayerVm::set_track_disliked`].
+    pub fn set_disliked(&mut self, track_id: &str, disliked: bool, cx: &mut Context<Self>) {
+        self.prune_finished_tasks();
+
+        let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
+            return;
+        };
+
+        let (next, removed) = if disliked {
+            match self.disliked.with(track_id) {
+                Some(next) => (next, None),
+                None => return,
+            }
+        } else {
+            match self.disliked.without(track_id) {
+                Some((next, removed)) => (next, Some(removed)),
+                None => return,
+            }
+        };
+
+        self.disliked = next;
+
+        // The other half of the exclusive pair: a dislike removes the like.
+        let dropped_like = if disliked {
+            match self.liked.without(track_id) {
+                Some((next, removed)) => {
+                    self.liked = next;
+                    Some(removed)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        cx.notify();
+
+        let id = track_id.to_string();
+        cx.emit(DislikeChanged {
+            id: id.clone(),
+            disliked,
+        });
+
+        // Announced through the event the liked set already emits, so the Liked
+        // screen drops the row with the handler it already has and needs no
+        // second subscription.
+        if dropped_like.is_some() {
+            cx.emit(LikeChanged {
+                id: id.clone(),
+                liked: false,
+            });
+        }
+
+        let backend = self.backend.clone();
+        let request_id = id.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            if backend
+                .set_disliked(token, request_id, disliked)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+
+            this.update(cx, |this, cx| {
+                this.revert_dislike(&id, disliked, removed.as_ref(), dropped_like.as_ref(), cx);
+            })
+            .ok();
         });
 
         self.tasks.insert(track_id.to_string(), task);
@@ -317,27 +552,80 @@ impl LikesVm {
     /// successful like on track B alone, which is why the revert is expressed as
     /// `with`/`restoring` on the *current* state rather than as a saved snapshot
     /// of the whole set being put back.
-    fn revert(
+    ///
+    /// `dropped_dislike` is the other half of the exclusive pair. A refusal
+    /// reverts **both** halves together, because the optimistic change made both.
+    fn revert_like(
         &mut self,
         id: &str,
         attempted: bool,
-        removed: Option<&RemovedLike>,
+        removed: Option<&RemovedId>,
+        dropped_dislike: Option<&RemovedId>,
         cx: &mut Context<Self>,
     ) {
-        self.state = match removed {
+        if let Some(dropped) = dropped_dislike {
+            self.disliked = self.disliked.restoring(dropped);
+            cx.emit(DislikeRefused {
+                id: id.to_string(),
+                attempted: false,
+            });
+        }
+
+        self.liked = match removed {
             // The attempt was a removal, so the id goes back at its index.
-            Some(removed) => self.state.restoring(removed),
+            Some(removed) => self.liked.restoring(removed),
             // The attempt was an addition, so taking it out again is the
             // revert. `without` answering `None` means the id is already gone —
             // a sign-out, a refetch — and there is nothing to undo.
-            None => match self.state.without(id) {
+            None => match self.liked.without(id) {
                 Some((next, _)) => next,
-                None => return,
+                None => {
+                    cx.notify();
+                    return;
+                }
             },
         };
 
         cx.notify();
         cx.emit(LikeRefused {
+            id: id.to_string(),
+            attempted,
+        });
+    }
+
+    /// [`LikesVm::revert_like`] for the other opinion. `dropped_like` is the
+    /// like this dislike took away, restored at its own index and announced with
+    /// the refusal event the Liked screen already consumes, so a row it removed
+    /// on the optimistic change comes back where it was.
+    fn revert_dislike(
+        &mut self,
+        id: &str,
+        attempted: bool,
+        removed: Option<&RemovedId>,
+        dropped_like: Option<&RemovedId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dropped) = dropped_like {
+            self.liked = self.liked.restoring(dropped);
+            cx.emit(LikeRefused {
+                id: id.to_string(),
+                attempted: false,
+            });
+        }
+
+        self.disliked = match removed {
+            Some(removed) => self.disliked.restoring(removed),
+            None => match self.disliked.without(id) {
+                Some((next, _)) => next,
+                None => {
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+
+        cx.notify();
+        cx.emit(DislikeRefused {
             id: id.to_string(),
             attempted,
         });
@@ -361,9 +649,15 @@ impl LikesVm {
 
 #[cfg(test)]
 impl LikesVm {
-    /// Put a loaded set in place with no network round-trip.
+    /// Put a loaded liked set in place with no network round-trip.
     pub fn load_for_test(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        self.state = LikedTracks::loaded(ids);
+        self.liked = TrackIdSet::loaded(ids);
+        cx.notify();
+    }
+
+    /// Put a loaded disliked set in place with no network round-trip.
+    pub fn load_dislikes_for_test(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        self.disliked = TrackIdSet::loaded(ids);
         cx.notify();
     }
 

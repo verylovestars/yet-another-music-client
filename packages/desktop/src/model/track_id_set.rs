@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
-/// Which track ids this account has liked.
+/// A set of track ids the account has one opinion about — the liked set or the
+/// disliked set. The type is named for its shape rather than for either
+/// opinion, because [`crate::viewmodel::LikesVm`] holds one of each.
 ///
 /// Four variants for the same reason [`crate::model::LibraryState`] has four:
 /// `Loaded { ids: [] }` and `Failed` mean different things and must never be
@@ -18,7 +20,7 @@ use std::rc::Rc;
 /// opened for. Both are derived from one fetch, so they cannot disagree, and
 /// both are behind an `Rc` so publishing the state is a refcount bump.
 #[derive(Debug, Clone)]
-pub enum LikedTracks {
+pub enum TrackIdSet {
     /// Nothing asked for yet — no account, or nothing has needed the set.
     Idle,
     Loading,
@@ -31,7 +33,7 @@ pub enum LikedTracks {
     Failed,
 }
 
-impl LikedTracks {
+impl TrackIdSet {
     /// A loaded set built from one fetch, so the order and the membership answer
     /// come from the same list by construction.
     #[must_use]
@@ -60,8 +62,8 @@ impl LikedTracks {
     /// Every liked id, in service order.
     ///
     /// Test-only: every production reader needs either the shared handle
-    /// ([`LikedTracks::shared_ids`]) or a membership answer
-    /// ([`LikedTracks::contains`]), so a borrowed slice has no caller outside
+    /// ([`TrackIdSet::shared_ids`]) or a membership answer
+    /// ([`TrackIdSet::contains`]), so a borrowed slice has no caller outside
     /// the tests that assert on order.
     #[cfg(test)]
     #[must_use]
@@ -121,16 +123,16 @@ impl LikedTracks {
 /// was liked. The same record shape as [`crate::model::LibraryState`]'s, so the
 /// restore-at-index logic has one form in this codebase rather than two.
 #[derive(Debug, Clone)]
-pub struct RemovedLike {
+pub struct RemovedId {
     index: usize,
     id: String,
 }
 
-impl RemovedLike {
+impl RemovedId {
     /// The id that was taken out.
     ///
     /// Test-only: the refusal event carries the id already, so the record is
-    /// only ever handed straight back to [`LikedTracks::restoring`].
+    /// only ever handed straight back to [`TrackIdSet::restoring`].
     #[cfg(test)]
     #[must_use]
     pub fn id(&self) -> &str {
@@ -138,7 +140,7 @@ impl RemovedLike {
     }
 }
 
-impl LikedTracks {
+impl TrackIdSet {
     /// This set with `id` liked, or `None` when nothing changes.
     ///
     /// The new id goes to the **front**, because the service's order is
@@ -174,14 +176,14 @@ impl LikedTracks {
     /// `None` when the id is not liked, or the set is not loaded — so a stale
     /// row cannot remove a track the account never liked.
     #[must_use]
-    pub fn without(&self, id: &str) -> Option<(Self, RemovedLike)> {
+    pub fn without(&self, id: &str) -> Option<(Self, RemovedId)> {
         let Self::Loaded { ids, set } = self else {
             return None;
         };
 
         let index = ids.iter().position(|candidate| candidate == id)?;
 
-        let removed = RemovedLike {
+        let removed = RemovedId {
             index,
             id: ids[index].clone(),
         };
@@ -208,7 +210,7 @@ impl LikedTracks {
     /// case the recorded position no longer exists. Clamping puts the id at the
     /// end; panicking would turn a network refusal into a crash.
     #[must_use]
-    pub fn restoring(&self, removed: &RemovedLike) -> Self {
+    pub fn restoring(&self, removed: &RemovedId) -> Self {
         let Self::Loaded { ids, set } = self else {
             return self.clone();
         };
@@ -235,11 +237,11 @@ impl LikedTracks {
 mod tests {
     use super::*;
 
-    fn loaded(ids: &[&str]) -> LikedTracks {
-        LikedTracks::loaded(ids.iter().map(ToString::to_string).collect())
+    fn loaded(ids: &[&str]) -> TrackIdSet {
+        TrackIdSet::loaded(ids.iter().map(ToString::to_string).collect())
     }
 
-    fn order(state: &LikedTracks) -> Vec<&str> {
+    fn order(state: &TrackIdSet) -> Vec<&str> {
         state.ids().iter().map(String::as_str).collect()
     }
 
@@ -249,7 +251,7 @@ mod tests {
     /// containers is that it must not.
     #[test]
     fn membership_is_answered_from_the_set_and_not_by_scanning_the_order() {
-        let state = LikedTracks::Loaded {
+        let state = TrackIdSet::Loaded {
             ids: vec!["1".to_string(), "2".to_string()].into(),
             set: Rc::new(HashSet::from(["1".to_string()])),
         };
@@ -264,16 +266,16 @@ mod tests {
     /// Nothing is liked before a load, and a failure is not an empty library.
     #[test]
     fn nothing_is_liked_before_a_load_and_a_failure_states_no_count() {
-        for state in [LikedTracks::Idle, LikedTracks::Loading, LikedTracks::Failed] {
+        for state in [TrackIdSet::Idle, TrackIdSet::Loading, TrackIdSet::Failed] {
             assert!(!state.contains("1"));
             assert!(state.ids().is_empty());
             assert_eq!(state.count(), None, "an unloaded set stated a count");
             assert!(state.shared_ids().is_empty());
         }
 
-        assert!(LikedTracks::Failed.has_failed());
-        assert!(!LikedTracks::Failed.is_loaded());
-        assert!(LikedTracks::Loading.is_loading());
+        assert!(TrackIdSet::Failed.has_failed());
+        assert!(!TrackIdSet::Failed.is_loaded());
+        assert!(TrackIdSet::Loading.is_loading());
     }
 
     /// An empty load is loaded, counts zero, and is not a failure.
@@ -347,9 +349,9 @@ mod tests {
     #[test]
     fn an_unknown_id_removes_nothing() {
         assert!(loaded(&["1"]).without("9").is_none());
-        assert!(LikedTracks::Idle.without("1").is_none());
-        assert!(LikedTracks::Loading.without("1").is_none());
-        assert!(LikedTracks::Failed.without("1").is_none());
+        assert!(TrackIdSet::Idle.without("1").is_none());
+        assert!(TrackIdSet::Loading.without("1").is_none());
+        assert!(TrackIdSet::Failed.without("1").is_none());
     }
 
     /// Liking an id that is already liked changes nothing, so a double
@@ -363,9 +365,9 @@ mod tests {
     /// `Idle` would claim a one-track library that was never fetched.
     #[test]
     fn an_unloaded_set_refuses_an_optimistic_like() {
-        assert!(LikedTracks::Idle.with("1").is_none());
-        assert!(LikedTracks::Loading.with("1").is_none());
-        assert!(LikedTracks::Failed.with("1").is_none());
+        assert!(TrackIdSet::Idle.with("1").is_none());
+        assert!(TrackIdSet::Loading.with("1").is_none());
+        assert!(TrackIdSet::Failed.with("1").is_none());
     }
 
     /// A restore into a set that has been refetched in the meantime lands at the
@@ -399,8 +401,8 @@ mod tests {
     fn a_restore_into_an_unloaded_state_loads_nothing() {
         let (_, removed) = loaded(&["1"]).without("1").expect("in the set");
 
-        assert!(!LikedTracks::Idle.restoring(&removed).is_loaded());
-        assert!(LikedTracks::Failed.restoring(&removed).has_failed());
+        assert!(!TrackIdSet::Idle.restoring(&removed).is_loaded());
+        assert!(TrackIdSet::Failed.restoring(&removed).has_failed());
     }
 
     /// The whole list is handed out as a handle, never copied. Collection asks

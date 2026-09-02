@@ -249,24 +249,40 @@ pub fn track_menu_items(
     // Group 1. Offered under exactly the condition the row's own heart is, so a
     // row that draws no heart offers no like pair either.
     if context.likeable {
-        for (suffix, label, icon, liked) in [
-            ("like", LIKE, AppIcon::Heart, true),
-            ("dislike", DISLIKE, AppIcon::Dislike, false),
-        ] {
-            let id = track.id.clone();
-            items.push(ContextMenuItem::new(
-                SharedString::from(format!("{row_id}-menu-{suffix}")),
-                icon,
-                label,
-                1,
-                move |_, _, cx| {
-                    let id = id.clone();
-                    // The same command the heart routes to, so a like made from
-                    // the menu and one made from the heart are one operation.
-                    LikesVm::global(cx).update(cx, |likes, cx| likes.set_liked(&id, liked, cx));
-                },
-            ));
-        }
+        // The two items are two named outcomes and they name *different*
+        // operations, so they are two call sites rather than one loop over a
+        // flag. `Нравится` is the row heart's own command; `Не нравится` is the
+        // dislike the label has always meant — which, by mutual exclusion,
+        // leaves the track not liked as well.
+        let id = track.id.clone();
+        items.push(ContextMenuItem::new(
+            SharedString::from(format!("{row_id}-menu-like")),
+            AppIcon::Heart,
+            LIKE,
+            1,
+            move |_, _, cx| {
+                let id = id.clone();
+                // The same command the heart routes to, so a like made from
+                // the menu and one made from the heart are one operation.
+                LikesVm::global(cx).update(cx, |likes, cx| likes.set_liked(&id, true, cx));
+            },
+        ));
+
+        let id = track.id.clone();
+        let player = context.player.clone();
+        items.push(ContextMenuItem::new(
+            SharedString::from(format!("{row_id}-menu-dislike")),
+            AppIcon::Dislike,
+            DISLIKE,
+            1,
+            move |_, _, cx| {
+                let id = id.clone();
+                // Through the player, because that is where the "disliking the
+                // loaded track moves the transport on" rule lives — one place,
+                // shared with the bar's own dislike control.
+                player.update(cx, |player, cx| player.set_track_disliked(&id, true, cx));
+            },
+        ));
     }
 
     // Group 2.

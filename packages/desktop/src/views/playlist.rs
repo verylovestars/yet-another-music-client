@@ -17,7 +17,7 @@ use ymapi::{ContextKind, ContextRef, CoverSize};
 
 use super::{EntityMenuActions, MenuState, TrackMenuContext, entity_menu_items, track_menu_items};
 use crate::copy::{CONNECTION_HINT, RETRY};
-use crate::model::{LikedTracks, duration_line, matching, track_count};
+use crate::model::{TrackIdSet, duration_line, matching, track_count};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, PlaylistVm, SessionVm};
 
 /// Page titles and the kicker, from `Screen - Playlist` (`Nxmf4`).
@@ -481,7 +481,7 @@ impl Playlist {
         }
 
         let likes = LikesVm::global(cx);
-        let state = likes.read(cx).state();
+        let state = likes.read(cx).liked();
 
         if state.is_loaded() || state.is_loading() || state.has_failed() {
             return;
@@ -498,8 +498,8 @@ impl Playlist {
     /// Read once per frame from the list's builder rather than once per row:
     /// cloning the set is a refcount bump — the ids and the membership both live
     /// behind an `Rc` — and each row's answer is then a hash lookup.
-    fn like_state(cx: &mut Context<Self>) -> (LikedTracks, bool) {
-        let liked = LikesVm::global(cx).read(cx).state().clone();
+    fn like_state(cx: &mut Context<Self>) -> (TrackIdSet, bool) {
+        let liked = LikesVm::global(cx).read(cx).liked().clone();
         let likeable = SessionVm::global(cx).read(cx).is_authenticated() && liked.is_loaded();
 
         (liked, likeable)

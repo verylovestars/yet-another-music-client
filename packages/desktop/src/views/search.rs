@@ -938,7 +938,7 @@ impl Search {
         }
 
         let likes = LikesVm::global(cx);
-        let state = likes.read(cx).state();
+        let state = likes.read(cx).liked();
 
         if state.is_loaded() || state.is_loading() || state.has_failed() {
             return;
@@ -990,7 +990,7 @@ impl Search {
                 // behind an `Rc` — and the membership answer is then a hash
                 // lookup per row rather than a scan.
                 let likes = LikesVm::global(cx);
-                let liked = likes.read(cx).state().clone();
+                let liked = likes.read(cx).liked().clone();
                 // Both halves of the one condition a heart is drawn under. The
                 // set's own state is half of it: `toggle` needs a loaded set to
                 // flip, so a row built while the set is `Idle`, `Loading` or
