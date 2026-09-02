@@ -11,7 +11,7 @@ use ui::{
     AppIcon, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState, FilterChip,
     LoadingLine, PROVISIONAL_NOTE, PageContainer, PageContent, PageHeader, PillButton,
     SEARCH_PLACEHOLDER, SKELETON_ROWS, SearchField, ShelfCard, SkeletonList, TRACK_ROW_HEIGHT,
-    TrackRow, TrailingControl, TypeScaleExt as _, theme,
+    TrackRow, TrailingControl, TypeScaleExt as _, VerticalOnly as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
@@ -1066,6 +1066,7 @@ impl Search {
         .px(BODY_PADDING_X)
         .pb(BODY_PADDING_BOTTOM)
         .track_scroll(&scroll)
+        .vertical_only()
         .into_any_element()
     }
 }

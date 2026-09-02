@@ -33,6 +33,9 @@ pub use filter_field::{FILTER_HEIGHT, FILTER_PLACEHOLDER, FilterField};
 mod page;
 pub use page::*;
 
+mod scroll;
+pub use scroll::{AxisLockedScroll, ScrollAxis, VerticalOnly, gesture_axis};
+
 mod pill_button;
 pub use pill_button::{PillButton, PillVariant};
 

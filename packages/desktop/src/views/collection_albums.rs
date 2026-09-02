@@ -32,7 +32,8 @@ use gpui::{
 use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     AppIcon, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, EmptyState, PageContainer,
-    PageContent, PageHeader, PillButton, ShelfCard, SkeletonCards, TypeScaleExt as _, theme,
+    PageContent, PageHeader, PillButton, ShelfCard, SkeletonCards, TypeScaleExt as _,
+    VerticalOnly as _, theme,
 };
 use ymapi::{AlbumSummary, ContextRef, CoverSize};
 
@@ -216,7 +217,8 @@ pub(super) fn albums_page(
                     // of the content card rather than inside the inset.
                     .px(BODY_PADDING_X)
                     .pb(BODY_PADDING_BOTTOM)
-                    .track_scroll(&list_scroll),
+                    .track_scroll(&list_scroll)
+                    .vertical_only(),
                 ),
             )
             .into_any_element();

@@ -21,7 +21,7 @@ use gpui::{
 use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
     ARTIST_CARD_HEIGHT, ARTIST_CARD_WIDTH, AppIcon, ArtistCard, BODY_PADDING_BOTTOM,
-    BODY_PADDING_X, EmptyState, PillButton, SkeletonArtistRow, theme,
+    BODY_PADDING_X, EmptyState, PillButton, SkeletonArtistRow, VerticalOnly as _, theme,
 };
 use ymapi::{ArtistSummary, CoverSize};
 
@@ -220,6 +220,7 @@ pub(super) fn grid(
     .px(BODY_PADDING_X)
     .pb(BODY_PADDING_BOTTOM)
     .track_scroll(scroll)
+    .vertical_only()
     .into_any_element()
 }
 

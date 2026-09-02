@@ -15,8 +15,9 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 use gpui_component::{VirtualListScrollHandle, WindowExt as _, h_flex, v_flex, v_virtual_list};
 use ui::{
-    BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, CreateCard, EmptyState,
-    PillButton, ShelfCard, Skeleton, TypeScaleExt as _, theme,
+    AxisLockedScroll as _, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton,
+    CreateCard, EmptyState, PillButton, ScrollAxis, ShelfCard, Skeleton, TypeScaleExt as _,
+    VerticalOnly as _, theme,
 };
 use ymapi::{ContextRef, CoverSize};
 
@@ -308,6 +309,7 @@ impl Render for CollectionPlaylists {
         .px(BODY_PADDING_X)
         .pb(BODY_PADDING_BOTTOM)
         .track_scroll(&list_scroll)
+        .vertical_only()
         .into_any_element()
     }
 }
@@ -326,6 +328,7 @@ impl CollectionPlaylists {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
+            .lock_scroll_axis(ScrollAxis::Vertical, &self.scroll_handle)
             .gap(BODY_GAP)
             .px(BODY_PADDING_X)
             .pb(BODY_PADDING_BOTTOM)

@@ -11,8 +11,8 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, ContextMenu, ContextMenuItem, TRACK_ROW_HEIGHT, TypeScaleExt as _, format_duration,
-    theme,
+    AppIcon, AxisLockedScroll as _, ContextMenu, ContextMenuItem, ScrollAxis, TRACK_ROW_HEIGHT,
+    TypeScaleExt as _, VerticalOnly as _, format_duration, theme,
 };
 use ymapi::CoverSize;
 
@@ -1803,7 +1803,8 @@ fn queue_panel(
     )
     .w_full()
     .h(rows_height)
-    .track_scroll(scroll);
+    .track_scroll(scroll)
+    .vertical_only();
 
     let dismiss = {
         let vm = vm.clone();
@@ -1819,6 +1820,9 @@ fn queue_panel(
         .child(
             v_flex()
                 .id("queue-panel")
+                // The panel frames the windowed list, which cannot take the
+                // lock itself; see `ui::AxisLockedScroll`.
+                .lock_scroll_axis(ScrollAxis::Vertical, scroll)
                 .w(QUEUE_PANEL_WIDTH)
                 .p(theme::SPACE_S)
                 .gap(theme::SPACE_XS)

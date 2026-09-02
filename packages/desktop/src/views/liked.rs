@@ -11,9 +11,10 @@ use gpui::{ClipboardItem, ElementId};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use ui::{
-    AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton, ContextMenu,
-    ContextMenuItem, EmptyState, FILTER_HEIGHT, FilterChip, FilterField, PageHeader, PillButton,
-    SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow, TypeScaleExt as _, theme,
+    AppIcon, AxisLockedScroll as _, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, BorderedButton,
+    ContextMenu, ContextMenuItem, EmptyState, FILTER_HEIGHT, FilterChip, FilterField, PageHeader,
+    PillButton, SKELETON_ROWS, ScrollAxis, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
+    TypeScaleExt as _, VerticalOnly as _, theme,
 };
 use ymapi::{CoverSize, TrackSummary};
 
@@ -165,6 +166,11 @@ pub struct Liked {
     /// wheel events, so it cannot share the handle above — and it must not be
     /// nested inside anything that scrolls, or one notch would move two.
     list_scroll: VirtualListScrollHandle,
+    /// The genre chip row's own sideways offset. A handle rather than element
+    /// state, because the row is item 0 of a windowed list and is dropped the
+    /// moment it scrolls out of the window; and because the axis lock needs
+    /// something to put an offset back through.
+    chips_scroll: ScrollHandle,
     /// Item sizes for the windowed list, memoised on what they describe.
     item_sizes: ItemSizes,
     /// Test-only: how many row items the windowed builder was asked to build on
@@ -242,6 +248,7 @@ impl Liked {
             input,
             scroll_handle: ScrollHandle::new(),
             list_scroll: VirtualListScrollHandle::new(),
+            chips_scroll: ScrollHandle::new(),
             item_sizes: ItemSizes::default(),
             #[cfg(test)]
             built_rows: std::cell::Cell::new(0),
@@ -405,7 +412,7 @@ impl Render for Liked {
                 &self.list_scroll,
                 cx,
                 move |cx: &mut Context<Self>| {
-                    let mut list = v_virtual_list(
+                    v_virtual_list(
                         cx.entity(),
                         "liked-tracks",
                         sizes,
@@ -438,6 +445,7 @@ impl Render for Liked {
                                 rows: &rows,
                                 chips: &chips,
                                 genre: genre.as_deref(),
+                                chips_scroll: &this.chips_scroll,
                                 ids: &ids,
                                 app: &this.app,
                                 player: &this.player,
@@ -455,20 +463,12 @@ impl Render for Liked {
                     // card rather than inside the inset.
                     .px(BODY_PADDING_X)
                     .pb(BODY_PADDING_BOTTOM)
-                    .track_scroll(&list_scroll);
-
-                    // Vertical only. `v_virtual_list` installs `overflow_scroll`
-                    // on *both* axes and measures item 0 at min-content width
-                    // (`virtual_list.rs:365`, `:310`) to size its content — and
-                    // the header item's min-content is the field plus every
-                    // `flex_none` chip, wider than a narrow window. Left as is,
-                    // a horizontal wheel over the chips dragged the whole list
-                    // sideways by that excess. There is no fluent setter for one
-                    // axis of an existing refinement, so it is written directly,
-                    // as the Home rail writes `restrict_scroll_to_axis`.
-                    list.style().overflow.x = Some(gpui::Overflow::Hidden);
-
-                    list.into_any_element()
+                    .track_scroll(&list_scroll)
+                    // The header item's min-content is the field plus every
+                    // `flex_none` chip, wider than a narrow window; see
+                    // `ui::VerticalOnly`.
+                    .vertical_only()
+                    .into_any_element()
                 },
             )
             .into_any_element();
@@ -497,6 +497,8 @@ struct Visible<'a> {
     chips: &'a Rc<[GenreChip]>,
     /// The selected genre id, `None` for `"Всё"`.
     genre: Option<&'a str>,
+    /// The chip row's sideways offset.
+    chips_scroll: &'a ScrollHandle,
     /// The ids the hero's actions queue. Not derivable from `rows`: metadata is
     /// hydrated in batches, so an unfiltered list holds every id long before it
     /// holds every row, and `Слушать далее` queues ids.
@@ -550,16 +552,16 @@ const ALL_GENRES: &str = "Всё";
 /// The design's Genre Chips (`Jl2FO`), drawn only when there is a genre to name.
 ///
 /// `min_w_0()` behind `flex_none` chips, and the row scrolls **itself** along
-/// x: on a window too narrow for every chip the overflow clips inside the row
-/// rather than pushing the Filter Row past the content card, and a horizontal
-/// wheel over the row brings the clipped chips in — the same shape as the Home
-/// rail. `restrict_scroll_to_axis`, for the reason the rail records: without
-/// it GPUI turns a vertical notch over the row into sideways travel, and the
-/// list beneath scrolls too. The cap is a count rather than a measurement, for
-/// the reason [`crate::model::GENRE_CHIP_CAP`] records.
+/// x, locked to that axis: on a window too narrow for every chip the overflow
+/// clips inside the row rather than pushing the Filter Row past the content
+/// card, and a sideways swipe over the row brings the clipped chips in without
+/// moving the list beneath — the same shape as the Home rail. The cap is a
+/// count rather than a measurement, for the reason
+/// [`crate::model::GENRE_CHIP_CAP`] records.
 fn genre_row(
     chips: &Rc<[GenreChip]>,
     selected: Option<&str>,
+    scroll: &ScrollHandle,
     cx: &mut Context<Liked>,
 ) -> impl IntoElement {
     let mut row = h_flex()
@@ -594,23 +596,9 @@ fn genre_row(
         );
     }
 
-    row.style().restrict_scroll_to_axis = Some(true);
     row.overflow_x_scroll()
-        // A trackpad swipe is never purely horizontal: a few px of vertical
-        // noise ride along, and GPUI's scroll listeners are bubble-phase with
-        // no stop of their own, so the list beneath applied that noise on every
-        // sideways swipe over the chips. Dispatch runs the row's own offset
-        // listener before this one (`div.rs` registers `on_scroll_wheel`
-        // listeners before `paint_scroll_listener`, and bubble iterates in
-        // reverse), so by the time this runs the row has scrolled and what is
-        // stopped is only the ancestors' turn. A vertical-dominant gesture
-        // still propagates, so a notch over the row scrolls the list.
-        .on_scroll_wheel(|event, window, cx| {
-            let delta = event.delta.pixel_delta(window.line_height());
-            if delta.x.abs() >= delta.y.abs() {
-                cx.stop_propagation();
-            }
-        })
+        .track_scroll(scroll)
+        .lock_scroll_axis(ScrollAxis::Horizontal, scroll)
 }
 
 /// The hero and the filter row, plus whatever else item 0 is carrying.
@@ -651,7 +639,7 @@ fn header_item(
                                 .child(FilterField::new(input)),
                         )
                         .when(!view.chips.is_empty(), |this| {
-                            this.child(genre_row(view.chips, view.genre, cx))
+                            this.child(genre_row(view.chips, view.genre, view.chips_scroll, cx))
                         }),
                 ),
         )

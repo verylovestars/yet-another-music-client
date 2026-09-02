@@ -6,8 +6,8 @@ use gpui::{
 };
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 use ui::{
-    AppIcon, BorderedButton, LoadingLine, PROVISIONAL_NOTE, SPINNER_SIZE_SMALL, ShelfCard,
-    TrackRow, TypeScaleExt as _, theme,
+    AppIcon, AxisLockedScroll as _, BorderedButton, LoadingLine, PROVISIONAL_NOTE,
+    SPINNER_SIZE_SMALL, ScrollAxis, ShelfCard, TrackRow, TypeScaleExt as _, theme,
 };
 use ymapi::CoverSize;
 
@@ -552,26 +552,18 @@ fn recent_section(
                 })
                 .collect();
 
-            let mut rail = h_flex()
+            // Locked to x: a swipe over the rail moves the rail and not the
+            // page, and a swipe down the page over the rail does not drag the
+            // rail. `ui::AxisLockedScroll` records how.
+            h_flex()
                 .id("recent-rail")
                 .w_full()
                 .items_start()
                 .justify_start()
-                .gap(px(20.));
-
-            // GPUI converts a *vertical* wheel delta into horizontal travel on
-            // an element that scrolls only in x, unless this is set — and
-            // `Style::default()` leaves it `false`
-            // (`gpui-0.2.2/src/style.rs:741`, `src/elements/div.rs:2424-2437`).
-            // The listener is bubble-phase and does not stop propagation, so
-            // without this a wheel over the rail would scroll the page *and*
-            // drag the rail sideways at once. GPUI's own comment calls it
-            // "hijacked" (`src/style.rs:172-179`). There is no fluent setter for
-            // it in 0.2.2, so the refinement is written directly.
-            rail.style().restrict_scroll_to_axis = Some(true);
-
-            rail.overflow_x_scroll()
+                .gap(px(20.))
+                .overflow_x_scroll()
                 .track_scroll(rail_scroll)
+                .lock_scroll_axis(ScrollAxis::Horizontal, rail_scroll)
                 .children(cards)
                 .into_any_element()
         }

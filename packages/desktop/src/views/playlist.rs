@@ -11,7 +11,7 @@ use gpui_component::{IconNamed as _, VirtualListScrollHandle, h_flex, v_flex, v_
 use ui::{
     AppIcon, BODY_GAP, BODY_PADDING_BOTTOM, BODY_PADDING_X, ContextMenu, EmptyState, PageContainer,
     PageContent, PageHeader, PillButton, SKELETON_ROWS, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
-    TrailingControl, TypeScaleExt as _, theme,
+    TrailingControl, TypeScaleExt as _, VerticalOnly as _, theme,
 };
 use ymapi::{ContextKind, ContextRef, CoverSize};
 
@@ -333,7 +333,8 @@ impl Render for Playlist {
                     })
                     .px(BODY_PADDING_X)
                     .pb(BODY_PADDING_BOTTOM)
-                    .track_scroll(&scroll),
+                    .track_scroll(&scroll)
+                    .vertical_only(),
                 ),
             )
             .when(visible.is_empty(), |this| {

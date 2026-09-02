@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{IconNamed as _, h_flex, v_flex};
 
-use crate::{AppIcon, TypeScaleExt as _, theme};
+use crate::{AppIcon, AxisLockedScroll as _, ScrollAxis, TypeScaleExt as _, theme};
 
 /// The handler shape every clickable widget in this package takes.
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -374,6 +374,10 @@ impl RenderOnce for PageContent {
             .flex_1()
             .min_h_0()
             .w_full()
+            // On the body in both forms: in the scrolling form it is the
+            // scroller, and in the framing form it is the element that frames
+            // one, which is where a windowed list's lock has to live.
+            .lock_scroll_axis(ScrollAxis::Vertical, &handle)
             .when(self.scrolls_itself, |this| {
                 this.overflow_y_scroll()
                     .track_scroll(&handle)
