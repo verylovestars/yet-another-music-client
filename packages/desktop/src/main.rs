@@ -20,8 +20,8 @@ use features::{AccountMenu, Player};
 use model::{AfterLastWindow, Appearance, PreferencesStore, Route, after_last_window};
 use viewmodel::{
     AppVm, CollectionVm, LibraryVm, LikedVm, LikesVm, LiveBackend, LiveEntities, LiveGenres,
-    LiveLibrary, LiveLikes, LivePlaylistCreate, PlayerVm, PlaylistCreateVm, PreferencesVm,
-    RouteChanged, SessionVm, ThemeVm,
+    LiveLibrary, LiveLikes, LivePlaylistCreate, LiveWave, PlayerVm, PlaylistCreateVm,
+    PreferencesVm, RouteChanged, SessionVm, ThemeVm, WaveVm,
 };
 use views::{Collection, Home, Liked, Playlist, Search, Settings};
 
@@ -186,6 +186,12 @@ fn services(cx: &mut App) -> Services {
     let playlist_create = cx.new(|_| PlaylistCreateVm::new(Rc::new(LivePlaylistCreate)));
     PlaylistCreateVm::set_global(playlist_create.clone(), cx);
     playlist_create.update(cx, |create, cx| create.watch_session(cx));
+
+    // "Моя волна" outlives Home: it keeps refilling the queue and reporting
+    // to the rotor on any page, so it is rooted beside the player it drives.
+    let wave = cx.new(|_| WaveVm::new(player.clone(), Rc::new(LiveWave)));
+    WaveVm::set_global(wave.clone(), cx);
+    wave.update(cx, |wave, cx| wave.watch_player(cx));
 
     // Both watches ask the same rule. The player one fires on every notify,
     // which is cheap and covers the queue ending, a fault and a sign-out;

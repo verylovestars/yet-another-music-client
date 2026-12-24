@@ -62,13 +62,17 @@ impl WaveFeedback {
                 "timestamp": timestamp,
                 "trackId": track_id,
             }),
-            Self::TrackFinished { track_id, played, .. } => json!({
+            Self::TrackFinished {
+                track_id, played, ..
+            } => json!({
                 "type": "trackFinished",
                 "timestamp": timestamp,
                 "trackId": track_id,
                 "totalPlayedSeconds": played.as_secs_f64(),
             }),
-            Self::Skip { track_id, played, .. } => json!({
+            Self::Skip {
+                track_id, played, ..
+            } => json!({
                 "type": "skip",
                 "timestamp": timestamp,
                 "trackId": track_id,

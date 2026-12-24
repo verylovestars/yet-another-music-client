@@ -17263,3 +17263,156 @@ async fn cancelling_creates_nothing(cx: &mut TestAppContext) {
         assert!(library.created_playlists().is_empty());
     });
 }
+
+// --- "Моя волна": refill and feedback ---------------------------------------
+
+/// A rotor that hands out scripted batches and records what it was told.
+#[derive(Default)]
+struct FakeWave {
+    batches: RefCell<std::collections::VecDeque<ymapi::WaveBatch>>,
+    asked_after: RefCell<Vec<Option<String>>>,
+    told: RefCell<Vec<ymapi::WaveFeedback>>,
+}
+
+impl FakeWave {
+    fn kinds(&self) -> Vec<String> {
+        self.told
+            .borrow()
+            .iter()
+            .map(|feedback| match feedback {
+                ymapi::WaveFeedback::RadioStarted => "radioStarted".to_string(),
+                ymapi::WaveFeedback::TrackStarted { track_id, .. } => format!("start:{track_id}"),
+                ymapi::WaveFeedback::TrackFinished { track_id, .. } => format!("finish:{track_id}"),
+                ymapi::WaveFeedback::Skip { track_id, .. } => format!("skip:{track_id}"),
+            })
+            .collect()
+    }
+}
+
+impl crate::viewmodel::WaveBackend for Rc<FakeWave> {
+    fn batch(
+        &self,
+        _token: AccessToken,
+        after: Option<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ymapi::WaveBatch, ApiError>>>>
+    {
+        self.asked_after.borrow_mut().push(after);
+        let next = self.batches.borrow_mut().pop_front();
+        Box::pin(async move { next.ok_or_else(|| ApiError::Service("no batch".into())) })
+    }
+
+    fn feedback(
+        &self,
+        _token: AccessToken,
+        feedback: ymapi::WaveFeedback,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ApiError>>>> {
+        self.told.borrow_mut().push(feedback);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn wave_batch(batch_id: &str, ids: &[&str]) -> ymapi::WaveBatch {
+    ymapi::WaveBatch {
+        batch_id: batch_id.to_string(),
+        tracks: ids
+            .iter()
+            .map(|id| TrackSummary {
+                id: (*id).to_string(),
+                title: String::new(),
+                artists: String::new(),
+                cover_uri: None,
+                duration: None,
+                album_id: None,
+                genre: None,
+            })
+            .collect(),
+    }
+}
+
+/// A signed-in player plus a wave watching it.
+type WiredWave = (
+    Entity<PlayerVm>,
+    Arc<FakeEngine>,
+    Rc<FakeBackend>,
+    Entity<crate::viewmodel::WaveVm>,
+    Rc<FakeWave>,
+);
+
+fn wired_wave(cx: &mut TestAppContext) -> WiredWave {
+    let (player, engine, backend) = wired_player(cx);
+    let rotor = Rc::new(FakeWave::default());
+    let wave = cx.update(|cx| {
+        SessionVm::global(cx).update(cx, |session, cx| {
+            session.authenticate_for_test(account(), cx)
+        });
+        let wave =
+            cx.new(|_| crate::viewmodel::WaveVm::new(player.clone(), Rc::new(rotor.clone())));
+        wave.update(cx, |wave, cx| wave.watch_player(cx));
+        wave
+    });
+    (player, engine, backend, wave, rotor)
+}
+
+/// The wave reports its start and each track, and asks for the next batch
+/// after the last queued id before the queue runs dry, then appends it.
+#[gpui::test]
+async fn the_wave_refills_before_running_dry_and_reports_each_track(cx: &mut TestAppContext) {
+    let (player, engine, backend, wave, rotor) = wired_wave(cx);
+    for id in ["1", "2", "3", "4"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+    rotor
+        .batches
+        .borrow_mut()
+        .push_back(wave_batch("b2", &["3", "4"]));
+
+    cx.update(|cx| wave.update(cx, |wave, cx| wave.begin(wave_batch("b1", &["1", "2"]), cx)));
+    cx.run_until_parked();
+
+    assert_eq!(rotor.kinds(), ["radioStarted", "start:1"]);
+    assert_eq!(*rotor.asked_after.borrow(), [Some("2".to_string())]);
+    player.read_with(cx, |player, _| {
+        assert_eq!(player.queue_ids_for_test(), ["1", "2", "3", "4"]);
+    });
+
+    engine.emit(audio::AudioEvent::EndOfTrack {
+        reason: audio::EndReason::FileEnd,
+    });
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+
+    assert_eq!(
+        rotor.kinds(),
+        ["radioStarted", "start:1", "finish:1", "start:2"]
+    );
+}
+
+/// Leaving a wave track early is a skip, and playing something outside the
+/// wave ends it: no more feedback, no more refills.
+#[gpui::test]
+async fn a_skip_is_reported_and_other_music_ends_the_wave(cx: &mut TestAppContext) {
+    let (player, _engine, backend, wave, rotor) = wired_wave(cx);
+    for id in ["1", "2", "3", "x"] {
+        backend.offer(id, PlaybackLimit::Full);
+    }
+
+    cx.update(|cx| {
+        wave.update(cx, |wave, cx| {
+            wave.begin(wave_batch("b1", &["1", "2", "3"]), cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| player.update(cx, |player, cx| player.next_track(cx)));
+    cx.run_until_parked();
+
+    assert_eq!(
+        rotor.kinds(),
+        ["radioStarted", "start:1", "skip:1", "start:2"]
+    );
+
+    cx.update(|cx| player.update(cx, |player, cx| player.load_track("x", cx)));
+    cx.run_until_parked();
+
+    assert_eq!(rotor.kinds().last().map(String::as_str), Some("skip:2"));
+    wave.read_with(cx, |wave, _| assert!(!wave.is_active()));
+}

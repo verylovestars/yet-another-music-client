@@ -1166,7 +1166,10 @@ impl YMApi {
     pub async fn wave_feedback(&self, feedback: WaveFeedback) -> Result<(), ApiError> {
         self.require_account()?;
 
-        let mut url = format!("{}rotor/station/{MY_WAVE_STATION}/feedback", yandex_music::API_PATH);
+        let mut url = format!(
+            "{}rotor/station/{MY_WAVE_STATION}/feedback",
+            yandex_music::API_PATH
+        );
         if let Some(batch_id) = feedback.batch_id() {
             url.push_str("?batch-id=");
             url.push_str(batch_id);

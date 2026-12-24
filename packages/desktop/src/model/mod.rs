@@ -41,6 +41,7 @@ mod shuffle;
 mod theme;
 mod track_count;
 mod track_id_set;
+mod wave;
 mod window_policy;
 
 pub use collection::CollectionTab;
@@ -76,4 +77,5 @@ pub use shuffle::{seed_from_clock, shuffled};
 pub use theme::{Appearance, ThemeMode};
 pub use track_count::track_count;
 pub use track_id_set::{RemovedId, TrackIdSet};
+pub use wave::WaveSession;
 pub use window_policy::{AfterLastWindow, after_last_window};

@@ -236,6 +236,35 @@ impl Queue {
         true
     }
 
+    /// Add ids at the very end of the queue.
+    ///
+    /// Refused with `false` for an empty queue (nothing is playing to continue
+    /// from) and for an empty input. Under shuffle the ids go at the end of the
+    /// remembered order too, so restoring keeps them last.
+    pub fn append(&mut self, ids: impl IntoIterator<Item = String>) -> bool {
+        let appended: Vec<String> = ids.into_iter().collect();
+        if self.is_empty() || appended.is_empty() {
+            return false;
+        }
+
+        let at = self.ids.len();
+        let count = appended.len();
+        let mut queue = self.ids.to_vec();
+        queue.extend(appended.iter().cloned());
+        self.ids = Rc::from(queue);
+
+        if let Some(order) = &mut self.original {
+            let into = order.ids.len();
+            let mut ids = order.ids.to_vec();
+            ids.extend(appended);
+            order.ids = Rc::from(ids);
+            order.positions.extend(into..into + count);
+        }
+
+        debug_assert_eq!(self.ids.len(), at + count);
+        true
+    }
+
     /// Put the entries *after* the current one in a random order, remembering
     /// the order they were in.
     ///
@@ -362,6 +391,23 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appending keeps the current entry and puts the new ids last, in order.
+    #[test]
+    fn appended_ids_go_last_and_survive_a_restore() {
+        let mut queue = Queue::new(Rc::from(["a".into(), "b".into(), "c".into()]), 0).unwrap();
+        queue.shuffle_upcoming(7);
+        assert!(queue.append(["d".to_string(), "e".to_string()]));
+        assert_eq!(queue.current_id(), Some("a"));
+        assert_eq!(queue.len(), 5);
+        assert!(queue.restore_order());
+        assert_eq!(queue.upcoming(), ["b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn an_empty_queue_refuses_to_append() {
+        assert!(!Queue::default().append(["a".to_string()]));
+    }
 
     /// The insertion goes after the current entry and the current entry does
     /// not move: the whole point is that what is playing keeps playing.

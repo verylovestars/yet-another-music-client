@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audio::{AudioEngine, AudioEvent, EndReason, PlayRequest};
-use gpui::{Context, Task};
+use gpui::{Context, EventEmitter, Task};
 use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
 
 use crate::model::{
@@ -33,6 +33,26 @@ pub(crate) const QUEUE_PAGE: usize = 50;
 
 type ActivationFuture = Pin<Box<dyn Future<Output = Result<Activation, ApiError>>>>;
 type TracksFuture = Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ApiError>>>>;
+
+/// What the player tells its listeners about the track it holds.
+///
+/// Emitted, not observed: a listener that only saw notifies would have to diff
+/// the whole player on every quarter-second tick to learn that a track began or
+/// ended. The wave is the reader — the rotor learns from exactly these moments.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaybackEvent {
+    /// Audio for `track_id` started.
+    Started { track_id: String },
+    /// The track that started is over. `finished` is true when it ran to its
+    /// end (or crossfaded out at it) and false when the listener left it.
+    Ended {
+        track_id: String,
+        played: Duration,
+        finished: bool,
+    },
+}
+
+impl EventEmitter<PlaybackEvent> for PlayerVm {}
 
 /// Where the player's data comes from.
 ///
@@ -174,6 +194,10 @@ pub struct PlayerVm {
     queue_task: Option<Task<()>>,
     /// Watches the session so signing out stops the sound.
     session_watch: Option<gpui::Subscription>,
+    /// The track whose [`PlaybackEvent::Started`] went out and whose
+    /// [`PlaybackEvent::Ended`] has not. One end per start, whichever path
+    /// ends it first.
+    started: Option<String>,
 }
 
 impl PlayerVm {
@@ -206,6 +230,7 @@ impl PlayerVm {
             tick: None,
             queue_task: None,
             session_watch: None,
+            started: None,
         }
     }
 
@@ -455,6 +480,7 @@ impl PlayerVm {
     /// the lie this change was written to remove. No request is issued and no
     /// fault is raised: nothing failed.
     pub fn show_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+        self.end_started(false, cx);
         self.engine.stop();
         self.track = Some(track);
         self.limit = None;
@@ -815,6 +841,25 @@ impl PlayerVm {
         self.fetch_queue_metadata(self.queue_requested.saturating_add(QUEUE_PAGE), cx);
     }
 
+    /// Command: add ids to the end of the queue without touching what plays.
+    ///
+    /// How an endless source — the wave — keeps going: the next batch lands
+    /// behind the current one, so the transport walks into it as if it had
+    /// always been there.
+    pub fn append_to_queue(&mut self, ids: Rc<[String]>, cx: &mut Context<Self>) {
+        if !self.queue.append(ids.iter().cloned()) {
+            return;
+        }
+
+        self.queue_tracks = Rc::from([]);
+        self.queue_requested = 0;
+        cx.notify();
+
+        if self.queue_visible {
+            self.load_queue_metadata(cx);
+        }
+    }
+
     /// Command: hide the queue panel. Separate from the toggle so an outside
     /// click or Escape cannot accidentally reopen it.
     pub fn close_queue(&mut self, cx: &mut Context<Self>) {
@@ -831,6 +876,7 @@ impl PlayerVm {
     /// The track stays on screen: the user can still see what they had, and the
     /// transport shows its paused state rather than claiming to play.
     pub fn stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.end_started(false, cx);
         self.engine.stop();
         self.play_state = PlayState::Paused;
         self.stream_loaded = false;
@@ -898,6 +944,10 @@ impl PlayerVm {
         let quality = Self::quality(cx);
         let backend = self.backend.clone();
 
+        // Whatever was playing is being left. If it already ended on its own,
+        // this is a no-op.
+        self.end_started(false, cx);
+
         // Cleared here rather than on success: the bar must not keep showing a
         // failure from the track before this one while this one is loading.
         self.fault = None;
@@ -964,9 +1014,25 @@ impl PlayerVm {
                 self.stream_loaded = true;
                 self.play_state = PlayState::Playing;
                 self.start_tick(cx);
+                if let Some(track) = &self.track {
+                    let track_id = track.id.clone();
+                    self.started = Some(track_id.clone());
+                    cx.emit(PlaybackEvent::Started { track_id });
+                }
                 cx.notify();
             }
             Err(fault) => self.fail(PlaybackFault::from_audio(fault), cx),
+        }
+    }
+
+    /// Emit the end of the started track, once.
+    fn end_started(&mut self, finished: bool, cx: &mut Context<Self>) {
+        if let Some(track_id) = self.started.take() {
+            cx.emit(PlaybackEvent::Ended {
+                track_id,
+                played: self.position,
+                finished,
+            });
         }
     }
 
@@ -1019,6 +1085,7 @@ impl PlayerVm {
             Some(AudioEvent::EndOfTrack {
                 reason: EndReason::FileEnd,
             }) => {
+                self.end_started(true, cx);
                 self.next_track(cx);
                 // Whatever happens next started its own tick or stopped
                 // playback; this one is done either way.
@@ -1059,6 +1126,7 @@ impl PlayerVm {
                     && let Some(index) = self.queue.next_index(self.repeat)
                 {
                     self.crossfade_started = true;
+                    self.end_started(true, cx);
                     self.go_to(index, Some(CROSSFADE), cx);
                     return false;
                 }

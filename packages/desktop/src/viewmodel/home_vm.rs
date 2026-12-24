@@ -2,7 +2,7 @@ use gpui::{Context, Entity, Task};
 use ymapi::YMApi;
 
 use crate::model::{DESIGNED_ROWS, RecentState, ShelfState, WaveState};
-use crate::viewmodel::{PlayerVm, SessionVm};
+use crate::viewmodel::{PlayerVm, SessionVm, WaveVm};
 
 /// Home's fetch state.
 ///
@@ -199,19 +199,32 @@ impl HomeVm {
 
         self.wave_task = Some(cx.spawn(async move |this, cx| {
             let result = match YMApi::authenticated(&token) {
-                Ok(api) => api.wave_tracks().await,
+                Ok(api) => api.wave_batch(None).await,
                 Err(error) => Err(error),
             };
 
             this.update(cx, |this, cx| {
-                let (state, ids) = WaveState::for_result(result);
+                let (batch, tracks) = match result {
+                    Ok(batch) => {
+                        let tracks = Ok(batch.tracks.clone());
+                        (Some(batch), tracks)
+                    }
+                    Err(error) => (None, Err(error)),
+                };
+                let (state, ids) = WaveState::for_result(tracks);
                 this.wave = state;
 
                 if !ids.is_empty() {
-                    // The whole wave becomes the queue, starting at its first
-                    // track, so the transport advances through the stream the
-                    // rotor returned instead of stopping after one track.
-                    player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx));
+                    // The root wave takes over: it queues the batch, reports to
+                    // the rotor and appends the next batch before this one runs
+                    // out, on any page. Without it (a test building Home
+                    // alone) the batch still plays as a plain queue.
+                    match (WaveVm::try_global(cx), batch) {
+                        (Some(wave), Some(batch)) => {
+                            wave.update(cx, |wave, cx| wave.begin(batch, cx));
+                        }
+                        _ => player.update(cx, |player, cx| player.play_queue(ids.into(), 0, cx)),
+                    }
                 }
 
                 cx.notify();

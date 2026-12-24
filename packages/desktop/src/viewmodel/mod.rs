@@ -32,6 +32,7 @@ mod search_history_vm;
 mod search_vm;
 mod session_vm;
 mod theme_vm;
+mod wave_vm;
 pub use app_vm::{AppVm, RouteChanged};
 #[cfg(test)]
 pub(crate) use collection_vm::ENTITY_UNLIKE_FAILED;
@@ -65,7 +66,7 @@ pub(crate) use likes_vm::LikesBackend;
 #[cfg(test)]
 pub use likes_vm::{DislikeChanged, DislikeRefused};
 pub use likes_vm::{LikeChanged, LikeRefused, LikesVm, LiveLikes};
-pub use player_vm::{LiveBackend, PlayerVm};
+pub use player_vm::{LiveBackend, PlaybackEvent, PlayerVm};
 /// The seam the headless suite implements. Production only ever needs
 /// [`LiveBackend`], so naming the trait outside tests would be noise.
 #[cfg(test)]
@@ -82,3 +83,6 @@ pub use search_history_vm::SearchHistoryVm;
 pub use search_vm::{SearchBackend, SearchVm};
 pub use session_vm::SessionVm;
 pub use theme_vm::ThemeVm;
+#[cfg(test)]
+pub(crate) use wave_vm::WaveBackend;
+pub use wave_vm::{LiveWave, WaveVm};
