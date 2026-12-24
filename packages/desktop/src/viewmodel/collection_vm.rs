@@ -4,13 +4,13 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{App, ClipboardItem, Context, Entity, Subscription, Task};
-use ymapi::{AccessToken, ApiError, ContextDetail, ContextRef, TrackSummary, YMApi};
+use ya_music::{AccessToken, Client, Error, Track, Tracklist, TracklistId};
 
 use crate::model::{CollectionTab, EntityPlay, seed_from_clock, shuffled};
 use crate::viewmodel::{LibraryVm, LikesVm, PlayerVm, SessionVm};
 
-type DetailFuture = Pin<Box<dyn Future<Output = Result<ContextDetail, ApiError>>>>;
-type EntityMutationFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>>>>;
+type DetailFuture = Pin<Box<dyn Future<Output = Result<Tracklist, Error>>>>;
+type EntityMutationFuture = Pin<Box<dyn Future<Output = Result<(), Error>>>>;
 
 /// Shown when a card's play control could not get the entity's tracks.
 ///
@@ -53,7 +53,7 @@ pub trait EntityBackend: 'static {
     /// Not account-bound — `context_detail` succeeds without a token — but it
     /// takes one anyway so a signed-in user's request carries their session,
     /// exactly as the detail screen's does.
-    fn context_detail(&self, token: Option<AccessToken>, context: ContextRef) -> DetailFuture;
+    fn context_detail(&self, token: Option<AccessToken>, context: TracklistId) -> DetailFuture;
 
     /// Put one album or playlist into the account's library, or take it out.
     ///
@@ -63,7 +63,7 @@ pub trait EntityBackend: 'static {
     fn set_entity_liked(
         &self,
         token: AccessToken,
-        context: ContextRef,
+        context: TracklistId,
         liked: bool,
     ) -> EntityMutationFuture;
 }
@@ -72,40 +72,40 @@ pub trait EntityBackend: 'static {
 pub struct LiveEntities;
 
 impl EntityBackend for LiveEntities {
-    fn context_detail(&self, token: Option<AccessToken>, context: ContextRef) -> DetailFuture {
+    fn context_detail(&self, token: Option<AccessToken>, context: TracklistId) -> DetailFuture {
         Box::pin(async move {
             let api = match token {
-                Some(token) => YMApi::authenticated(&token)?,
-                None => YMApi::anonymous()?,
+                Some(token) => Client::authenticated(&token)?,
+                None => Client::anonymous()?,
             };
 
-            api.context_detail(context).await
+            api.tracklist(context).await
         })
     }
 
     fn set_entity_liked(
         &self,
         token: AccessToken,
-        context: ContextRef,
+        context: TracklistId,
         liked: bool,
     ) -> EntityMutationFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // `account()` first, for the reason `liked_albums` gives above and
             // with a sharper edge here: the like endpoints are addressed by the
             // account's own uid, a fresh client has not learned it, and
-            // `set_album_liked` refuses with `RequiresAccount` before anything
+            // `like_album` refuses with `AccountNotLoaded` before anything
             // goes out. Without this line every «Убрать из любимых» in the app
             // fails for a user who is plainly signed in, and no test with a fake
             // library can see it.
             api.account().await?;
 
             match context {
-                ContextRef::Album { id } => api.set_album_liked(id, liked).await,
-                ContextRef::Playlist { uid, kind } => {
-                    api.set_playlist_liked(uid, kind, liked).await
-                }
+                TracklistId::Album(id) if liked => api.like_album(id).await,
+                TracklistId::Album(id) => api.unlike_album(id).await,
+                TracklistId::Playlist(id) if liked => api.like_playlist(id).await,
+                TracklistId::Playlist(id) => api.unlike_playlist(id).await,
             }
         })
     }
@@ -139,7 +139,7 @@ pub struct CollectionVm {
     ///
     /// Keyed rather than ordered because order is the liked set's answer, not
     /// this cache's: it is asked "what is this id" and nothing else.
-    preview_meta: HashMap<String, TrackSummary>,
+    preview_meta: HashMap<String, Track>,
     /// Ids already requested, so a re-derive does not request them again.
     ///
     /// Distinct from `preview_meta`: an id that was asked about and never
@@ -166,7 +166,7 @@ pub struct CollectionVm {
     /// the first and the superseded response is dropped on arrival. A user who
     /// clicks a second card has changed their mind, and two queues racing to the
     /// player is the failure that would let the one they did *not* choose win.
-    playing: Option<ContextRef>,
+    playing: Option<TracklistId>,
     /// Which entity the outstanding track fetch is for, whatever the user asked
     /// to have done with it.
     ///
@@ -175,7 +175,7 @@ pub struct CollectionVm {
     /// it. This one is the supersede guard, and it has to hold for «Слушать
     /// далее» and «Перемешать» too: a guard read off the spinner would drop
     /// every menu-driven response as though it had been superseded.
-    queueing: Option<ContextRef>,
+    queueing: Option<TracklistId>,
     /// Retained: dropping cancels. Separate from the tab tasks for the same
     /// reason those are separate from each other.
     play_task: Option<Task<()>>,
@@ -189,7 +189,7 @@ pub struct CollectionVm {
     /// would silently leave the first entity in the library while the grid
     /// reloaded without it. Keyed by entity, so a repeat on the *same* card
     /// still supersedes, and cleared when the request answers.
-    like_tasks: HashMap<ContextRef, Task<()>>,
+    like_tasks: HashMap<TracklistId, Task<()>>,
 }
 
 impl CollectionVm {
@@ -236,7 +236,7 @@ impl CollectionVm {
     /// It stops at the first id whose metadata has not arrived rather than
     /// skipping past it: the rows are a preview of the top of the list, and
     /// drawing the fifth where the second belongs would state a false order.
-    pub fn preview(&self, cx: &App) -> Vec<TrackSummary> {
+    pub fn preview(&self, cx: &App) -> Vec<Track> {
         let ids = LikesVm::global(cx).read(cx).liked().shared_ids();
 
         ids.iter()
@@ -248,7 +248,7 @@ impl CollectionVm {
     // --- Commands ---------------------------------------------------------
 
     /// Which card, if any, is waiting on the tracks its play control asked for.
-    pub fn playing(&self) -> Option<ContextRef> {
+    pub fn playing(&self) -> Option<TracklistId> {
         self.playing
     }
 
@@ -264,7 +264,7 @@ impl CollectionVm {
     /// the session.
     pub fn play_entity(
         &mut self,
-        context: ContextRef,
+        context: TracklistId,
         player: &Entity<PlayerVm>,
         cx: &mut Context<Self>,
     ) {
@@ -275,7 +275,7 @@ impl CollectionVm {
     /// choose, starting immediately.
     pub fn shuffle_entity(
         &mut self,
-        context: ContextRef,
+        context: TracklistId,
         player: &Entity<PlayerVm>,
         cx: &mut Context<Self>,
     ) {
@@ -286,7 +286,7 @@ impl CollectionVm {
     /// track, in order, starting nothing.
     pub fn play_next_entity(
         &mut self,
-        context: ContextRef,
+        context: TracklistId,
         player: &Entity<PlayerVm>,
         cx: &mut Context<Self>,
     ) {
@@ -299,7 +299,7 @@ impl CollectionVm {
     /// would be three chances to get the race wrong.
     fn queue_entity(
         &mut self,
-        context: ContextRef,
+        context: TracklistId,
         disposition: EntityPlay,
         player: &Entity<PlayerVm>,
         cx: &mut Context<Self>,
@@ -381,7 +381,7 @@ impl CollectionVm {
     /// account's library.
     ///
     /// The collection reloads on success; see the reload site below for why.
-    pub fn unlike_entity(&mut self, context: ContextRef, cx: &mut Context<Self>) {
+    pub fn unlike_entity(&mut self, context: TracklistId, cx: &mut Context<Self>) {
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             return;
         };
@@ -431,8 +431,8 @@ impl CollectionVm {
     /// is built from the identity the card already carries
     /// (`design.md` decision 9), because the service has no share-link endpoint
     /// to ask.
-    pub fn share_entity(&mut self, context: ContextRef, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(ymapi::share_url(context)));
+    pub fn share_entity(&mut self, context: TracklistId, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(context.web_url()));
         self.notice = Some(LINK_COPIED);
         cx.notify();
     }
@@ -516,7 +516,7 @@ impl CollectionVm {
         self.requested.extend(missing.iter().cloned());
 
         self.task = Some(cx.spawn(async move |this, cx| {
-            let Ok(api) = YMApi::authenticated(&token) else {
+            let Ok(api) = Client::authenticated(&token) else {
                 return;
             };
 
@@ -580,7 +580,7 @@ impl CollectionVm {
     /// The metadata pass itself is a live request no test has an account for, so
     /// this is how a test gets rows into the cache. It is the same fold the task
     /// performs, kept to one place so a test cannot exercise a different one.
-    pub fn hydrate_for_test(&mut self, tracks: Vec<TrackSummary>, cx: &mut Context<Self>) {
+    pub fn hydrate_for_test(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
         for track in tracks {
             self.preview_meta.insert(track.id.clone(), track);
         }

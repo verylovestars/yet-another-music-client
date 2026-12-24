@@ -10,8 +10,7 @@ your_project/
 ├─ Cargo.toml
 ├─ packages/
 │  ├─ desktop/        # The application binary
-│  ├─ ui/             # Shared widgets, design tokens and embedded assets
-│  └─ ymapi/          # Yandex Music API client
+│  └─ ui/             # Shared widgets, design tokens and embedded assets
 └─ tools/
    └─ icons/          # Sprite sheet and the script that flattens it
 ```
@@ -78,9 +77,11 @@ next to each one), the `Navbar`/`Avatar`/`PageHeader` widgets, and the embedded
 Assets are compiled into the binary with `rust-embed` from `packages/ui/assets`
 and addressed by path, e.g. `svg().path("icons/heart.svg")`.
 
-### `ymapi`
+### Our crates on crates.io
 
-The Yandex Music HTTP client. It has no UI dependencies.
+- [`ya-music`](https://crates.io/crates/ya-music): the Yandex Music client.
+- [`rodio-http-player`](https://crates.io/crates/rodio-http-player): plays audio
+  from an HTTP URL.
 
 ## Icons
 

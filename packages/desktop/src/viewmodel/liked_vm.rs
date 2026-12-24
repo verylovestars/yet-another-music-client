@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Context, Entity, Subscription, Task};
-use ymapi::{AccessToken, ApiError, GenreTitle, TrackSummary, YMApi};
+use ya_music::{AccessToken, Client, Error, Genre, Track};
 
 use crate::model::{
     GENRE_CHIP_CAP, GenreChip, LibraryState, RemovedTrack, TrackIdSet, duration_line, genre_chips,
@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::viewmodel::{LikeChanged, LikeRefused, LikesVm, PlayerVm, SessionVm};
 
-type GenresFuture = Pin<Box<dyn Future<Output = Result<Vec<GenreTitle>, ApiError>>>>;
+type GenresFuture = Pin<Box<dyn Future<Output = Result<Vec<Genre>, Error>>>>;
 
 /// Where the genre catalogue comes from.
 ///
@@ -38,8 +38,8 @@ impl GenresBackend for LiveGenres {
     fn genres(&self, token: Option<AccessToken>) -> GenresFuture {
         Box::pin(async move {
             let api = match token {
-                Some(token) => YMApi::authenticated(&token)?,
-                None => YMApi::anonymous()?,
+                Some(token) => Client::authenticated(&token)?,
+                None => Client::anonymous()?,
             };
 
             // No `account()` first, unlike every likes endpoint: the catalogue
@@ -51,7 +51,7 @@ impl GenresBackend for LiveGenres {
 
 /// The genre catalogue, as this entity knows it.
 ///
-/// Held here rather than inside `YMApi` because a cache there would be no cache
+/// Held here rather than inside `Client` because a cache there would be no cache
 /// at all: every caller in this app builds a fresh client per request, so the
 /// answer has to be retained by something that outlives one.
 enum GenreTitles {
@@ -126,7 +126,7 @@ pub struct LikedVm {
     /// every scroll, which is the shape `queue_ids` already exists to avoid
     /// (`model/library.rs`). With an empty filter these *are* the library's own
     /// handles, so the unfiltered screen allocates nothing.
-    visible: (Rc<[TrackSummary]>, Rc<[String]>),
+    visible: (Rc<[Track]>, Rc<[String]>),
     /// The message shown when a mutation failed, e.g. an unlike the service
     /// refused. Separate from `LibraryState` because the list is still loaded
     /// and usable — the failure is about one row, not about the library.
@@ -217,7 +217,7 @@ impl LikedVm {
     }
 
     /// The rows to draw, shared rather than copied.
-    pub fn visible_rows(&self) -> Rc<[TrackSummary]> {
+    pub fn visible_rows(&self) -> Rc<[Track]> {
         Rc::clone(&self.visible.0)
     }
 
@@ -294,7 +294,7 @@ impl LikedVm {
             && !library
                 .rows()
                 .iter()
-                .any(|row| row.genre.as_deref() == Some(genre))
+                .any(|row| row.genre_id.as_deref() == Some(genre))
         {
             self.genre = None;
         }
@@ -526,7 +526,7 @@ impl LikedVm {
         };
 
         self.task = Some(cx.spawn(async move |this, cx| {
-            let Ok(api) = YMApi::authenticated(&token) else {
+            let Ok(api) = Client::authenticated(&token) else {
                 return;
             };
 
@@ -562,7 +562,7 @@ impl LikedVm {
     ///
     /// `false` when there is no loaded library left to splice into, which ends
     /// the hydration.
-    fn apply_batch(&mut self, answered: Vec<TrackSummary>, cx: &mut Context<Self>) -> bool {
+    fn apply_batch(&mut self, answered: Vec<Track>, cx: &mut Context<Self>) -> bool {
         let Some(next) = self.library.with_rows(answered) else {
             return false;
         };
@@ -698,12 +698,7 @@ pub const UNLIKE_FAILED: &str = "Не удалось убрать трек из 
 #[cfg(test)]
 impl LikedVm {
     /// Put a loaded library in place with no network round-trip.
-    pub fn load_for_test(
-        &mut self,
-        ids: Vec<String>,
-        rows: Vec<TrackSummary>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn load_for_test(&mut self, ids: Vec<String>, rows: Vec<Track>, cx: &mut Context<Self>) {
         self.set_library(
             LibraryState::Loaded {
                 ids: ids.into(),
@@ -726,15 +721,11 @@ impl LikedVm {
 
     /// Land one hydration batch, exactly as the metadata task lands it.
     ///
-    /// The batches themselves come from `YMApi::authenticated`, which no test
+    /// The batches themselves come from `Client::authenticated`, which no test
     /// has an account for, so this is the seam that makes "a batch arrives"
     /// reachable — the interesting case being a batch that arrives *after* the
     /// user has changed the list it was requested from.
-    pub fn apply_batch_for_test(
-        &mut self,
-        answered: Vec<TrackSummary>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub fn apply_batch_for_test(&mut self, answered: Vec<Track>, cx: &mut Context<Self>) -> bool {
         self.apply_batch(answered, cx)
     }
 }

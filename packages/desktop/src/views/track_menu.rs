@@ -7,7 +7,7 @@
 
 use gpui::{App, Entity, FocusHandle, SharedString, Window};
 use ui::{AppIcon, ContextMenuItem};
-use ymapi::{ContextRef, TrackSummary};
+use ya_music::{Track, TracklistId};
 
 use crate::copy::PLAY_NEXT;
 use crate::model::Route;
@@ -33,14 +33,13 @@ pub const COPY: &[&str] = &[
 
 const LIKE: &str = "Нравится";
 const DISLIKE: &str = "Не нравится";
-/// Drawn by no surface yet: nothing in `ymapi` can add a track to a playlist,
-/// and an item that reports success and changes nothing is worse than a shorter
+/// Drawn by no surface yet: the app has no playlist picker, and an item that reports success and changes nothing is worse than a shorter
 /// menu. Named here so the copy the design specifies is written down in one
 /// place, and so wiring it later is an addition rather than an invention.
 #[cfg(test)]
 const ADD_TO_PLAYLIST: &str = "Добавить в плейлист";
 const GO_TO_ALBUM: &str = "Перейти к альбому";
-/// Also unwired: there is no artist route, and `TrackSummary` carries no artist
+/// Also unwired: there is no artist route, and `Track` carries no artist
 /// id — only the joined display string.
 #[cfg(test)]
 const GO_TO_ARTIST: &str = "Перейти к исполнителю";
@@ -261,7 +260,7 @@ pub fn dislikeable(cx: &App) -> bool {
 /// that opens nothing.
 pub fn track_menu_items(
     row_id: &str,
-    track: &TrackSummary,
+    track: &Track,
     context: TrackMenuContext<'_>,
 ) -> Vec<ContextMenuItem> {
     let mut items = Vec::new();
@@ -332,7 +331,7 @@ pub fn track_menu_items(
             3,
             move |_, _, cx| {
                 app.update(cx, |app, cx| {
-                    app.navigate(Route::Context(ContextRef::Album { id: album }), cx)
+                    app.navigate(Route::Context(TracklistId::Album(album)), cx)
                 });
             },
         ));
@@ -345,15 +344,17 @@ pub fn track_menu_items(
 mod tests {
     use super::*;
 
-    fn track(album: Option<u64>) -> TrackSummary {
-        TrackSummary {
+    fn track(album: Option<u64>) -> Track {
+        Track {
             id: "42".into(),
             title: "Хмурый".into(),
             artists: "Кино".into(),
             cover_uri: None,
             duration: None,
             album_id: album,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 

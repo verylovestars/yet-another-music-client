@@ -9,7 +9,7 @@ use ui::{
     AppIcon, AxisLockedScroll as _, BorderedButton, LoadingLine, PROVISIONAL_NOTE,
     SPINNER_SIZE_SMALL, ScrollAxis, ShelfCard, TrackRow, TypeScaleExt as _, theme,
 };
-use ymapi::CoverSize;
+use ya_music::CoverSize;
 
 use super::route_page;
 use crate::copy::RETRY;
@@ -334,22 +334,22 @@ fn shelf_section(
             .iter()
             .map(|entry| {
                 ShelfCard::new(
-                    SharedString::from(format!("shelf-{}", entry.id)),
+                    SharedString::from(format!("shelf-{}", entry.entity_id)),
                     entry.title.clone(),
                 )
-                .subtitle(entry.subtitle.clone())
+                .subtitle(entry.description.clone())
                 .width(SHELF_CARD_WIDTH)
                 // The size is a property of the slot, not of the entity: a
                 // 140 px card is 280 device px at 2×, so `Card` (400×400) is
                 // the smallest named size that is not soft. The service's size
-                // template is resolved by `ymapi::cover_url` and nowhere else —
+                // template is resolved by `ya_music::cover_url` and nowhere else —
                 // Home passes the entity's `cover_uri` through unmodified and
                 // chooses only the size.
                 .cover(
                     entry
                         .cover_uri
                         .as_deref()
-                        .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                        .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
                 )
                 // Opening it, not playing it — the same disposition the recent
                 // rail takes and for the same reason: the card stands for a
@@ -361,9 +361,9 @@ fn shelf_section(
                 // `ShelfCard` draws no cursor and no hover for a card with no
                 // activation, so an unidentified entry renders as what it is: a
                 // picture of a playlist.
-                .when_some(entry.context, |card, context| {
+                .when_some(entry.id, |card, id| {
                     let app = app.clone();
-                    let route = Route::Context(context);
+                    let route = Route::Context(id.into());
 
                     card.on_activate(move |_, _, cx| {
                         app.update(cx, |app, cx| app.navigate(route, cx));
@@ -521,20 +521,20 @@ fn recent_section(
                     // share a title, and GPUI keeps hover and scroll state per
                     // element id.
                     ShelfCard::new(
-                        SharedString::from(format!("recent-{}", context.context.element_key())),
+                        SharedString::from(format!("recent-{}", context.id)),
                         context.title.clone(),
                     )
                     .subtitle(context.subtitle.clone())
                     .width(SHELF_CARD_WIDTH)
                     // The size is the slot's, not the entity's: 140 px is 280
                     // device px at 2x, so `Card` (400x400) is the smallest named
-                    // size that is not soft. `ymapi::cover_url` is the one
+                    // size that is not soft. `ya_music::cover_url` is the one
                     // resolver; the path is passed through unmodified.
                     .cover(
                         context
                             .cover_uri
                             .as_deref()
-                            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
                     )
                     // Opening it, not playing it: the card stands for a playlist
                     // or an album, and the screen it opens is where playing one
@@ -542,7 +542,7 @@ fn recent_section(
                     // untouched by this.
                     .on_activate({
                         let app = app.clone();
-                        let route = Route::Context(context.context);
+                        let route = Route::Context(context.id);
 
                         move |_, _, cx| {
                             app.update(cx, |app, cx| app.navigate(route, cx));

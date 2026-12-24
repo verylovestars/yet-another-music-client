@@ -13,7 +13,7 @@ use ui::{
     PageContainer, PageContent, PageHeader, PillButton, SKELETON_ROWS, SkeletonList,
     TRACK_ROW_HEIGHT, TrackRow, TrailingControl, TypeScaleExt as _, VerticalOnly as _, theme,
 };
-use ymapi::{ContextKind, ContextRef, CoverSize};
+use ya_music::{CoverSize, TracklistId};
 
 use super::{
     EntityMenuActions, MenuState, TrackMenuContext, dislikeable, entity_menu_items,
@@ -180,7 +180,7 @@ impl Playlist {
     }
 
     /// Command: show an entity. Called by the shell when the route becomes one.
-    pub fn open(&mut self, context: ContextRef, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, context: TracklistId, window: &mut Window, cx: &mut Context<Self>) {
         // The field is cleared with the state it filtered: a query left over from
         // the previous entity would hide most of this one on arrival.
         self.input
@@ -222,8 +222,8 @@ impl Render for Playlist {
             (vm.detail().clone(), vm.query().to_string())
         };
 
-        let title = match detail.detail().map(|detail| detail.kind) {
-            Some(ContextKind::Album) => ALBUM_TITLE,
+        let title = match detail.detail().map(|detail| detail.id) {
+            Some(TracklistId::Album(_)) => ALBUM_TITLE,
             // A pending or failed screen is captioned `Плейлист`: the route knows
             // which kind it is, but the caption is the less wrong of the two for
             // a screen with nothing on it yet, and it never contradicts loaded
@@ -388,7 +388,7 @@ impl Playlist {
     /// act is the defect.
     fn row(
         &self,
-        track: &ymapi::TrackSummary,
+        track: &ya_music::Track,
         position: usize,
         liked: bool,
         likeable: bool,
@@ -402,7 +402,7 @@ impl Playlist {
             .read(cx)
             .detail()
             .detail()
-            .is_some_and(|detail| detail.kind == ContextKind::Album);
+            .is_some_and(|detail| matches!(detail.id, TracklistId::Album(_)));
         let menu = track_menu_items(
             &row_id,
             track,
@@ -426,7 +426,7 @@ impl Playlist {
                 track
                     .cover_uri
                     .as_deref()
-                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                    .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
             )
             .on_activate(cx.listener(move |this, _, _, cx| {
                 this.vm.update(cx, |vm, cx| vm.play_from(position, cx));
@@ -519,7 +519,7 @@ impl Playlist {
     /// Three actions, not the design's seven: «Скачать» has no offline
     /// subsystem behind it, «Добавить в плейлист» has no picker, «Не
     /// рекомендовать» has no model for a container, and this screen never learns
-    /// whether the account likes the entity — `ContextDetail` does not say — so
+    /// whether the account likes the entity — `Tracklist` does not say — so
     /// it offers no library item either. The rest of the boards' items are
     /// absent rather than inert.
     fn hero_menu(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -659,13 +659,13 @@ impl Playlist {
 
     /// The hero and the filter field: item 0 of the list, so both scroll away
     /// with it exactly as the design's scroll area draws them.
-    fn hero(&self, detail: &ymapi::ContextDetail, cx: &mut Context<Self>) -> AnyElement {
+    fn hero(&self, detail: &ya_music::Tracklist, cx: &mut Context<Self>) -> AnyElement {
         let tokens = theme::tokens(cx);
         let play_vm = self.vm.clone();
 
-        let kicker = match detail.kind {
-            ContextKind::Playlist => PLAYLIST_KICKER,
-            ContextKind::Album => ALBUM_KICKER,
+        let kicker = match detail.id {
+            TracklistId::Playlist(_) => PLAYLIST_KICKER,
+            TracklistId::Album(_) => ALBUM_KICKER,
         };
 
         v_flex()
@@ -692,7 +692,7 @@ impl Playlist {
                                 detail
                                     .cover_uri
                                     .as_deref()
-                                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                                    .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
                                 |this, url| {
                                     this.child(img(url).size_full().rounded(theme::RADIUS_L))
                                 },
@@ -785,14 +785,14 @@ impl Playlist {
                                     )
                                     // The like count is *data*, not a control.
                                     // The endpoint behind it is wrapped now, but
-                                    // `ContextDetail` never says whether *this*
+                                    // `Tracklist` never says whether *this*
                                     // account likes the entity, so a heart here
                                     // would be drawing a state nobody knows —
                                     // the same rule that keeps the card's heart
                                     // off Home and Search. No cursor and no
                                     // hover: a control is clickable exactly when
                                     // it does something.
-                                    .when_some(detail.likes, |this, likes| {
+                                    .when_some(detail.likes_count, |this, likes| {
                                         this.child(
                                             h_flex()
                                                 .flex_none()
@@ -845,7 +845,7 @@ impl Playlist {
 /// Every part is optional and an absent part is dropped rather than filled in,
 /// so a playlist with no duration reads `Музыкальная редакция · 162 трека`
 /// instead of quoting a zero nobody sent.
-fn meta_line(detail: &ymapi::ContextDetail) -> String {
+fn meta_line(detail: &ya_music::Tracklist) -> String {
     let mut parts: Vec<String> = Vec::new();
 
     if let Some(subtitle) = detail.subtitle.clone() {
@@ -854,7 +854,7 @@ fn meta_line(detail: &ymapi::ContextDetail) -> String {
     if let Some(count) = detail.track_count {
         parts.push(track_count(count as usize));
     }
-    if let Some(total) = detail.total {
+    if let Some(total) = detail.total_duration {
         parts.push(duration_line(total));
     }
     if let Some(year) = detail.year {

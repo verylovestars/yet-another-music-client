@@ -3,13 +3,13 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Global, Subscription, Task};
-use ymapi::{AccessToken, ApiError, WaveBatch, WaveFeedback, YMApi};
+use ya_music::{AccessToken, Client, Error, WaveBatch, WaveFeedback};
 
 use crate::model::WaveSession;
 use crate::viewmodel::{PlaybackEvent, PlayerVm, SessionVm};
 
-type BatchFuture = Pin<Box<dyn Future<Output = Result<WaveBatch, ApiError>>>>;
-type FeedbackFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>>>>;
+type BatchFuture = Pin<Box<dyn Future<Output = Result<WaveBatch, Error>>>>;
+type FeedbackFuture = Pin<Box<dyn Future<Output = Result<(), Error>>>>;
 
 /// Where the wave's data goes and comes from. A seam so the headless suite can
 /// drive refill and feedback without a service.
@@ -25,11 +25,19 @@ pub struct LiveWave;
 
 impl WaveBackend for LiveWave {
     fn batch(&self, token: AccessToken, after: Option<String>) -> BatchFuture {
-        Box::pin(async move { YMApi::authenticated(&token)?.wave_batch(after).await })
+        Box::pin(async move {
+            Client::authenticated(&token)?
+                .wave_batch(after.as_deref())
+                .await
+        })
     }
 
     fn feedback(&self, token: AccessToken, feedback: WaveFeedback) -> FeedbackFuture {
-        Box::pin(async move { YMApi::authenticated(&token)?.wave_feedback(feedback).await })
+        Box::pin(async move {
+            Client::authenticated(&token)?
+                .send_wave_feedback(&feedback)
+                .await
+        })
     }
 }
 
@@ -81,7 +89,7 @@ impl WaveVm {
 
         self.session = Some(session);
         self.refill_task = None;
-        self.send(WaveFeedback::RadioStarted, cx);
+        self.send(WaveFeedback::WaveStarted, cx);
 
         self.player
             .update(cx, |player, cx| player.play_queue(ids.into(), 0, cx));
@@ -135,7 +143,7 @@ impl WaveVm {
                         played,
                     }
                 } else {
-                    WaveFeedback::Skip {
+                    WaveFeedback::TrackSkipped {
                         track_id,
                         batch_id,
                         played,

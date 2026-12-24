@@ -1,4 +1,4 @@
-use audio::AudioFault;
+use rodio_http_player::AudioFault;
 
 /// Playback failed.
 ///

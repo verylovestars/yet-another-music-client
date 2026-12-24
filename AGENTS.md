@@ -300,9 +300,11 @@ Commonly used pieces: `Root`, `TitleBar`, `button::Button`, `input::TextInput`,
 packages/
   desktop/  # binary: window setup, routes, feature views
   ui/       # shared widgets, design tokens, embedded assets
-  ymapi/    # Yandex Music API client
 tools/icons/ # sprite sheet + extraction script
 ```
+
+The Yandex Music client (`ya-music`) and the audio engine (`rodio-http-player`)
+are separate crates on crates.io.
 
 Run it with `cargo run -p desktop`.
 

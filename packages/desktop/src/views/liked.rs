@@ -16,7 +16,7 @@ use ui::{
     PillButton, SKELETON_ROWS, ScrollAxis, SkeletonList, TRACK_ROW_HEIGHT, TrackRow,
     TypeScaleExt as _, VerticalOnly as _, theme,
 };
-use ymapi::{CoverSize, TrackSummary};
+use ya_music::{CoverSize, Track};
 
 use super::{
     MenuState, TrackMenuContext, crumb_page, dislikeable, track_menu_items, windowed_crumb_page,
@@ -491,7 +491,7 @@ struct Visible<'a> {
     /// Whether either filter is in force. Decides which number the metadata line
     /// states and which ids the actions queue.
     filtered: bool,
-    rows: &'a Rc<[TrackSummary]>,
+    rows: &'a Rc<[Track]>,
     /// The genre chips to draw after `"Всё"`. Empty draws **no** chip row: a
     /// lone `"Всё"` is a control that filters nothing.
     chips: &'a Rc<[GenreChip]>,
@@ -897,7 +897,7 @@ fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<ContextMe
     if let Some(url) = SessionVm::global(cx)
         .read(cx)
         .account_login()
-        .and_then(ymapi::liked_playlist_url)
+        .and_then(ya_music::liked_tracks_url)
     {
         let view_entity = cx.entity();
         items.push(ContextMenuItem::new(
@@ -926,12 +926,7 @@ fn hero_menu_items(view: &Visible<'_>, cx: &mut Context<Liked>) -> Vec<ContextMe
 }
 
 /// One liked track, wired exactly as the `Треки` tab wires it.
-fn row(
-    track: &TrackSummary,
-    row_index: usize,
-    view: &Visible<'_>,
-    cx: &mut Context<Liked>,
-) -> AnyElement {
+fn row(track: &Track, row_index: usize, view: &Visible<'_>, cx: &mut Context<Liked>) -> AnyElement {
     let like_id = track.id.clone();
     let row_id = SharedString::from(format!("liked-{}", track.id));
     // Every row here is a liked track the user is signed in to have liked, so
@@ -962,7 +957,7 @@ fn row(
             track
                 .cover_uri
                 .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
         )
         // Every row here is, by construction, a liked track: the outlined heart
         // appears nowhere on this screen.

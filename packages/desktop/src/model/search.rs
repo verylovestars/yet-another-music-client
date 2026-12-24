@@ -1,6 +1,55 @@
 use std::rc::Rc;
 
-use ymapi::{ApiError, SearchPage, TrackSummary};
+use ya_music::{Album, Error, Playlist, SearchPage, Track, TracklistId};
+
+use super::track_count;
+
+/// An album or a playlist a search found, reduced to what its card draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchEntity {
+    /// What the card opens.
+    pub context: TracklistId,
+    pub title: String,
+    /// An album's artists, or a playlist's track count. The card never asks
+    /// which kind of thing it is holding.
+    pub subtitle: Option<String>,
+    pub cover_uri: Option<String>,
+}
+
+impl From<&Album> for SearchEntity {
+    fn from(album: &Album) -> Self {
+        Self {
+            context: TracklistId::Album(album.id),
+            title: album.title.clone(),
+            subtitle: Some(album.artists.clone()).filter(|artists| !artists.is_empty()),
+            cover_uri: album.cover_uri.clone(),
+        }
+    }
+}
+
+impl From<&Playlist> for SearchEntity {
+    fn from(playlist: &Playlist) -> Self {
+        Self {
+            context: playlist.id.into(),
+            title: playlist.title.clone(),
+            // No stated count gets no second line rather than "0 треков", which
+            // would be a claim the response did not make.
+            subtitle: playlist
+                .track_count
+                .map(|count| track_count(count as usize)),
+            cover_uri: playlist.cover_uri.clone(),
+        }
+    }
+}
+
+/// The page's cards. A scope fills one of the two lists and never both.
+fn entities_of(page: &SearchPage) -> Vec<SearchEntity> {
+    page.albums
+        .iter()
+        .map(SearchEntity::from)
+        .chain(page.playlists.iter().map(SearchEntity::from))
+        .collect()
+}
 
 /// What the search surface has to show.
 ///
@@ -26,7 +75,7 @@ pub enum SearchState {
     /// we fetching more*, is a property of a results list rather than a peer of
     /// not having one.
     Results {
-        tracks: Rc<[TrackSummary]>,
+        tracks: Rc<[Track]>,
         /// Albums or playlists, for the scopes that answer them.
         ///
         /// A second field on the same variant rather than a sixth top-level one,
@@ -35,20 +84,18 @@ pub enum SearchState {
         /// kind of result a scope answers is a property of the results rather
         /// than a peer of not having any. A scope answers one or the other, so
         /// exactly one of these is ever non-empty.
-        entities: Rc<[ymapi::LibraryEntry]>,
+        entities: Rc<[SearchEntity]>,
         more: MoreState,
     },
     /// The search succeeded and matched nothing.
     Empty,
-    /// The search did not complete. The `ApiError` is kept rather than reduced
+    /// The search did not complete. The `Error` is kept rather than reduced
     /// to a string: every failure has the same remedy today, so the UI shows one
     /// message, but a later change can split it without changing this shape.
     /// Stored, and read only by tests today: every failure has the same remedy,
     /// so the surface shows one message. `expect` rather than `allow` so the
     /// lint fires again if a later change starts splitting the message.
-    Failed(
-        #[cfg_attr(not(test), expect(dead_code, reason = "kept for a future split"))] Rc<ApiError>,
-    ),
+    Failed(#[cfg_attr(not(test), expect(dead_code, reason = "kept for a future split"))] Rc<Error>),
     /// A chip is selected that the wrapper cannot answer for, so no request was
     /// issued. Not a failure and not an empty result — nothing was asked.
     Provisional,
@@ -79,9 +126,7 @@ pub enum MoreState {
     /// today because every failure has the same remedy, and a later change can
     /// split it without changing this shape. `expect` rather than `allow` so
     /// the lint fires again the moment one does.
-    Failed(
-        #[cfg_attr(not(test), expect(dead_code, reason = "kept for a future split"))] Rc<ApiError>,
-    ),
+    Failed(#[cfg_attr(not(test), expect(dead_code, reason = "kept for a future split"))] Rc<Error>),
 }
 
 impl MoreState {
@@ -99,7 +144,7 @@ impl MoreState {
     /// never dividing by it, so a `per_page` of `0` reads as terminal rather
     /// than panicking.
     ///
-    /// **And [`ymapi::LAST_SEARCH_PAGE`] is the last page.** The short-page rule
+    /// **And [`ya_music::LAST_SEARCH_PAGE`] is the last page.** The short-page rule
     /// cannot see the service's own cap, because a result set larger than the
     /// reachable depth returns a *full* page at the boundary — so the rule would
     /// read it as "not terminal" and the next extension would ask for a page the
@@ -117,7 +162,7 @@ impl MoreState {
         // for a page of entities as for a page of tracks, and asking the page
         // itself keeps the two from drifting.
         let short = (page.len() as u32) < page.per_page;
-        let capped = page.page >= ymapi::LAST_SEARCH_PAGE;
+        let capped = page.page >= ya_music::LAST_SEARCH_PAGE;
 
         if short || capped {
             Self::Exhausted
@@ -146,13 +191,13 @@ impl SearchState {
     /// **Terminality is decided here and in [`Self::extended`], from the same
     /// [`MoreState::after`], and nowhere else** — so the rule has one home and
     /// the first page and the fifth cannot disagree about what an ending is.
-    pub fn for_page(result: Result<SearchPage, ApiError>) -> Self {
+    pub fn for_page(result: Result<SearchPage, Error>) -> Self {
         match result {
             Ok(page) if page.is_empty() => Self::Empty,
             Ok(page) => Self::Results {
                 more: MoreState::after(&page),
+                entities: entities_of(&page).into(),
                 tracks: page.tracks.into(),
-                entities: page.entities.into(),
             },
             Err(error) => Self::Failed(Rc::new(error)),
         }
@@ -187,9 +232,8 @@ impl SearchState {
         extended.extend(tracks.iter().cloned());
         extended.extend(page.tracks.iter().cloned());
 
-        let mut extended_entities = Vec::with_capacity(entities.len() + page.entities.len());
-        extended_entities.extend(entities.iter().cloned());
-        extended_entities.extend(page.entities.iter().cloned());
+        let mut extended_entities = entities.to_vec();
+        extended_entities.extend(entities_of(&page));
 
         Self::Results {
             tracks: extended.into(),
@@ -207,7 +251,7 @@ impl SearchState {
     /// *would* be able to destroy page 1 if the failure were a top-level state,
     /// and it structurally cannot.
     #[must_use]
-    pub fn extension_failed(&self, error: ApiError) -> Self {
+    pub fn extension_failed(&self, error: Error) -> Self {
         let Self::Results {
             tracks, entities, ..
         } = self
@@ -225,7 +269,7 @@ impl SearchState {
     /// The entity cards on show, if any. `&[]` in every state that has none, so
     /// a caller needs no match.
     #[must_use]
-    pub fn entities(&self) -> &[ymapi::LibraryEntry] {
+    pub fn entities(&self) -> &[SearchEntity] {
         match self {
             Self::Results { entities, .. } => entities,
             _ => &[],
@@ -235,7 +279,7 @@ impl SearchState {
     /// The rows on show, if any. `&[]` in every state that has none, so a
     /// caller counting rows needs no match.
     #[must_use]
-    pub fn rows(&self) -> &[TrackSummary] {
+    pub fn rows(&self) -> &[Track] {
         match self {
             Self::Results { tracks, .. } => tracks,
             _ => &[],
@@ -262,15 +306,17 @@ pub fn is_query(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn track(title: &str) -> TrackSummary {
-        TrackSummary {
+    fn track(title: &str) -> Track {
+        Track {
             id: "1".to_string(),
             title: title.to_string(),
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 
@@ -281,22 +327,61 @@ mod tests {
     fn page(page: u32, count: usize) -> SearchPage {
         SearchPage {
             tracks: (0..count)
-                .map(|index| TrackSummary {
+                .map(|index| Track {
                     id: format!("{page}-{index}"),
                     ..track("Хмурый")
                 })
                 .collect(),
-            entities: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+            playlists: Vec::new(),
             page,
             per_page: 20,
         }
     }
 
-    fn results(state: &SearchState) -> (&[TrackSummary], &MoreState) {
+    fn results(state: &SearchState) -> (&[Track], &MoreState) {
         match state {
             SearchState::Results { tracks, more, .. } => (tracks, more),
             other => panic!("expected results, got {other:?}"),
         }
+    }
+
+    /// The second line is what the service stated, and nothing when it stated
+    /// nothing.
+    #[test]
+    fn a_search_card_claims_only_what_the_service_stated() {
+        let mut album = Album {
+            id: 7,
+            title: "Пыль".to_string(),
+            artists: "Aigel".to_string(),
+            artist_refs: Vec::new(),
+            cover_uri: None,
+        };
+        let card = SearchEntity::from(&album);
+        assert_eq!(card.context, TracklistId::Album(7));
+        assert_eq!(card.subtitle.as_deref(), Some("Aigel"));
+
+        album.artists.clear();
+        assert_eq!(SearchEntity::from(&album).subtitle, None);
+
+        let id = ya_music::PlaylistId {
+            owner_uid: 1,
+            kind: 2,
+        };
+        let mut playlist = Playlist {
+            id,
+            title: "Вечер".to_string(),
+            cover_uri: None,
+            owner_name: None,
+            track_count: Some(24),
+        };
+        let card = SearchEntity::from(&playlist);
+        assert_eq!(card.context, TracklistId::Playlist(id));
+        assert_eq!(card.subtitle.as_deref(), Some("24 трека"));
+
+        playlist.track_count = None;
+        assert_eq!(SearchEntity::from(&playlist).subtitle, None);
     }
 
     #[test]
@@ -320,7 +405,9 @@ mod tests {
     fn results_are_carried_through() {
         let state = SearchState::for_page(Ok(SearchPage {
             tracks: vec![track("Хмурый")],
-            entities: Vec::new(),
+            artists: Vec::new(),
+            albums: Vec::new(),
+            playlists: Vec::new(),
             page: 0,
             per_page: 20,
         }));
@@ -334,11 +421,11 @@ mod tests {
     /// changing this shape.
     #[test]
     fn a_failure_keeps_the_error() {
-        let state = SearchState::for_page(Err(ApiError::Service("500".to_string())));
+        let state = SearchState::for_page(Err(Error::Service("500".to_string())));
 
         match state {
             SearchState::Failed(error) => {
-                assert!(matches!(&*error, ApiError::Service(status) if status == "500"));
+                assert!(matches!(&*error, Error::Service(status) if status == "500"));
             }
             other => panic!("expected a failure, got {other:?}"),
         }
@@ -394,7 +481,7 @@ mod tests {
     /// failure at the end of every large result set.
     #[test]
     fn the_services_last_page_is_terminal_even_when_it_is_full() {
-        let mut page = page(ymapi::LAST_SEARCH_PAGE, 20);
+        let mut page = page(ya_music::LAST_SEARCH_PAGE, 20);
         assert_eq!(page.tracks.len() as u32, page.per_page, "not a short page");
 
         let state = SearchState::for_page(Ok(page.clone()));
@@ -405,7 +492,7 @@ mod tests {
 
         // And the page before it is still open, so the constant stops one page
         // late rather than one page early.
-        page.page = ymapi::LAST_SEARCH_PAGE - 1;
+        page.page = ya_music::LAST_SEARCH_PAGE - 1;
         let earlier = SearchState::for_page(Ok(page));
         assert!(matches!(results(&earlier).1, MoreState::Available));
     }
@@ -435,7 +522,7 @@ mod tests {
     #[test]
     fn a_failed_extension_keeps_every_row() {
         let first = SearchState::for_page(Ok(page(0, 20)));
-        let failed = first.extension_failed(ApiError::Service("503".to_string()));
+        let failed = first.extension_failed(Error::Service("503".to_string()));
 
         let (tracks, more) = results(&failed);
         assert_eq!(tracks.len(), 20, "a failed page 2 destroyed page 1");
@@ -446,7 +533,7 @@ mod tests {
         // extension failure's causes apart without changing this shape.
         match more {
             MoreState::Failed(error) => {
-                assert!(matches!(&**error, ApiError::Service(status) if status == "503"));
+                assert!(matches!(&**error, Error::Service(status) if status == "503"));
             }
             other => panic!("expected a failed extension, got {other:?}"),
         }
@@ -466,7 +553,7 @@ mod tests {
             SearchState::Idle
         ));
         assert!(matches!(
-            SearchState::Empty.extension_failed(ApiError::Service("503".to_string())),
+            SearchState::Empty.extension_failed(Error::Service("503".to_string())),
             SearchState::Empty
         ));
     }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use ymapi::TrackSummary;
+use ya_music::Track;
 
 /// What the Liked screen has to show.
 ///
@@ -20,7 +20,7 @@ pub enum LibraryState {
         /// and does not creep upward as metadata batches arrive.
         ids: Rc<[String]>,
         /// The rows whose metadata has arrived, in id order.
-        rows: Rc<[TrackSummary]>,
+        rows: Rc<[Track]>,
     },
     Failed,
 }
@@ -34,7 +34,7 @@ impl LibraryState {
     /// which is a different assertion from "what is on screen".
     #[must_use]
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn rows(&self) -> &[TrackSummary] {
+    pub fn rows(&self) -> &[Track] {
         match self {
             Self::Loaded { rows, .. } => rows,
             _ => &[],
@@ -147,7 +147,7 @@ pub fn fold(text: &str) -> String {
 /// Title and artist, and nothing else: the field sits above a list drawing
 /// exactly those two lines, so those two lines are what it is read as searching.
 #[must_use]
-pub fn row_matches(row: &TrackSummary, folded_query: &str) -> bool {
+pub fn row_matches(row: &Track, folded_query: &str) -> bool {
     fold(&row.title).contains(folded_query) || fold(&row.artists).contains(folded_query)
 }
 
@@ -167,7 +167,7 @@ impl LibraryState {
     /// `Русский рэп` and then types is asking a question about the rap rows, not
     /// widening the list back out.
     ///
-    /// `genre` is the service's own id ([`ymapi::TrackSummary::genre`]), never a
+    /// `genre` is the service's own id ([`ya_music::Track::genre`]), never a
     /// title: two genres can share a title across the catalogue's levels, and no
     /// id is ever displayed.
     ///
@@ -175,7 +175,7 @@ impl LibraryState {
     /// a title that has not been fetched cannot be compared to anything, and
     /// neither can a genre — the match set grows as batches land.
     #[must_use]
-    pub fn filtered(&self, query: &str, genre: Option<&str>) -> (Rc<[TrackSummary]>, Rc<[String]>) {
+    pub fn filtered(&self, query: &str, genre: Option<&str>) -> (Rc<[Track]>, Rc<[String]>) {
         let Self::Loaded { ids, rows } = self else {
             return (Rc::from([]), Rc::from([]));
         };
@@ -185,11 +185,11 @@ impl LibraryState {
             return (Rc::clone(rows), Rc::clone(ids));
         }
 
-        let matched: Vec<TrackSummary> = rows
+        let matched: Vec<Track> = rows
             .iter()
             .filter(|row| {
                 (folded.is_empty() || row_matches(row, &folded))
-                    && genre.is_none_or(|genre| row.genre.as_deref() == Some(genre))
+                    && genre.is_none_or(|genre| row.genre_id.as_deref() == Some(genre))
             })
             .cloned()
             .collect();
@@ -208,7 +208,7 @@ pub struct RemovedTrack {
     id_index: usize,
     id: String,
     row_index: Option<usize>,
-    row: Option<TrackSummary>,
+    row: Option<Track>,
 }
 
 impl LibraryState {
@@ -235,7 +235,7 @@ impl LibraryState {
         let mut next_ids: Vec<String> = ids.to_vec();
         next_ids.remove(id_index);
 
-        let mut next_rows: Vec<TrackSummary> = rows.to_vec();
+        let mut next_rows: Vec<Track> = rows.to_vec();
         if let Some(index) = row_index {
             next_rows.remove(index);
         }
@@ -272,7 +272,7 @@ impl LibraryState {
         let at = removed.id_index.min(next_ids.len());
         next_ids.insert(at, removed.id.clone());
 
-        let mut next_rows: Vec<TrackSummary> = rows.to_vec();
+        let mut next_rows: Vec<Track> = rows.to_vec();
         if let (Some(index), Some(row)) = (removed.row_index, removed.row.clone()) {
             let at = index.min(next_rows.len());
             next_rows.insert(at, row);
@@ -303,7 +303,7 @@ impl LibraryState {
     /// `None` when the library is not loaded — cleared, failed or reloaded
     /// underneath the task — which is the caller's signal to stop hydrating.
     #[must_use]
-    pub fn with_rows(&self, answered: Vec<TrackSummary>) -> Option<Self> {
+    pub fn with_rows(&self, answered: Vec<Track>) -> Option<Self> {
         let Self::Loaded { ids, rows } = self else {
             return None;
         };
@@ -320,7 +320,7 @@ impl LibraryState {
         // Deduplicated by position rather than by id, so nothing is cloned to
         // key a set with.
         let mut hydrated: HashSet<usize> = HashSet::with_capacity(capacity);
-        let mut merged: Vec<(usize, TrackSummary)> = Vec::with_capacity(capacity);
+        let mut merged: Vec<(usize, Track)> = Vec::with_capacity(capacity);
 
         for row in rows.iter() {
             let Some(&index) = order.get(row.id.as_str()) else {
@@ -369,19 +369,21 @@ mod tests {
         }
     }
 
-    fn row(id: &str, title: &str, artists: &str) -> TrackSummary {
-        TrackSummary {
+    fn row(id: &str, title: &str, artists: &str) -> Track {
+        Track {
             id: id.to_string(),
             title: title.to_string(),
             artists: artists.to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 
-    fn library_of(rows: Vec<TrackSummary>) -> LibraryState {
+    fn library_of(rows: Vec<Track>) -> LibraryState {
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
 
         LibraryState::Loaded {
@@ -494,9 +496,9 @@ mod tests {
         assert!(ids.is_empty());
     }
 
-    fn genre_row(id: &str, title: &str, artists: &str, genre: Option<&str>) -> TrackSummary {
-        TrackSummary {
-            genre: genre.map(ToString::to_string),
+    fn genre_row(id: &str, title: &str, artists: &str, genre: Option<&str>) -> Track {
+        Track {
+            genre_id: genre.map(ToString::to_string),
             ..row(id, title, artists)
         }
     }
@@ -684,15 +686,17 @@ mod tests {
         assert!(state.has_playable_rows());
     }
 
-    fn track(id: &str) -> TrackSummary {
-        TrackSummary {
+    fn track(id: &str) -> Track {
+        Track {
             id: id.to_string(),
             title: format!("Трек {id}"),
             artists: String::new(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 

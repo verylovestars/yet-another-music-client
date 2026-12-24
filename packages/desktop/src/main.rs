@@ -4,13 +4,13 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use audio::{AudioEngine, RodioEngine};
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, Render, Styled, Subscription, Window, WindowBounds,
     WindowOptions, actions, div, px, size,
 };
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
+use rodio_http_player::{AudioEngine, RodioEngine};
 
 use ui::{AppIcon, Assets, NavRailItem, Navbar, TypeScaleExt as _, theme};
 

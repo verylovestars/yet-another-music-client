@@ -11,17 +11,17 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use audio::{AudioEngine, FakeEngine};
 use gpui::{
     AppContext as _, BackgroundExecutor, Context, Entity, Global, IntoElement, ParentElement as _,
     Render, Styled as _, TestAppContext, VisualTestContext, Window, WindowAppearance, div,
 };
+use rodio_http_player::{AudioEngine, FakeEngine};
 use std::time::Duration;
 use ui::theme::Tokens;
-use ymapi::{
-    AccessToken, AccountSummary, Activation, AlbumSummary, ApiError, ArtistSummary,
-    CollectionSnapshot, ContextRef, PlaybackLimit, PlaylistSummary, StreamQuality, StreamSource,
-    TrackSummary,
+use ya_music::{
+    AccessToken, Account as ServiceAccount, Album, Artist, Error, LikesSnapshot, Playback,
+    PlaybackAccess, Playlist as PlaylistSummary, PlaylistId, StreamQuality, StreamSource, Track,
+    TracklistId,
 };
 
 use crate::features::{
@@ -99,13 +99,13 @@ fn silent_engine() -> Arc<dyn AudioEngine> {
 struct FakeBackend {
     /// Keyed by track id. A missing id is a resolution failure, which is how the
     /// fault paths are reached.
-    answers: RefCell<HashMap<String, Activation>>,
+    answers: RefCell<HashMap<String, Playback>>,
     /// Every id asked about, in order.
     asked: RefCell<Vec<String>>,
     /// The quality asked for, in order.
     qualities: RefCell<Vec<StreamQuality>>,
     /// What `tracks` answers with.
-    metadata: RefCell<Vec<TrackSummary>>,
+    metadata: RefCell<Vec<Track>>,
     /// The id list of every `tracks` call, in order. The queue panel pages its
     /// fetch, so what it asked for is the thing under test.
     metadata_requests: RefCell<Vec<Vec<String>>>,
@@ -117,18 +117,19 @@ impl FakeBackend {
     }
 
     /// Make `id` resolvable, with the given limit and a stream.
-    fn offer(&self, id: &str, limit: PlaybackLimit) {
+    fn offer(&self, id: &str, limit: PlaybackAccess) {
         self.answers.borrow_mut().insert(
             id.to_string(),
-            Activation {
+            Playback {
                 track: track_with_id(id, Duration::from_secs(200)),
-                limit,
+                access: limit,
                 stream: Some(StreamSource {
                     url: format!("https://stream.test/{id}"),
                     codec: "mp3".to_string(),
                     bitrate_kbps: 320,
                     byte_len: Some(8_000_000),
                     is_preview: None,
+                    key: None,
                 }),
             },
         );
@@ -136,20 +137,21 @@ impl FakeBackend {
 
     /// Make `id` resolvable like [`Self::offer`], but with no known duration —
     /// the shape a track the service did not time has.
-    fn offer_untimed(&self, id: &str, limit: PlaybackLimit) {
+    fn offer_untimed(&self, id: &str, limit: PlaybackAccess) {
         let mut track = track_with_id(id, Duration::ZERO);
         track.duration = None;
         self.answers.borrow_mut().insert(
             id.to_string(),
-            Activation {
+            Playback {
                 track,
-                limit,
+                access: limit,
                 stream: Some(StreamSource {
                     url: format!("https://stream.test/{id}"),
                     codec: "mp3".to_string(),
                     bitrate_kbps: 320,
                     byte_len: Some(8_000_000),
                     is_preview: None,
+                    key: None,
                 }),
             },
         );
@@ -157,12 +159,12 @@ impl FakeBackend {
 
     /// Make `id` resolve its metadata and limit but produce no stream — the
     /// shape an unavailable track has, and the shape a failed resolution has.
-    fn offer_without_stream(&self, id: &str, limit: PlaybackLimit) {
+    fn offer_without_stream(&self, id: &str, limit: PlaybackAccess) {
         self.answers.borrow_mut().insert(
             id.to_string(),
-            Activation {
+            Playback {
                 track: track_with_id(id, Duration::from_secs(200)),
-                limit,
+                access: limit,
                 stream: None,
             },
         );
@@ -198,14 +200,14 @@ impl PlayerBackend for FakeBackend {
         track_id: String,
         quality: StreamQuality,
         _token: Option<AccessToken>,
-    ) -> Pin<Box<dyn Future<Output = Result<Activation, ymapi::ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Playback, ya_music::Error>>>> {
         self.asked.borrow_mut().push(track_id.clone());
         self.qualities.borrow_mut().push(quality);
 
         let answer = self.answers.borrow().get(&track_id).cloned();
 
         Box::pin(async move {
-            answer.ok_or_else(|| ymapi::ApiError::Service("no such track".to_string()))
+            answer.ok_or_else(|| ya_music::Error::Service("no such track".to_string()))
         })
     }
 
@@ -213,13 +215,13 @@ impl PlayerBackend for FakeBackend {
         &self,
         ids: Vec<String>,
         _token: Option<AccessToken>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ymapi::ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Track>, ya_music::Error>>>> {
         let wanted = ids.len();
         self.metadata_requests.borrow_mut().push(ids);
 
         // Answer for at most what was asked, the way the real batch wrapper
         // does, so a paged request yields a paged answer.
-        let metadata: Vec<TrackSummary> = self
+        let metadata: Vec<Track> = self
             .metadata
             .borrow()
             .iter()
@@ -300,15 +302,15 @@ impl GenresBackend for FakeGenres {
     fn genres(
         &self,
         _token: Option<AccessToken>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<ymapi::GenreTitle>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<ya_music::Genre>, Error>>>> {
         self.asked.set(self.asked.get() + 1);
 
         let fails = self.fails.get();
-        let answered: Vec<ymapi::GenreTitle> = self
+        let answered: Vec<ya_music::Genre> = self
             .titles
             .borrow()
             .iter()
-            .map(|(id, title)| ymapi::GenreTitle {
+            .map(|(id, title)| ya_music::Genre {
                 id: id.clone(),
                 title: title.clone(),
             })
@@ -322,7 +324,7 @@ impl GenresBackend for FakeGenres {
             }
 
             if fails {
-                return Err(ApiError::Service("no catalogue".to_string()));
+                return Err(Error::Service("no catalogue".to_string()));
             }
 
             Ok(answered)
@@ -332,29 +334,31 @@ impl GenresBackend for FakeGenres {
 
 /// A `cover_uri` of the shape the service hands back: a schemeless
 /// `avatars.yandex.net/get-music-content/…` path that a call site turns into a
-/// URL with `ymapi::cover_url`.
+/// URL with `ya_music::cover_url`.
 ///
 /// Already sized rather than carrying the service's size template, and that is
 /// the one respect in which it is not the service's own value. The template is
-/// allowed to appear in exactly one file in this workspace — `ymapi`'s cover
+/// allowed to appear in exactly one file in this workspace — `ya-music`'s cover
 /// module, which owns the substitution — and a grep enforces it. `cover_url`
 /// leaves a value carrying no template alone and prepends the scheme, so every
 /// step a call site actually performs still runs: read `cover_uri`, resolve it,
 /// hand the URL to the widget, which builds the `img`. The substitution itself
-/// is `ymapi`'s to test, and it does.
+/// is `ya-music`'s to test, and it does.
 fn fixture_cover_uri(id: &str) -> String {
     format!("avatars.yandex.net/get-music-content/fixture/{id}/100x100")
 }
 
-fn track_with_id(id: &str, duration: Duration) -> TrackSummary {
-    TrackSummary {
+fn track_with_id(id: &str, duration: Duration) -> Track {
+    Track {
         id: id.to_string(),
         title: format!("Трек {id}"),
         artists: "Исполнитель".to_string(),
         cover_uri: Some(fixture_cover_uri(id)),
         duration: Some(duration),
         album_id: None,
-        genre: None,
+        genre_id: None,
+        artist_refs: Vec::new(),
+        album_title: None,
     }
 }
 
@@ -382,7 +386,7 @@ fn wired_player(cx: &mut TestAppContext) -> (Entity<PlayerVm>, Arc<FakeEngine>, 
 
 fn account() -> Account {
     Account::new(
-        AccountSummary {
+        ServiceAccount {
             display_name: Some("Ada".to_string()),
             login: Some("ada@ya.ru".to_string()),
             has_plus: true,
@@ -449,7 +453,7 @@ async fn reading_a_viewmodel_in_render_is_the_subscription(cx: &mut TestAppConte
         // `toggle_play` is a no-op with no track loaded — there would be nothing
         // to start — so the repaint being measured needs one.
         vm.update(cx, |vm, cx| {
-            vm.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            vm.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
         vm
     });
@@ -583,7 +587,7 @@ async fn the_player_renders_and_repaints_on_toggle(cx: &mut TestAppContext) {
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
         // A track, because the transport does not start what it does not have.
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
 
         (player, session)
@@ -857,7 +861,7 @@ fn preview_page<'a>(
     });
     cx.run_until_parked();
 
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -1659,7 +1663,7 @@ async fn activating_an_album_card_opens_the_album_and_plays_nothing(cx: &mut Tes
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.route(),
-            Route::Context(ContextRef::Album { id: 22 }),
+            Route::Context(TracklistId::Album(22)),
             "the card did not open its album"
         );
         assert_eq!(
@@ -1726,7 +1730,7 @@ async fn an_unhydrated_album_card_still_opens(cx: &mut TestAppContext) {
         .as_ref()
         .expect("the navigator was built")
         .read_with(cx, |app, _| {
-            assert_eq!(app.route(), Route::Context(ContextRef::Album { id: 11 }));
+            assert_eq!(app.route(), Route::Context(TracklistId::Album(11)));
         });
 }
 
@@ -2098,7 +2102,7 @@ async fn the_preview_is_the_first_six_liked_ids_in_service_order(cx: &mut TestAp
     });
 
     // The answer lands.
-    let rows: Vec<TrackSummary> = (0..6)
+    let rows: Vec<Track> = (0..6)
         .map(|n| track_with_id(&n.to_string(), Duration::from_secs(204)))
         .collect();
     cx.update(|cx| vm.update(cx, |vm, cx| vm.hydrate_for_test(rows, cx)));
@@ -2112,7 +2116,7 @@ async fn the_preview_is_the_first_six_liked_ids_in_service_order(cx: &mut TestAp
 async fn a_short_liked_set_previews_only_what_there_is(cx: &mut TestAppContext) {
     let (vm, _likes, _backend) = preview_vm(cx, &["a", "b", "c", "d"]);
 
-    let rows: Vec<TrackSummary> = ["a", "b", "c", "d"]
+    let rows: Vec<Track> = ["a", "b", "c", "d"]
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2129,7 +2133,7 @@ async fn unliking_a_drawn_track_promotes_the_seventh(cx: &mut TestAppContext) {
     let ids = ["1", "2", "3", "4", "5", "6", "7"];
     let (vm, likes, _backend) = preview_vm(cx, &ids);
 
-    let rows: Vec<TrackSummary> = ids[..6]
+    let rows: Vec<Track> = ids[..6]
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2159,7 +2163,7 @@ async fn a_refused_unlike_redraws_the_row_without_asking_again(cx: &mut TestAppC
     let ids = ["1", "2", "3"];
     let (vm, likes, backend) = preview_vm(cx, &ids);
 
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2193,7 +2197,7 @@ async fn a_second_load_on_a_hydrated_preview_issues_nothing(cx: &mut TestAppCont
     let ids = ["1", "2", "3"];
     let (vm, _likes, backend) = preview_vm(cx, &ids);
 
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2300,7 +2304,7 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let ids: Vec<String> = (0..1369).map(|n| n.to_string()).collect();
-    let rows: Vec<ymapi::TrackSummary> = ids
+    let rows: Vec<ya_music::Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2326,7 +2330,7 @@ async fn the_track_list_lays_out_only_a_window(cx: &mut TestAppContext) {
     // fails if someone reverts to a plain `v_flex` of every row: the count would
     // track the library instead of the viewport.
     let more_ids: Vec<String> = (0..5000).map(|n| n.to_string()).collect();
-    let more_rows: Vec<ymapi::TrackSummary> = more_ids
+    let more_rows: Vec<ya_music::Track> = more_ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2398,25 +2402,29 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
 
     let ids: Vec<String> = ["1", "2", "3"].iter().map(ToString::to_string).collect();
     let rows = vec![
-        TrackSummary {
+        Track {
             id: "1".to_string(),
             title: "Хмурый".to_string(),
             artists: "Лауд".to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         },
-        TrackSummary {
+        Track {
             id: "2".to_string(),
             title: "Кассета".to_string(),
             artists: "Скриптонит".to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         },
-        TrackSummary {
+        Track {
             id: "3".to_string(),
             // Matched through the artist, not the title, so the test covers the
             // second half of the predicate.
@@ -2425,7 +2433,9 @@ async fn typing_in_the_filter_narrows_the_collection(cx: &mut TestAppContext) {
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         },
     ];
 
@@ -2636,7 +2646,7 @@ async fn a_batch_arriving_under_a_filter_grows_the_match_set(cx: &mut TestAppCon
     // than its viewport is clamped back to zero by the list itself, which would
     // make the assertion below pass for the wrong reason.
     let ids: Vec<String> = (0..80).map(|n| n.to_string()).collect();
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2748,7 +2758,7 @@ async fn a_filtered_list_is_still_windowed(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     let ids: Vec<String> = (0..1369).map(|n| n.to_string()).collect();
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -2841,7 +2851,7 @@ async fn activating_a_track_does_not_reload_the_library(cx: &mut TestAppContext)
     // What `PlayerVm::apply` does once the activation answers.
     cx.update(|_, cx| {
         session.update(cx, |session, cx| {
-            session.record_playback_limit(PlaybackLimit::Full, cx)
+            session.record_playback_limit(PlaybackAccess::Full, cx)
         })
     });
     cx.run_until_parked();
@@ -2999,7 +3009,7 @@ async fn unliking_a_row_does_not_move_the_list(cx: &mut TestAppContext) {
     // fits the viewport has no offset to keep, and the test would pass on a
     // clamp rather than on the behaviour.
     let ids: Vec<String> = (0..200).map(|n| n.to_string()).collect();
-    let rows: Vec<ymapi::TrackSummary> = ids
+    let rows: Vec<ya_music::Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -3368,7 +3378,7 @@ async fn a_mode_change_publishes_the_palette_and_repaints(cx: &mut TestAppContex
 /// What a [`recording_backend`] saw: the query, the scope it went out under and
 /// the page it asked for. All three, because all three are part of the request
 /// and a test that could not see the page could not tell paging from repetition.
-type SeenRequests = Rc<RefCell<Vec<(String, ymapi::SearchScope, u32)>>>;
+type SeenRequests = Rc<RefCell<Vec<(String, ya_music::SearchScope, u32)>>>;
 
 /// The page size every fixture answers at, matching what the service reports.
 ///
@@ -3381,17 +3391,17 @@ const FIXTURE_PER_PAGE: u32 = 20;
 /// the cancellation, the chip, paging and the failure path are all reachable
 /// without one.
 fn recording_backend(
-    answer: impl Fn(String) -> Result<Vec<ymapi::TrackSummary>, ymapi::ApiError> + 'static,
+    answer: impl Fn(String) -> Result<Vec<ya_music::Track>, ya_music::Error> + 'static,
 ) -> (SearchBackend, SeenRequests) {
     paging_backend(move |query, _page| answer(query).map(|tracks| full_page(0, tracks)))
 }
 
 /// The same seam, for a test that cares which page was asked for.
 ///
-/// The answer is a whole [`ymapi::SearchPage`], so a test can choose its length
+/// The answer is a whole [`ya_music::SearchPage`], so a test can choose its length
 /// — and therefore whether the page is terminal — independently of its contents.
 fn paging_backend(
-    answer: impl Fn(String, u32) -> Result<ymapi::SearchPage, ymapi::ApiError> + 'static,
+    answer: impl Fn(String, u32) -> Result<ya_music::SearchPage, ya_music::Error> + 'static,
 ) -> (SearchBackend, SeenRequests) {
     let seen = Rc::new(RefCell::new(Vec::new()));
 
@@ -3424,10 +3434,12 @@ fn pages_seen(seen: &SeenRequests) -> Vec<u32> {
 ///
 /// Whether it is terminal is then entirely a function of its length, which is
 /// the rule under test.
-fn full_page(page: u32, tracks: Vec<ymapi::TrackSummary>) -> ymapi::SearchPage {
-    ymapi::SearchPage {
+fn full_page(page: u32, tracks: Vec<ya_music::Track>) -> ya_music::SearchPage {
+    ya_music::SearchPage {
         tracks,
-        entities: Vec::new(),
+        artists: Vec::new(),
+        albums: Vec::new(),
+        playlists: Vec::new(),
         page,
         per_page: FIXTURE_PER_PAGE,
     }
@@ -3435,18 +3447,20 @@ fn full_page(page: u32, tracks: Vec<ymapi::TrackSummary>) -> ymapi::SearchPage {
 
 /// `count` distinct tracks, tagged with the page they came from so an append
 /// can be checked for order and for duplicates rather than only for length.
-fn page_of(page: u32, count: usize) -> ymapi::SearchPage {
+fn page_of(page: u32, count: usize) -> ya_music::SearchPage {
     full_page(
         page,
         (0..count)
-            .map(|index| ymapi::TrackSummary {
+            .map(|index| ya_music::Track {
                 id: format!("{page}-{index}"),
                 title: format!("Трек {page}-{index}"),
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
                 album_id: None,
-                genre: None,
+                genre_id: None,
+                artist_refs: Vec::new(),
+                album_title: None,
             })
             .collect(),
     )
@@ -3457,23 +3471,27 @@ fn row_ids(state: &SearchState) -> Vec<String> {
     state.rows().iter().map(|track| track.id.clone()).collect()
 }
 
-fn found(title: &str) -> Vec<ymapi::TrackSummary> {
-    vec![ymapi::TrackSummary {
+fn found(title: &str) -> Vec<ya_music::Track> {
+    vec![ya_music::Track {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
         cover_uri: Some(fixture_cover_uri("42")),
         duration: Some(Duration::from_secs(84)),
         album_id: None,
-        genre: None,
+        genre_id: None,
+        artist_refs: Vec::new(),
+        album_title: None,
     }]
 }
 
 /// A page of album or playlist results.
-fn entity_page(page: u32, entities: Vec<ymapi::LibraryEntry>) -> ymapi::SearchPage {
-    ymapi::SearchPage {
+fn entity_page(page: u32, albums: Vec<ya_music::Album>) -> ya_music::SearchPage {
+    ya_music::SearchPage {
         tracks: Vec::new(),
-        entities,
+        artists: Vec::new(),
+        albums,
+        playlists: Vec::new(),
         page,
         per_page: FIXTURE_PER_PAGE,
     }
@@ -3485,12 +3503,12 @@ async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext
     let (backend, seen) = paging_backend(|_, page| {
         Ok(entity_page(
             page,
-            vec![ymapi::LibraryEntry {
-                context: ContextRef::Album { id: 12_747_464 },
+            vec![ya_music::Album {
+                id: 12_747_464,
                 title: "Пыль".to_string(),
-                subtitle: Some("Aigel".to_string()),
+                artists: "Aigel".to_string(),
+                artist_refs: Vec::new(),
                 cover_uri: None,
-                owned: false,
             }],
         ))
     });
@@ -3512,7 +3530,7 @@ async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext
     );
     assert_eq!(
         seen.borrow()[0].1,
-        ymapi::SearchScope::Albums,
+        ya_music::SearchScope::Albums,
         "the request did not carry the album scope"
     );
 
@@ -3528,7 +3546,7 @@ async fn an_album_search_answers_entities_and_not_tracks(cx: &mut TestAppContext
         );
         assert_eq!(
             vm.state().entities()[0].context,
-            ContextRef::Album { id: 12_747_464 }
+            TracklistId::Album(12_747_464)
         );
     });
 }
@@ -3678,7 +3696,7 @@ async fn a_superseded_search_result_never_renders(cx: &mut TestAppContext) {
 /// A failure is a state. Nothing unwraps, and the rest of the app is untouched.
 #[gpui::test]
 async fn a_failed_search_is_a_state_not_a_panic(cx: &mut TestAppContext) {
-    let (backend, _) = recording_backend(|_| Err(ymapi::ApiError::Service("503".to_string())));
+    let (backend, _) = recording_backend(|_| Err(ya_music::Error::Service("503".to_string())));
     let vm = cx.update(|cx| cx.new(|_| SearchVm::new(backend)));
 
     cx.update(|cx| vm.update(cx, |vm, cx| vm.query_changed("хмурый".to_string(), cx)));
@@ -3851,8 +3869,8 @@ async fn a_scope_change_re_issues_through_the_same_debounce(cx: &mut TestAppCont
         &[
             // Both at page 0: a chip change is a new search, not an
             // extension of the old one.
-            ("хмурый".to_string(), ymapi::SearchScope::All, 0),
-            ("хмурый".to_string(), ymapi::SearchScope::Tracks, 0),
+            ("хмурый".to_string(), ya_music::SearchScope::All, 0),
+            ("хмурый".to_string(), ya_music::SearchScope::Tracks, 0),
         ],
         "the chip did not reach the request exactly once"
     );
@@ -4217,7 +4235,7 @@ const SLOW: Duration = Duration::from_secs(10);
 fn delayed_backend(
     executor: gpui::BackgroundExecutor,
     delay: impl Fn(u32) -> Duration + 'static,
-    answer: impl Fn(String, u32) -> Result<ymapi::SearchPage, ymapi::ApiError> + 'static,
+    answer: impl Fn(String, u32) -> Result<ya_music::SearchPage, ya_music::Error> + 'static,
 ) -> (SearchBackend, SeenRequests) {
     let seen = Rc::new(RefCell::new(Vec::new()));
 
@@ -4257,18 +4275,20 @@ fn outlasts_a_new_query(page: u32) -> Duration {
 
 /// A page whose ids name the query that produced it, so a test can tell one
 /// query's rows from another's rather than only counting them.
-fn tagged_page(query: &str, page: u32, count: usize) -> ymapi::SearchPage {
+fn tagged_page(query: &str, page: u32, count: usize) -> ya_music::SearchPage {
     full_page(
         page,
         (0..count)
-            .map(|index| ymapi::TrackSummary {
+            .map(|index| ya_music::Track {
                 id: format!("{query}-{page}-{index}"),
                 title: format!("Трек {index}"),
                 artists: "Лауд".to_string(),
                 cover_uri: Some(fixture_cover_uri("42")),
                 duration: Some(Duration::from_secs(84)),
                 album_id: None,
-                genre: None,
+                genre_id: None,
+                artist_refs: Vec::new(),
+                album_title: None,
             })
             .collect(),
     )
@@ -4282,7 +4302,7 @@ fn settle(cx: &mut TestAppContext) {
 
 /// The next page is fetched and appended, in order and without duplicates.
 ///
-/// The defect this change closes: `YMApi::search` never called `.page(..)`, so
+/// The defect this change closes: `Client::search` never called `.page(..)`, so
 /// the application could only ever see the first twenty tracks of a result set
 /// that the service measured at forty thousand.
 #[gpui::test]
@@ -4436,9 +4456,9 @@ async fn a_superseded_page_never_appends_across_a_scope_change(cx: &mut TestAppC
             .map(|(_, scope, page)| (*scope, *page))
             .collect::<Vec<_>>(),
         vec![
-            (ymapi::SearchScope::All, 0),
-            (ymapi::SearchScope::All, 1),
-            (ymapi::SearchScope::Tracks, 0),
+            (ya_music::SearchScope::All, 0),
+            (ya_music::SearchScope::All, 1),
+            (ya_music::SearchScope::Tracks, 0),
         ]
     );
 }
@@ -4528,7 +4548,7 @@ async fn a_failed_page_keeps_the_rows_and_retries_the_same_page(cx: &mut TestApp
             if page == 0 || healthy.get() {
                 Ok(page_of(page, 20))
             } else {
-                Err(ymapi::ApiError::Service("503".to_string()))
+                Err(ya_music::Error::Service("503".to_string()))
             }
         }
     });
@@ -4586,10 +4606,10 @@ async fn a_failed_page_keeps_the_rows_and_retries_the_same_page(cx: &mut TestApp
 async fn the_last_reachable_page_is_terminal_and_the_next_is_never_asked(cx: &mut TestAppContext) {
     let (backend, seen) = paging_backend(|_, page| {
         assert!(
-            page <= ymapi::LAST_SEARCH_PAGE,
+            page <= ya_music::LAST_SEARCH_PAGE,
             "page {page} was requested; the service answers 400 for anything \
              past {}",
-            ymapi::LAST_SEARCH_PAGE
+            ya_music::LAST_SEARCH_PAGE
         );
 
         // Every page full, which is what a result set larger than the reachable
@@ -4603,7 +4623,7 @@ async fn the_last_reachable_page_is_terminal_and_the_next_is_never_asked(cx: &mu
 
     // Scroll to the end, one page at a time. `extend` is a no-op once the state
     // is terminal, so this loop cannot run past it however many times it turns.
-    for _ in 0..=ymapi::LAST_SEARCH_PAGE {
+    for _ in 0..=ya_music::LAST_SEARCH_PAGE {
         cx.update(|cx| vm.update(cx, |vm, cx| vm.extend(cx)));
         cx.run_until_parked();
     }
@@ -4611,20 +4631,20 @@ async fn the_last_reachable_page_is_terminal_and_the_next_is_never_asked(cx: &mu
     let pages = pages_seen(&seen);
     assert_eq!(
         pages.len() as u32,
-        ymapi::LAST_SEARCH_PAGE + 1,
+        ya_music::LAST_SEARCH_PAGE + 1,
         "pages 0..={} should each have been asked for exactly once",
-        ymapi::LAST_SEARCH_PAGE
+        ya_music::LAST_SEARCH_PAGE
     );
-    assert_eq!(pages.last(), Some(&ymapi::LAST_SEARCH_PAGE));
+    assert_eq!(pages.last(), Some(&ya_music::LAST_SEARCH_PAGE));
     assert!(
-        !pages.contains(&(ymapi::LAST_SEARCH_PAGE + 1)),
+        !pages.contains(&(ya_music::LAST_SEARCH_PAGE + 1)),
         "the page the service refuses was requested"
     );
 
     vm.read_with(cx, |vm, _| {
         assert_eq!(
             vm.state().rows().len() as u32,
-            (ymapi::LAST_SEARCH_PAGE + 1) * 20,
+            (ya_music::LAST_SEARCH_PAGE + 1) * 20,
             "the full reachable depth was not fetched"
         );
         assert!(
@@ -4943,8 +4963,8 @@ impl LikesBackend for FailingLikes {
     fn liked_ids(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
-        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, Error>>>> {
+        Box::pin(async { Err(Error::Service("refused".to_string())) })
     }
 
     fn set_liked(
@@ -4952,15 +4972,15 @@ impl LikesBackend for FailingLikes {
         _token: AccessToken,
         _track_id: String,
         _liked: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
-        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
+        Box::pin(async { Err(Error::Service("refused".to_string())) })
     }
 
     fn disliked_ids(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
-        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, Error>>>> {
+        Box::pin(async { Err(Error::Service("refused".to_string())) })
     }
 
     fn set_disliked(
@@ -4968,8 +4988,8 @@ impl LikesBackend for FailingLikes {
         _token: AccessToken,
         _track_id: String,
         _disliked: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
-        Box::pin(async { Err(ApiError::Service("refused".to_string())) })
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
+        Box::pin(async { Err(Error::Service("refused".to_string())) })
     }
 }
 
@@ -5216,18 +5236,20 @@ async fn a_like_made_from_search_lands_in_the_shared_set(cx: &mut TestAppContext
 
 // --- The player bar --------------------------------------------------------
 
-fn summary(title: &str, seconds: Option<u64>) -> ymapi::TrackSummary {
-    ymapi::TrackSummary {
+fn summary(title: &str, seconds: Option<u64>) -> ya_music::Track {
+    ya_music::Track {
         id: "42".to_string(),
         title: title.to_string(),
         artists: "Лауд".to_string(),
-        // The bar's 50×50 square resolves this at `CoverSize::Bar`, so the
+        // The bar's 50×50 square resolves this at `CoverSize::Medium`, so the
         // tests that render `Player` with a loaded track lay out the image
         // child rather than only the fill behind it.
         cover_uri: Some(fixture_cover_uri("42")),
         duration: seconds.map(Duration::from_secs),
         album_id: None,
-        genre: None,
+        genre_id: None,
+        artist_refs: Vec::new(),
+        album_title: None,
     }
 }
 
@@ -5278,7 +5300,7 @@ async fn the_play_glyph_follows_the_transport_state(cx: &mut TestAppContext) {
         // With no track there is nothing to start, and the glyph must not offer
         // to start it.
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
         player
     });
@@ -5321,7 +5343,7 @@ async fn a_guest_keeps_an_interactive_transport(cx: &mut TestAppContext) {
         player.update(cx, |player, cx| {
             player.set_track(
                 summary("Хмурый", Some(84)),
-                Some(ymapi::PlaybackLimit::Unavailable),
+                Some(ya_music::PlaybackAccess::Unavailable),
                 cx,
             )
         })
@@ -5365,7 +5387,7 @@ async fn seeking_past_a_preview_window_clamps_to_it(cx: &mut TestAppContext) {
         player.update(cx, |player, cx| {
             player.set_track(
                 summary("Хмурый", Some(240)),
-                Some(ymapi::PlaybackLimit::Preview {
+                Some(ya_music::PlaybackAccess::Preview {
                     duration: Duration::from_secs(30),
                 }),
                 cx,
@@ -5401,7 +5423,7 @@ async fn an_unavailable_track_is_not_seekable(cx: &mut TestAppContext) {
         player.update(cx, |player, cx| {
             player.set_track(
                 summary("Хмурый", Some(240)),
-                Some(ymapi::PlaybackLimit::Unavailable),
+                Some(ya_music::PlaybackAccess::Unavailable),
                 cx,
             )
         })
@@ -5445,7 +5467,7 @@ async fn toggling_play_with_no_track_starts_nothing(cx: &mut TestAppContext) {
     // The constructor sets the launch volume; nothing else may have been asked.
     assert_eq!(
         engine.calls(),
-        vec![audio::Call::Volume(0.64)],
+        vec![rodio_http_player::Call::Volume(0.64)],
         "the engine was asked to do something with no track"
     );
 }
@@ -5455,7 +5477,7 @@ async fn toggling_play_with_no_track_starts_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_position_follows_the_engine_while_playing(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -5493,7 +5515,7 @@ async fn the_position_follows_the_engine_while_playing(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn pausing_stops_the_position_tick(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -5503,7 +5525,7 @@ async fn pausing_stops_the_position_tick(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_play(cx)));
-    assert!(engine.calls().contains(&audio::Call::Pause));
+    assert!(engine.calls().contains(&rodio_http_player::Call::Pause));
 
     // The decoder is not playing, but even if something moved its value the
     // paused player must not read it.
@@ -5528,14 +5550,14 @@ async fn pausing_stops_the_position_tick(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| {
         assert_eq!(player.position(), Duration::from_secs(30));
     });
-    assert!(engine.calls().contains(&audio::Call::Resume));
+    assert!(engine.calls().contains(&rodio_http_player::Call::Resume));
 }
 
 /// A seek moves the decoder, not just the label.
 #[gpui::test]
 async fn seeking_moves_the_engine(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -5545,7 +5567,7 @@ async fn seeking_moves_the_engine(cx: &mut TestAppContext) {
     assert!(
         engine
             .calls()
-            .contains(&audio::Call::Seek(Duration::from_secs(42))),
+            .contains(&rodio_http_player::Call::Seek(Duration::from_secs(42))),
         "the decoder was never asked to move: {:?}",
         engine.calls()
     );
@@ -5559,13 +5581,13 @@ async fn seeking_moves_the_engine(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_refused_seek_keeps_the_engines_position(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
 
     engine.set_position(Duration::from_secs(12));
-    engine.fail_seeks(audio::AudioFault::Seek);
+    engine.fail_seeks(rodio_http_player::AudioFault::Seek);
 
     cx.update(|cx| player.update(cx, |player, cx| player.seek_to(Duration::from_secs(90), cx)));
 
@@ -5583,11 +5605,11 @@ async fn a_refused_seek_keeps_the_engines_position(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_first_track_starts_at_the_players_volume(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     assert_eq!(
         engine.calls().first(),
-        Some(&audio::Call::Volume(0.64)),
+        Some(&rodio_http_player::Call::Volume(0.64)),
         "the board's 64 % never reached the output"
     );
 
@@ -5597,7 +5619,11 @@ async fn the_first_track_starts_at_the_players_volume(cx: &mut TestAppContext) {
     let before = engine.last_play();
     cx.update(|cx| player.update(cx, |player, cx| player.set_volume(0.2, cx)));
 
-    assert!(engine.calls().contains(&audio::Call::Volume(0.2)));
+    assert!(
+        engine
+            .calls()
+            .contains(&rodio_http_player::Call::Volume(0.2))
+    );
     assert_eq!(
         engine.last_play(),
         before,
@@ -5612,7 +5638,7 @@ async fn a_preview_bounds_the_audio(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
     backend.offer(
         "a",
-        PlaybackLimit::Preview {
+        PlaybackAccess::Preview {
             duration: Duration::from_secs(30),
         },
     );
@@ -5632,7 +5658,7 @@ async fn a_preview_bounds_the_audio(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn an_unavailable_track_resolves_no_stream(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer_without_stream("a", PlaybackLimit::Unavailable);
+    backend.offer_without_stream("a", PlaybackAccess::Unavailable);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -5659,11 +5685,11 @@ async fn a_preview_stop_does_not_walk_the_queue(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
     backend.offer(
         "a",
-        PlaybackLimit::Preview {
+        PlaybackAccess::Preview {
             duration: Duration::from_secs(30),
         },
     );
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -5672,8 +5698,8 @@ async fn a_preview_stop_does_not_walk_the_queue(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::Bound,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::Bound,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -5712,8 +5738,8 @@ fn tick_at(cx: &mut TestAppContext, engine: &FakeEngine, position: Duration) {
 #[gpui::test]
 async fn a_due_crossfade_advances_the_queue_with_a_fade(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
     crossfade_on(cx);
 
     cx.update(|cx| {
@@ -5758,8 +5784,8 @@ async fn a_due_crossfade_advances_the_queue_with_a_fade(cx: &mut TestAppContext)
 #[gpui::test]
 async fn crossfade_off_means_a_cut(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -5775,8 +5801,8 @@ async fn crossfade_off_means_a_cut(cx: &mut TestAppContext) {
         "advanced early with the preference off"
     );
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     tick_at(cx, &engine, Duration::from_secs(200));
 
@@ -5793,11 +5819,11 @@ async fn a_preview_never_crossfades(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
     backend.offer(
         "a",
-        PlaybackLimit::Preview {
+        PlaybackAccess::Preview {
             duration: Duration::from_secs(30),
         },
     );
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("b", PlaybackAccess::Full);
     crossfade_on(cx);
 
     cx.update(|cx| {
@@ -5818,7 +5844,7 @@ async fn a_preview_never_crossfades(cx: &mut TestAppContext) {
 async fn each_stream_fades_at_most_once(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
     for id in ["a", "b", "c"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
     crossfade_on(cx);
 
@@ -5859,8 +5885,8 @@ async fn each_stream_fades_at_most_once(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn an_unknown_duration_plays_to_the_end(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer_untimed("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer_untimed("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
     crossfade_on(cx);
 
     cx.update(|cx| {
@@ -5873,8 +5899,8 @@ async fn an_unknown_duration_plays_to_the_end(cx: &mut TestAppContext) {
     tick_at(cx, &engine, Duration::from_secs(500));
     assert_eq!(backend.asked(), vec!["a".to_string()]);
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     tick_at(cx, &engine, Duration::from_secs(500));
     assert_eq!(backend.asked(), vec!["a".to_string(), "b".to_string()]);
@@ -5889,7 +5915,7 @@ async fn an_unknown_duration_plays_to_the_end(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_last_entry_plays_to_its_end(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
     crossfade_on(cx);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
@@ -5902,8 +5928,8 @@ async fn the_last_entry_plays_to_its_end(cx: &mut TestAppContext) {
         assert_eq!(player.position(), Duration::from_secs(199));
     });
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     tick_at(cx, &engine, Duration::from_secs(200));
     player.read_with(cx, |player, _| {
@@ -5916,8 +5942,8 @@ async fn the_last_entry_plays_to_its_end(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_finished_track_starts_the_next_one(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -5926,8 +5952,8 @@ async fn a_finished_track_starts_the_next_one(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -5939,8 +5965,8 @@ async fn a_finished_track_starts_the_next_one(cx: &mut TestAppContext) {
     });
 
     // The last entry, with repeat off: playback stops and nothing is fetched.
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -5959,8 +5985,8 @@ async fn a_finished_track_starts_the_next_one(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn repeat_wraps_the_queue_at_its_end(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -5972,8 +5998,8 @@ async fn repeat_wraps_the_queue_at_its_end(cx: &mut TestAppContext) {
 
     player.read_with(cx, |player, _| assert_eq!(player.repeat(), RepeatMode::All));
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -5991,7 +6017,7 @@ async fn repeat_wraps_the_queue_at_its_end(cx: &mut TestAppContext) {
 async fn the_queue_advances_and_retreats(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
     for id in ["a", "b", "c"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
 
     cx.update(|cx| {
@@ -6063,7 +6089,7 @@ async fn every_transport_control_has_a_handler(_cx: &mut TestAppContext) {
 #[gpui::test]
 async fn an_unplayable_entry_does_not_stall_the_queue(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
     // "missing" is never offered.
 
     cx.update(|cx| {
@@ -6073,8 +6099,8 @@ async fn an_unplayable_entry_does_not_stall_the_queue(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -6104,7 +6130,7 @@ async fn an_unplayable_entry_does_not_stall_the_queue(cx: &mut TestAppContext) {
 async fn the_queue_outlives_the_screen_that_made_it(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
     for id in ["a", "b"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
 
     cx.update(|cx| {
@@ -6128,7 +6154,7 @@ async fn the_queue_outlives_the_screen_that_made_it(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn changing_quality_does_not_interrupt_playback(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| {
         SessionVm::global(cx).update(cx, |session, cx| {
@@ -6160,7 +6186,7 @@ async fn changing_quality_does_not_interrupt_playback(cx: &mut TestAppContext) {
     // The next activation asks for the tier the preference now names. A
     // different track, because activating the loaded one again toggles it
     // rather than resolving the stream a second time.
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("b", PlaybackAccess::Full);
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("b", cx)));
     cx.run_until_parked();
 
@@ -6176,7 +6202,7 @@ async fn changing_quality_does_not_interrupt_playback(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -6189,7 +6215,7 @@ async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mu
         engine
             .calls()
             .iter()
-            .filter(|call| matches!(call, audio::Call::Play(_)))
+            .filter(|call| matches!(call, rodio_http_player::Call::Play(_)))
             .count()
     };
     assert_eq!(plays(&engine), 1);
@@ -6204,7 +6230,7 @@ async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mu
         "the second click re-fetched"
     );
     assert_eq!(plays(&engine), 1, "the second click restarted the engine");
-    assert!(engine.calls().contains(&audio::Call::Pause));
+    assert!(engine.calls().contains(&rodio_http_player::Call::Pause));
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Paused);
         assert_eq!(player.position(), Duration::from_secs(42));
@@ -6214,7 +6240,7 @@ async fn activating_the_loaded_track_again_toggles_instead_of_restarting(cx: &mu
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
 
-    assert!(engine.calls().contains(&audio::Call::Resume));
+    assert!(engine.calls().contains(&rodio_http_player::Call::Resume));
     assert_eq!(plays(&engine), 1);
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Playing);
@@ -6254,7 +6280,7 @@ fn pin_shuffle_seed(cx: &mut TestAppContext, player: &Entity<PlayerVm>) {
 fn offered_ids(backend: &FakeBackend, count: usize) -> Rc<[String]> {
     let ids: Vec<String> = (0..count).map(|n| format!("t{n}")).collect();
     for id in &ids {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
 
     Rc::from(ids)
@@ -6298,7 +6324,7 @@ async fn a_shuffled_list_starts_playing_one_of_its_tracks(cx: &mut TestAppContex
 #[gpui::test]
 async fn a_shuffle_restarts_the_held_track_instead_of_pausing_it(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -6316,7 +6342,7 @@ async fn a_shuffle_restarts_the_held_track_instead_of_pausing_it(cx: &mut TestAp
         "the shuffle toggled the held track instead of starting it over"
     );
     assert!(
-        !engine.calls().contains(&audio::Call::Pause),
+        !engine.calls().contains(&rodio_http_player::Call::Pause),
         "the shuffle paused the music"
     );
     player.read_with(cx, |player, _| {
@@ -6894,7 +6920,7 @@ async fn arming_shuffle_with_nothing_playing_starts_nothing(cx: &mut TestAppCont
 async fn a_track_queued_next_survives_turning_shuffle_off(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
     let ids = offered_ids(&backend, 8);
-    backend.offer("later", PlaybackLimit::Full);
+    backend.offer("later", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.toggle_shuffle(cx)));
     cx.update(|cx| player.update(cx, |player, cx| player.play_queue(ids.clone(), 0, cx)));
@@ -7052,7 +7078,7 @@ async fn queueing_a_list_next_does_not_interrupt_what_is_playing(cx: &mut TestAp
 
     let inserted: Rc<[String]> = Rc::from(["x".to_string(), "y".to_string()]);
     for id in inserted.iter() {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
 
     cx.update(|cx| player.update(cx, |player, cx| player.play_next_all(inserted.clone(), cx)));
@@ -7163,7 +7189,7 @@ async fn activating_a_finished_track_starts_it_again(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
     backend.offer(
         "a",
-        PlaybackLimit::Preview {
+        PlaybackAccess::Preview {
             duration: Duration::from_secs(30),
         },
     );
@@ -7171,8 +7197,8 @@ async fn activating_a_finished_track_starts_it_again(cx: &mut TestAppContext) {
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::Bound,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::Bound,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -7205,7 +7231,7 @@ async fn activating_a_finished_track_starts_it_again(cx: &mut TestAppContext) {
 //   * `cargo test -p audio -- --ignored` plays a remote stream through `rodio`
 //     and a real device, and asserts the position advances, a pause holds it, a
 //     backward seek lands and a bound stops the audio.
-//   * `cargo test -p ymapi --test live_stream -- --ignored` resolves real
+//   * `cargo test -p ya-music --test live_stream -- --ignored` resolves real
 //     streams, records what the service offers per tier, and proves the signed
 //     URL serves a ranged request.
 //   * The seam between them — this ViewModel — is covered above against a fake
@@ -7220,7 +7246,7 @@ async fn activating_a_finished_track_starts_it_again(cx: &mut TestAppContext) {
 async fn a_fault_clears_on_the_next_successful_activation(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
     // "b" is offered; "a" is not, so resolving it fails.
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -7248,7 +7274,7 @@ async fn a_fault_clears_on_the_next_successful_activation(cx: &mut TestAppContex
 #[gpui::test]
 async fn a_missing_stream_faults(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer_without_stream("a", PlaybackLimit::Full);
+    backend.offer_without_stream("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
     cx.run_until_parked();
@@ -7267,7 +7293,7 @@ async fn a_missing_stream_faults(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn quality_follows_entitlement_not_only_the_preference(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     // Anonymous, preference on by default.
     cx.update(|cx| {
@@ -7286,7 +7312,7 @@ async fn quality_follows_entitlement_not_only_the_preference(cx: &mut TestAppCon
 
     // With Plus, the same preference now means the high tier. A different
     // track: re-activating the loaded one is a toggle, not a fetch.
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("b", PlaybackAccess::Full);
     cx.update(|cx| {
         SessionVm::global(cx).update(cx, |session, cx| {
             session.authenticate_for_test(account(), cx);
@@ -7306,7 +7332,7 @@ async fn quality_follows_entitlement_not_only_the_preference(cx: &mut TestAppCon
 #[gpui::test]
 async fn signing_out_stops_playback(cx: &mut TestAppContext) {
     let (player, engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.watch_session(cx)));
 
@@ -7337,7 +7363,7 @@ async fn signing_out_stops_playback(cx: &mut TestAppContext) {
     player.read_with(cx, |player, _| {
         assert_eq!(player.play_state(), PlayState::Paused);
     });
-    assert!(engine.calls().contains(&audio::Call::Stop));
+    assert!(engine.calls().contains(&rodio_http_player::Call::Stop));
 }
 
 /// Repeat cycles between the two reachable modes, and `is_on` is what the tint
@@ -7386,7 +7412,7 @@ async fn the_queue_button_toggles_queue_visibility(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_queue_panel_tells_empty_apart_from_still_loading(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     player.read_with(cx, |player, _| {
         assert!(player.queue().is_empty());
@@ -7445,7 +7471,7 @@ async fn the_queue_panel_tells_empty_apart_from_still_loading(cx: &mut TestAppCo
 #[gpui::test]
 async fn the_queue_fetch_is_capped(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("0", PlaybackLimit::Full);
+    backend.offer("0", PlaybackAccess::Full);
 
     let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
     *backend.metadata.borrow_mut() = ids
@@ -7492,7 +7518,7 @@ async fn the_queue_fetch_is_capped(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn scrolling_the_queue_panel_buys_the_next_page(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("0", PlaybackLimit::Full);
+    backend.offer("0", PlaybackAccess::Full);
 
     let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
     *backend.metadata.borrow_mut() = ids
@@ -7532,7 +7558,7 @@ async fn scrolling_the_queue_panel_buys_the_next_page(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_capped_queue_is_not_an_empty_queue(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("0", PlaybackLimit::Full);
+    backend.offer("0", PlaybackAccess::Full);
 
     let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
     *backend.metadata.borrow_mut() = ids
@@ -7562,7 +7588,7 @@ async fn a_capped_queue_is_not_an_empty_queue(cx: &mut TestAppContext) {
 async fn advancing_the_queue_repages_the_panel(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
     for id in ["a", "b", "c"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
     *backend.metadata.borrow_mut() = vec![
         track_with_id("b", Duration::from_secs(180)),
@@ -7607,7 +7633,7 @@ async fn advancing_the_queue_repages_the_panel(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_bar_reads_the_queue_rows_without_copying_them(cx: &mut TestAppContext) {
     let (player, _engine, backend) = wired_player(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
     *backend.metadata.borrow_mut() = vec![
         track_with_id("b", Duration::from_secs(180)),
         track_with_id("c", Duration::from_secs(200)),
@@ -7662,7 +7688,7 @@ fn queue_panel_on_screen<'a>(
     player: Entity<PlayerVm>,
     backend: &Rc<FakeBackend>,
 ) -> &'a mut VisualTestContext {
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
     *backend.metadata.borrow_mut() = vec![
         track_with_id("b", Duration::from_secs(180)),
         track_with_id("c", Duration::from_secs(200)),
@@ -7815,7 +7841,7 @@ async fn the_queue_panel_builds_a_bounded_number_of_rows(cx: &mut TestAppContext
     let (player, _engine, backend) = wired_player(cx);
     likes_for_search(cx);
     cx.update(gpui_component::init);
-    backend.offer("0", PlaybackLimit::Full);
+    backend.offer("0", PlaybackAccess::Full);
 
     let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
     *backend.metadata.borrow_mut() = ids
@@ -7988,19 +8014,22 @@ async fn the_shelf_never_mixes_real_entities_with_placeholders(_cx: &mut TestApp
     // Home's `cover_uri.as_deref().and_then(..)` reachable from a fixture
     // rather than only the arm that happens to be written first.
     let entries = vec![
-        ymapi::ShelfEntry {
-            id: "a".to_string(),
+        ya_music::PersonalPlaylist {
+            entity_id: "a".to_string(),
             title: "Мой плейлист".to_string(),
-            subtitle: None,
+            description: None,
             cover_uri: Some(fixture_cover_uri("a")),
-            context: Some(ymapi::ContextRef::Playlist { uid: 1, kind: 10 }),
+            id: Some(PlaylistId {
+                owner_uid: 1,
+                kind: 10,
+            }),
         },
-        ymapi::ShelfEntry {
-            id: "b".to_string(),
+        ya_music::PersonalPlaylist {
+            entity_id: "b".to_string(),
             title: "Второй".to_string(),
-            subtitle: Some("Описание".to_string()),
+            description: Some("Описание".to_string()),
             cover_uri: None,
-            context: None,
+            id: None,
         },
     ];
 
@@ -8052,26 +8081,24 @@ async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) 
             home.vm().update(cx, |vm, cx| {
                 vm.load_shelf_for_test(
                     vec![
-                        ymapi::ShelfEntry {
-                            id: "kDIOy9a8".to_string(),
-                            title: "\u{41f}\u{440}\u{435}\u{43c}\u{44c}\u{435}\u{440}\u{430}"
-                                .to_string(),
-                            subtitle: None,
-                            cover_uri: None,
-                            context: Some(ContextRef::Playlist {
-                                uid: 692_529_388,
+                        ya_music::PersonalPlaylist {
+                            entity_id: "entity-a".to_string(),
+                            id: Some(PlaylistId {
+                                owner_uid: 692_529_388,
                                 kind: 186_618_111,
                             }),
-                        },
-                        // The arm `Option<ContextRef>` exists for: a landing
-                        // block is not promised to hold only shapes this app has
-                        // a route for.
-                        ymapi::ShelfEntry {
-                            id: "JykesBEU".to_string(),
-                            title: "\u{414}\u{435}\u{436}\u{430}\u{432}\u{44e}".to_string(),
-                            subtitle: None,
+                            title: "Премьера".to_string(),
+                            description: None,
                             cover_uri: None,
-                            context: None,
+                        },
+                        // The arm `Option<PlaylistId>` exists for: the service
+                        // can leave an entry without an identity.
+                        ya_music::PersonalPlaylist {
+                            entity_id: "entity-b".to_string(),
+                            id: None,
+                            title: "Дежавю".to_string(),
+                            description: None,
+                            cover_uri: None,
                         },
                     ],
                     cx,
@@ -8093,11 +8120,11 @@ async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) 
     // shelf silently shortened to what the app can route to would be a worse lie
     // than a card that opens nothing.
     assert!(
-        cx.debug_bounds("shelf-JykesBEU").is_some(),
+        cx.debug_bounds("shelf-entity-b").is_some(),
         "an entry with no identity was dropped from the shelf instead of drawn"
     );
 
-    click_selector(cx, "shelf-JykesBEU");
+    click_selector(cx, "shelf-entity-b");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.route(),
@@ -8106,14 +8133,14 @@ async fn a_shelf_card_opens_the_playlist_it_stands_for(cx: &mut TestAppContext) 
         );
     });
 
-    click_selector(cx, "shelf-kDIOy9a8");
+    click_selector(cx, "shelf-entity-a");
     app.read_with(cx, |app, _| {
         assert_eq!(
             app.route(),
-            Route::Context(ContextRef::Playlist {
-                uid: 692_529_388,
+            Route::Context(TracklistId::Playlist(PlaylistId {
+                owner_uid: 692_529_388,
                 kind: 186_618_111,
-            }),
+            })),
             "activating a real shelf card did not open the playlist it stands for"
         );
     });
@@ -8485,7 +8512,7 @@ async fn a_pending_card_keeps_its_control_where_it_was(cx: &mut TestAppContext) 
 /// A failure is a state, and the shelf still has something to draw behind it.
 #[gpui::test]
 async fn a_failed_shelf_fetch_is_a_state_and_falls_back_to_placeholders(_cx: &mut TestAppContext) {
-    let failed = ShelfState::for_result(Err(ymapi::ApiError::Service("500".to_string())));
+    let failed = ShelfState::for_result(Err(ya_music::Error::Service("500".to_string())));
 
     assert!(failed.has_failed());
     assert!(
@@ -8850,10 +8877,10 @@ type LikedCommand = Box<dyn Fn(&mut Entity<LikedVm>, &mut VisualTestContext)>;
 struct FakeEntities {
     /// What a card's play control gets back, keyed by the entity asked for.
     /// An entity with nothing staged answers a failure.
-    details: RefCell<HashMap<ContextRef, ymapi::ContextDetail>>,
+    details: RefCell<HashMap<TracklistId, ya_music::Tracklist>>,
     /// Every entity a play control asked about, in order, so "the superseded
     /// response did not reach the player" is checkable.
-    detail_requests: RefCell<Vec<ContextRef>>,
+    detail_requests: RefCell<Vec<TracklistId>>,
     /// Held so a test can keep a response in flight and click a second card
     /// while the first is still outstanding. `None` answers immediately, which
     /// is what every test that is not about the in-flight state wants.
@@ -8862,7 +8889,7 @@ struct FakeEntities {
     /// Every entity a like control or menu item asked about, and the state it
     /// asked for, so «Убрать из любимых» can be checked for having asked the
     /// right thing about the right entity rather than merely for not crashing.
-    like_calls: RefCell<Vec<(ContextRef, bool)>>,
+    like_calls: RefCell<Vec<(TracklistId, bool)>>,
     /// What the mutation answers. A failure here is how the notice path is
     /// reached without a network.
     like_answer: RefCell<Result<(), String>>,
@@ -8892,8 +8919,8 @@ impl EntityBackend for FakeEntities {
     fn context_detail(
         &self,
         _token: Option<AccessToken>,
-        context: ContextRef,
-    ) -> Pin<Box<dyn Future<Output = Result<ymapi::ContextDetail, ApiError>>>> {
+        context: TracklistId,
+    ) -> Pin<Box<dyn Future<Output = Result<ya_music::Tracklist, Error>>>> {
         self.detail_requests.borrow_mut().push(context);
 
         let answer = self.details.borrow().get(&context).cloned();
@@ -8906,20 +8933,20 @@ impl EntityBackend for FakeEntities {
 
             // An entity nothing was staged for is a failed fetch, which is the
             // state a test wants when it is asking what a failure does.
-            answer.ok_or_else(|| ApiError::Service("no detail staged".to_string()))
+            answer.ok_or_else(|| Error::Service("no detail staged".to_string()))
         })
     }
 
     fn set_entity_liked(
         &self,
         _token: AccessToken,
-        context: ContextRef,
+        context: TracklistId,
         liked: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         self.like_calls.borrow_mut().push((context, liked));
         let answer = self.like_answer.borrow().clone();
 
-        Box::pin(async move { answer.map_err(ApiError::Service) })
+        Box::pin(async move { answer.map_err(Error::Service) })
     }
 }
 
@@ -8950,25 +8977,25 @@ fn collection_cards(
     })
 }
 
-const ALBUM: ContextRef = ContextRef::Album { id: 9_018_708 };
-const OTHER_ALBUM: ContextRef = ContextRef::Album { id: 12_747_464 };
+const ALBUM: TracklistId = TracklistId::Album(9_018_708);
+const OTHER_ALBUM: TracklistId = TracklistId::Album(12_747_464);
 
-fn detail_of(context: ContextRef, ids: &[&str]) -> ymapi::ContextDetail {
-    ymapi::ContextDetail {
-        context,
-        kind: ymapi::ContextKind::Album,
+fn detail_of(context: TracklistId, ids: &[&str]) -> ya_music::Tracklist {
+    ya_music::Tracklist {
+        id: context,
         title: "Пыль".to_string(),
         subtitle: None,
         description: None,
         cover_uri: None,
         track_count: Some(ids.len() as u64),
-        total: None,
-        likes: None,
+        total_duration: None,
+        likes_count: None,
         year: None,
         tracks: ids
             .iter()
             .map(|id| track_with_id(id, Duration::from_secs(180)))
             .collect(),
+        artist_refs: Vec::new(),
     }
 }
 
@@ -9076,7 +9103,7 @@ async fn a_card_menu_item_runs_the_action_it_was_given(cx: &mut TestAppContext) 
         cx,
         ..
     } = albums_tab(cx, &[11]);
-    let album = ContextRef::Album { id: 11 };
+    let album = TracklistId::Album(11);
     entities
         .details
         .borrow_mut()
@@ -9305,7 +9332,7 @@ async fn unliking_an_entity_asks_the_service_and_reloads_the_collection(cx: &mut
     library.read_with(cx, |library, _| {
         assert_eq!(
             library.albums().keys().to_vec(),
-            [ContextRef::Album { id: 7 }],
+            [TracklistId::Album(7)],
             "the card did not leave"
         );
     });
@@ -9578,7 +9605,7 @@ fn install_likes(executor: BackgroundExecutor, cx: &mut gpui::App) -> Rc<FakeLik
     backend
 }
 
-fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
+fn liked(ids: &[&str]) -> (Vec<String>, Vec<ya_music::Track>) {
     let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
     // Collection is the only multi-row surface these tests actually render, so
     // it is the only place where both arms of the row builder's
@@ -9591,14 +9618,16 @@ fn liked(ids: &[&str]) -> (Vec<String>, Vec<ymapi::TrackSummary>) {
     let rows = ids
         .iter()
         .enumerate()
-        .map(|(index, id)| ymapi::TrackSummary {
+        .map(|(index, id)| ya_music::Track {
             id: id.clone(),
             title: format!("Трек {id}"),
             artists: "Лауд".to_string(),
             cover_uri: (index != last).then(|| fixture_cover_uri(id)),
             duration: Some(Duration::from_secs(204)),
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         })
         .collect();
 
@@ -9648,20 +9677,20 @@ async fn tab_selection_is_observable_and_notifies(cx: &mut TestAppContext) {
 
 /// The uid `liked_track_ids` is addressed by is learned only from account
 /// status, so a load that skipped it would refuse a signed-in user with
-/// `RequiresAccount` and render as a failure. The order is not optional.
+/// `AccountNotLoaded` and render as a failure. The order is not optional.
 #[gpui::test]
 async fn the_load_reads_the_account_before_the_library(cx: &mut TestAppContext) {
-    let api = cx.update(|_| ymapi::YMApi::authenticated(&AccessToken::new("a-token")).unwrap());
+    let api = cx.update(|_| ya_music::Client::authenticated(&AccessToken::new("a-token")).unwrap());
 
     // A fresh authenticated client has no uid yet, which is exactly the state a
     // load that skipped `account()` would call from.
     assert!(matches!(
         api.liked_track_ids().await,
-        Err(ymapi::ApiError::RequiresAccount)
+        Err(ya_music::Error::AccountNotLoaded)
     ));
     assert!(matches!(
         api.unlike_track("1").await,
-        Err(ymapi::ApiError::RequiresAccount)
+        Err(ya_music::Error::AccountNotLoaded)
     ));
 }
 
@@ -9808,7 +9837,7 @@ fn library_row_ids(library: &LibraryState) -> Vec<&str> {
 ///
 /// Two batches is the smallest library that can show it. The batch is landed
 /// through the same method the metadata task lands it through, because the
-/// batches themselves come from an authenticated `YMApi` no test has an account
+/// batches themselves come from an authenticated `Client` no test has an account
 /// for.
 #[gpui::test]
 async fn a_batch_landing_after_an_unlike_does_not_bring_the_row_back(cx: &mut TestAppContext) {
@@ -10520,7 +10549,7 @@ async fn settings_quality_row_gates_on_plus(cx: &mut TestAppContext) {
         session.update(cx, |session, cx| {
             session.authenticate_for_test(
                 Account::new(
-                    AccountSummary {
+                    ServiceAccount {
                         display_name: Some("Ada".to_string()),
                         login: None,
                         has_plus: false,
@@ -10625,7 +10654,7 @@ fn every_search_string_is_russian() {
     }
 }
 
-/// The header's two lines, in every shape `AccountSummary` allows.
+/// The header's two lines, in every shape `ServiceAccount` allows.
 ///
 /// The login is drawn only when it differs from the name line. A login-only
 /// account would otherwise print the same string twice at two sizes, which
@@ -10637,7 +10666,7 @@ fn the_login_line_is_omitted_when_it_duplicates_the_name() {
     assert_eq!(identity.login.as_deref(), Some("ada@ya.ru"));
 
     let login_only = Account::new(
-        AccountSummary {
+        ServiceAccount {
             display_name: None,
             login: Some("ada@ya.ru".to_string()),
             has_plus: false,
@@ -10922,7 +10951,7 @@ impl LikesBackend for FakeLikes {
     fn liked_ids(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, Error>>>> {
         self.fetches.set(self.fetches.get() + 1);
         let ids = self.ids.borrow().clone();
         let delay = self.delay.get();
@@ -10941,7 +10970,7 @@ impl LikesBackend for FakeLikes {
         _token: AccessToken,
         track_id: String,
         liked: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         self.mutations.borrow_mut().push((track_id, liked));
         let refuse = self.refuse.get();
         let delay = self.delay.get();
@@ -10953,7 +10982,7 @@ impl LikesBackend for FakeLikes {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(())
             }
@@ -10963,7 +10992,7 @@ impl LikesBackend for FakeLikes {
     fn disliked_ids(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, Error>>>> {
         self.dislike_fetches.set(self.dislike_fetches.get() + 1);
         let ids = self.disliked_ids.borrow().clone();
         let fails = self.fail_dislike_fetch.get();
@@ -10976,7 +11005,7 @@ impl LikesBackend for FakeLikes {
             }
 
             if fails {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(ids)
             }
@@ -10988,7 +11017,7 @@ impl LikesBackend for FakeLikes {
         _token: AccessToken,
         track_id: String,
         disliked: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), Error>>>> {
         self.dislike_mutations
             .borrow_mut()
             .push((track_id, disliked));
@@ -11002,7 +11031,7 @@ impl LikesBackend for FakeLikes {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(())
             }
@@ -11799,8 +11828,8 @@ fn player_with_unloaded_dislikes(
 #[gpui::test]
 async fn disliking_the_playing_track_advances_the_queue(cx: &mut TestAppContext) {
     let (player, backend, likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -11833,8 +11862,8 @@ async fn disliking_the_playing_track_advances_the_queue(cx: &mut TestAppContext)
 #[gpui::test]
 async fn disliking_the_last_track_of_a_queue_stops_without_a_fault(cx: &mut TestAppContext) {
     let (player, backend, _likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -11861,8 +11890,8 @@ async fn disliking_the_last_track_of_a_queue_stops_without_a_fault(cx: &mut Test
 #[gpui::test]
 async fn repeat_decides_the_wrap_when_the_last_track_is_disliked(cx: &mut TestAppContext) {
     let (player, backend, _likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -11892,8 +11921,8 @@ async fn repeat_decides_the_wrap_when_the_last_track_is_disliked(cx: &mut TestAp
 #[gpui::test]
 async fn disliking_a_track_that_is_not_playing_moves_nothing(cx: &mut TestAppContext) {
     let (player, backend, likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -11917,8 +11946,8 @@ async fn disliking_a_track_that_is_not_playing_moves_nothing(cx: &mut TestAppCon
 #[gpui::test]
 async fn removing_a_dislike_does_not_advance(cx: &mut TestAppContext) {
     let (player, backend, likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         likes.update(cx, |likes, cx| {
@@ -11958,8 +11987,8 @@ async fn removing_a_dislike_does_not_advance(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_dislike_the_set_cannot_record_moves_nothing(cx: &mut TestAppContext) {
     let (player, backend, likes, likes_backend) = player_with_unloaded_dislikes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -11997,8 +12026,8 @@ async fn a_dislike_the_set_cannot_record_moves_nothing(cx: &mut TestAppContext) 
 #[gpui::test]
 async fn disliking_an_already_disliked_playing_track_moves_nothing(cx: &mut TestAppContext) {
     let (player, backend, likes, likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         likes.update(cx, |likes, cx| {
@@ -12037,8 +12066,8 @@ async fn disliking_an_already_disliked_playing_track_moves_nothing(cx: &mut Test
 #[gpui::test]
 async fn a_dislike_is_keyed_to_the_loaded_track_not_the_queue(cx: &mut TestAppContext) {
     let (player, backend, likes, _likes_backend) = player_with_likes(cx);
-    backend.offer("a", PlaybackLimit::Full);
-    backend.offer("b", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
+    backend.offer("b", PlaybackAccess::Full);
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -12113,10 +12142,10 @@ async fn opening_a_recent_card_navigates_without_touching_the_player(cx: &mut Te
         (app, player)
     });
 
-    let context = ContextRef::Playlist {
-        uid: 139954184,
+    let context = TracklistId::Playlist(PlaylistId {
+        owner_uid: 139954184,
         kind: 1632,
-    };
+    });
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
@@ -12433,7 +12462,7 @@ async fn a_failed_liked_set_draws_no_like_control_in_the_player_bar(cx: &mut Tes
         // A track, because "no track" is a different absence and would make
         // this pass for the wrong reason.
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
         player
     });
@@ -12477,7 +12506,7 @@ async fn the_player_bars_heart_reads_and_writes_the_shared_set(cx: &mut TestAppC
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
         // A track, because the bar draws no heart for an empty transport.
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
         player
     });
@@ -12576,7 +12605,7 @@ async fn the_bar_draws_the_output_cluster_for_a_guest(cx: &mut TestAppContext) {
     cx.update(|cx| {
         session.update(cx, |session, cx| {
             session.record_playback_limit(
-                PlaybackLimit::Preview {
+                PlaybackAccess::Preview {
                     duration: Duration::from_secs(30),
                 },
                 cx,
@@ -12585,7 +12614,7 @@ async fn the_bar_draws_the_output_cluster_for_a_guest(cx: &mut TestAppContext) {
         player.update(cx, |player, cx| {
             player.set_track(
                 summary("Хмурый", Some(240)),
-                Some(PlaybackLimit::Preview {
+                Some(PlaybackAccess::Preview {
                     duration: Duration::from_secs(30),
                 }),
                 cx,
@@ -12624,7 +12653,7 @@ async fn a_fault_takes_the_artist_line_and_moves_nothing(cx: &mut TestAppContext
     // The bar reads the liked set to decide its heart, so that global has to
     // stand before the view is built — exactly as it does in `AppLayout::new`.
     let _likes = likes_for_search(cx);
-    backend.offer("a", PlaybackLimit::Full);
+    backend.offer("a", PlaybackAccess::Full);
 
     cx.update(|cx| player.update(cx, |player, cx| player.load_track("a", cx)));
 
@@ -12651,7 +12680,7 @@ async fn a_fault_takes_the_artist_line_and_moves_nothing(cx: &mut TestAppContext
         .expect("the cluster painted nothing before the fault");
 
     // A track whose metadata resolves and whose stream does not.
-    backend.offer_without_stream("b", PlaybackLimit::Full);
+    backend.offer_without_stream("b", PlaybackAccess::Full);
     cx.update(|_, cx| vm.update(cx, |vm, cx| vm.load_track("b", cx)));
     cx.run_until_parked();
 
@@ -12687,7 +12716,7 @@ async fn the_transport_holds_the_like_control(cx: &mut TestAppContext) {
 
         let player = cx.new(|_| PlayerVm::new(silent_engine(), FakeBackend::new()));
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
         player
     });
@@ -12773,7 +12802,7 @@ async fn the_zones_still_tile_the_row_at_the_smallest_window(cx: &mut TestAppCon
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
 
@@ -12872,7 +12901,7 @@ async fn the_bar_dislike_button_toggles_through_the_player(cx: &mut TestAppConte
         });
 
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
 
         likes
@@ -12918,7 +12947,7 @@ async fn the_bar_draws_no_dislike_control_without_an_account(cx: &mut TestAppCon
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
 
@@ -12959,7 +12988,7 @@ async fn the_bar_draws_no_dislike_control_before_the_set_loads(cx: &mut TestAppC
         LikesVm::global(cx).update(cx, |likes, cx| likes.load_for_test(Vec::new(), cx));
 
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
 
@@ -13025,7 +13054,7 @@ async fn the_bar_menu_opens_for_the_loaded_track(cx: &mut TestAppContext) {
 
     cx.update(|_, cx| {
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
     cx.run_until_parked();
@@ -13070,7 +13099,7 @@ async fn a_track_change_does_not_strand_the_open_menu(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
 
@@ -13091,7 +13120,7 @@ async fn a_track_change_does_not_strand_the_open_menu(cx: &mut TestAppContext) {
     // touching the menu.
     cx.update(|_, cx| {
         vm.update(cx, |vm, cx| {
-            vm.set_track(summary("Другой", Some(180)), Some(PlaybackLimit::Full), cx)
+            vm.set_track(summary("Другой", Some(180)), Some(PlaybackAccess::Full), cx)
         });
     });
     cx.run_until_parked();
@@ -13243,7 +13272,7 @@ async fn an_inert_glyph_does_nothing(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         player.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
 
@@ -13310,7 +13339,7 @@ async fn seeking_still_clamps_to_the_preview_window(cx: &mut TestAppContext) {
         player.update(cx, |player, cx| {
             player.set_track(
                 summary("Хмурый", Some(240)),
-                Some(PlaybackLimit::Preview {
+                Some(PlaybackAccess::Preview {
                     duration: Duration::from_secs(30),
                 }),
                 cx,
@@ -13352,7 +13381,7 @@ async fn seeking_still_clamps_to_the_preview_window(cx: &mut TestAppContext) {
 /// the bar reads while rendering, so the setup is written once.
 fn hoverable_player(
     cx: &mut TestAppContext,
-    limit: PlaybackLimit,
+    limit: PlaybackAccess,
 ) -> (
     Entity<PlayerVm>,
     Arc<FakeEngine>,
@@ -13388,7 +13417,7 @@ fn progress_row_bounds(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels>
 /// The state the design draws: the pointer on the row, both pills up.
 #[gpui::test]
 async fn hovering_the_progress_row_shows_the_seek_popups(cx: &mut TestAppContext) {
-    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackAccess::Full);
 
     let row = progress_row_bounds(cx);
     assert!(
@@ -13459,7 +13488,7 @@ fn pill_centre_x(pill: gpui::Bounds<gpui::Pixels>) -> gpui::Pixels {
 /// `debug_bounds`, which keeps answering for anything ever painted.
 #[gpui::test]
 async fn leaving_the_progress_row_clears_the_seek_state(cx: &mut TestAppContext) {
-    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackAccess::Full);
 
     let row = progress_row_bounds(cx);
     move_pointer(cx, row.center());
@@ -13489,7 +13518,7 @@ async fn leaving_the_progress_row_clears_the_seek_state(cx: &mut TestAppContext)
 /// pills stay painted over a window the pointer has left.
 #[gpui::test]
 async fn leaving_the_window_clears_the_seek_state(cx: &mut TestAppContext) {
-    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+    let (_vm, _engine, view, cx) = hoverable_player(cx, PlaybackAccess::Full);
 
     let row = progress_row_bounds(cx);
     move_pointer(cx, row.center());
@@ -13522,7 +13551,7 @@ async fn leaving_the_window_clears_the_seek_state(cx: &mut TestAppContext) {
 /// nothing reaching the audio layer.
 #[gpui::test]
 async fn hovering_the_progress_row_seeks_nothing(cx: &mut TestAppContext) {
-    let (vm, engine, _view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+    let (vm, engine, _view, cx) = hoverable_player(cx, PlaybackAccess::Full);
 
     let (position, state) = vm.read_with(cx, |vm, _| (vm.position(), vm.play_state()));
     let calls = engine.calls();
@@ -13552,7 +13581,7 @@ async fn hovering_the_progress_row_seeks_nothing(cx: &mut TestAppContext) {
         !engine
             .calls()
             .iter()
-            .any(|call| matches!(call, audio::Call::Seek(_))),
+            .any(|call| matches!(call, rodio_http_player::Call::Seek(_))),
         "a hover asked the engine to seek"
     );
 }
@@ -13563,7 +13592,7 @@ async fn hovering_the_progress_row_seeks_nothing(cx: &mut TestAppContext) {
 async fn a_click_on_the_hovered_row_seeks_to_the_pointed_time(cx: &mut TestAppContext) {
     use crate::features::seek_preview;
 
-    let (vm, _engine, _view, cx) = hoverable_player(cx, PlaybackLimit::Full);
+    let (vm, _engine, _view, cx) = hoverable_player(cx, PlaybackAccess::Full);
 
     let row = progress_row_bounds(cx);
     let at = gpui::point(row.origin.x + row.size.width * 0.25, row.center().y);
@@ -13589,7 +13618,7 @@ async fn a_click_on_the_hovered_row_seeks_to_the_pointed_time(cx: &mut TestAppCo
 async fn a_preview_limit_still_clamps_a_click_from_the_hovered_row(cx: &mut TestAppContext) {
     use crate::features::seek_preview;
 
-    let limit = PlaybackLimit::Preview {
+    let limit = PlaybackAccess::Preview {
         duration: Duration::from_secs(30),
     };
     let (vm, _engine, _view, cx) = hoverable_player(cx, limit);
@@ -13695,11 +13724,11 @@ async fn arriving_at_a_second_entity_shows_none_of_the_first(cx: &mut TestAppCon
     let (playlist, cx) =
         cx.add_window_view(move |window, cx| Playlist::new(app, player, window, cx));
 
-    let first = ContextRef::Playlist {
-        uid: 139954184,
+    let first = TracklistId::Playlist(PlaylistId {
+        owner_uid: 139954184,
         kind: 1632,
-    };
-    let second = ContextRef::Album { id: 43481949 };
+    });
+    let second = TracklistId::Album(43481949);
 
     cx.update(|window, cx| {
         playlist.update(cx, |playlist, cx| playlist.open(first, window, cx));
@@ -13749,23 +13778,27 @@ async fn the_playlist_screen_distinguishes_empty_from_failed(_cx: &mut TestAppCo
 #[gpui::test]
 async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
     let tracks = vec![
-        TrackSummary {
+        Track {
             id: "1".to_string(),
             title: "Memories".to_string(),
             artists: "David Guetta".to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         },
-        TrackSummary {
+        Track {
             id: "2".to_string(),
             title: "Warm Static".to_string(),
             artists: "Cloud Motel".to_string(),
             cover_uri: None,
             duration: None,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         },
     ];
 
@@ -13781,27 +13814,29 @@ async fn playing_a_row_queues_the_whole_entity(_cx: &mut TestAppContext) {
 ///
 /// Track id `42` throughout, so the row's `debug_selector` is `track-42`
 /// wherever this is used and the assertions below all name the same control.
-fn album_with_one_track() -> ymapi::ContextDetail {
-    ymapi::ContextDetail {
-        context: ContextRef::Album { id: 43481949 },
-        kind: ymapi::ContextKind::Album,
+fn album_with_one_track() -> ya_music::Tracklist {
+    ya_music::Tracklist {
+        id: TracklistId::Album(43481949),
         title: "Unknown Death 2002".to_string(),
         subtitle: Some("Yung Lean".to_string()),
         description: None,
         cover_uri: Some(fixture_cover_uri("42")),
         track_count: Some(1),
-        total: Some(Duration::from_secs(190)),
-        likes: Some(422),
+        total_duration: Some(Duration::from_secs(190)),
+        likes_count: Some(422),
         year: Some(2013),
-        tracks: vec![ymapi::TrackSummary {
+        tracks: vec![ya_music::Track {
             id: "42".to_string(),
             title: "Robotboy".to_string(),
             artists: "Yung Lean".to_string(),
             cover_uri: Some(fixture_cover_uri("42")),
             duration: Some(Duration::from_secs(190)),
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }],
+        artist_refs: Vec::new(),
     }
 }
 
@@ -13815,7 +13850,7 @@ fn album_with_one_track() -> ymapi::ContextDetail {
 /// likes global existed would panic on the first one.
 ///
 /// The detail is put in place through `load_for_test` rather than through
-/// `open`, because `open` fetches through `YMApi` and no test has a service for
+/// `open`, because `open` fetches through `Client` and no test has a service for
 /// it: a real `open` here would only ever reach the failed state, which draws
 /// no rows at all.
 fn album_with_one_row(
@@ -14736,7 +14771,7 @@ async fn a_menu_dislike_on_a_row_that_is_not_playing_moves_nothing(cx: &mut Test
         });
         // The bar is holding a different track: id "42", which is not a row.
         vm.update(cx, |player, cx| {
-            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackLimit::Full), cx)
+            player.set_track(summary("Хмурый", Some(240)), Some(PlaybackAccess::Full), cx)
         });
     });
     cx.run_until_parked();
@@ -15203,10 +15238,10 @@ async fn liked_shuffle_queues_exactly_the_visible_rows(cx: &mut TestAppContext) 
 }
 
 /// An account the service named nothing for, so its login is the blank string
-/// `AccountSummary` documents.
+/// `ServiceAccount` documents.
 fn account_without_login() -> Account {
     Account::new(
-        AccountSummary {
+        ServiceAccount {
             display_name: Some("Ada".to_string()),
             login: Some("   ".to_string()),
             has_plus: true,
@@ -15651,7 +15686,7 @@ async fn a_batch_does_not_move_the_liked_screens_offset(cx: &mut TestAppContext)
     // its viewport is clamped back to zero by the list itself, which would make
     // the assertion below pass for the wrong reason.
     let ids: Vec<String> = (0..80).map(|n| n.to_string()).collect();
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -15754,7 +15789,7 @@ async fn the_liked_screen_renders_in_every_state(cx: &mut TestAppContext) {
 
     // Loaded and long: only the visible window is built, whatever the length.
     let ids: Vec<String> = (0..1370).map(|n| n.to_string()).collect();
-    let rows: Vec<TrackSummary> = ids
+    let rows: Vec<Track> = ids
         .iter()
         .map(|id| track_with_id(id, Duration::from_secs(204)))
         .collect();
@@ -15858,12 +15893,12 @@ fn liked_vm_with_genres(cx: &mut TestAppContext) -> GenreFixture {
 }
 
 /// Liked rows carrying genres, in the order named.
-fn genre_rows(rows: &[(&str, &str)]) -> (Vec<String>, Vec<TrackSummary>) {
+fn genre_rows(rows: &[(&str, &str)]) -> (Vec<String>, Vec<Track>) {
     let ids: Vec<String> = rows.iter().map(|(id, _)| (*id).to_string()).collect();
-    let rows: Vec<TrackSummary> = rows
+    let rows: Vec<Track> = rows
         .iter()
-        .map(|(id, genre)| TrackSummary {
-            genre: (!genre.is_empty()).then(|| (*genre).to_string()),
+        .map(|(id, genre)| Track {
+            genre_id: (!genre.is_empty()).then(|| (*genre).to_string()),
             ..track_with_id(id, Duration::from_secs(204))
         })
         .collect();
@@ -16129,11 +16164,11 @@ async fn a_selected_genre_below_the_cap_stays_on_screen(cx: &mut TestAppContext)
     }
     // Ids have to be unique, so they are indexed rather than named.
     let ids: Vec<String> = (0..rows.len()).map(|n| n.to_string()).collect();
-    let rows: Vec<TrackSummary> = rows
+    let rows: Vec<Track> = rows
         .iter()
         .zip(&ids)
-        .map(|((_, genre), id)| TrackSummary {
-            genre: Some((*genre).to_string()),
+        .map(|((_, genre), id)| Track {
+            genre_id: Some((*genre).to_string()),
             ..track_with_id(id, Duration::from_secs(204))
         })
         .collect();
@@ -16206,7 +16241,7 @@ async fn a_failed_catalogue_leaves_the_rest_of_the_screen_intact(cx: &mut TestAp
 /// answer arrives and *what* it said, and none of them is reachable against the
 /// live service inside `cargo test`.
 struct FakeLibrary {
-    snapshot: RefCell<CollectionSnapshot>,
+    snapshot: RefCell<LikesSnapshot>,
     /// How many snapshot requests were issued — the number the "no second
     /// request" tests are about.
     snapshots: Cell<usize>,
@@ -16230,7 +16265,7 @@ struct FakeLibrary {
 impl FakeLibrary {
     fn new(executor: BackgroundExecutor) -> Rc<Self> {
         Rc::new(Self {
-            snapshot: RefCell::new(CollectionSnapshot::default()),
+            snapshot: RefCell::new(LikesSnapshot::default()),
             snapshots: Cell::new(0),
             artist_chunks: RefCell::new(Vec::new()),
             album_batches: RefCell::new(Vec::new()),
@@ -16245,11 +16280,11 @@ impl FakeLibrary {
     }
 
     fn answer_with(&self, artists: &[u64], albums: &[u64]) {
-        *self.snapshot.borrow_mut() = CollectionSnapshot {
-            liked_artist_ids: artists.to_vec(),
-            liked_album_ids: albums.to_vec(),
-            liked_playlists: Vec::new(),
-            liked_tracks_updated_at: None,
+        *self.snapshot.borrow_mut() = LikesSnapshot {
+            artist_ids: artists.to_vec(),
+            album_ids: albums.to_vec(),
+            playlist_ids: Vec::new(),
+            last_track_liked_at: None,
         };
     }
 
@@ -16262,33 +16297,37 @@ impl FakeLibrary {
     /// The playlists the account saved from other people, as the snapshot names
     /// them: an owner and a per-owner number.
     fn liked_playlists_are(&self, refs: &[(u64, u64)]) {
-        self.snapshot.borrow_mut().liked_playlists = refs
+        self.snapshot.borrow_mut().playlist_ids = refs
             .iter()
-            .map(|&(uid, kind)| ymapi::PlaylistRef { uid, kind })
+            .map(|&(uid, kind)| PlaylistId {
+                owner_uid: uid,
+                kind,
+            })
             .collect();
     }
 }
 
-fn fake_artist(id: u64) -> ArtistSummary {
-    ArtistSummary {
+fn fake_artist(id: u64) -> Artist {
+    Artist {
         id,
         name: format!("artist {id}"),
         cover_uri: None,
     }
 }
 
-fn fake_album(id: u64) -> AlbumSummary {
-    AlbumSummary {
-        context: ContextRef::Album { id },
+fn fake_album(id: u64) -> Album {
+    Album {
+        id,
         title: format!("album {id}"),
         artists: String::new(),
         cover_uri: None,
+        artist_refs: Vec::new(),
     }
 }
 
 fn fake_playlist(kind: u64) -> PlaylistSummary {
     PlaylistSummary {
-        context: ContextRef::Playlist { uid: 7, kind },
+        id: PlaylistId { owner_uid: 7, kind },
         title: format!("playlist {kind}"),
         cover_uri: None,
         owner_name: None,
@@ -16300,7 +16339,7 @@ impl LibraryBackend for FakeLibrary {
     fn snapshot(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<CollectionSnapshot, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<LikesSnapshot, Error>>>> {
         self.snapshots.set(self.snapshots.get() + 1);
         let snapshot = self.snapshot.borrow().clone();
         let refuse = self.refuse_snapshot.get();
@@ -16313,7 +16352,7 @@ impl LibraryBackend for FakeLibrary {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(snapshot)
             }
@@ -16324,7 +16363,7 @@ impl LibraryBackend for FakeLibrary {
         &self,
         _token: AccessToken,
         ids: Vec<u64>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<ArtistSummary>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Artist>, Error>>>> {
         let answered = self.artist_chunks.borrow().len();
         self.artist_chunks.borrow_mut().push(ids.clone());
         let refuse = self
@@ -16340,7 +16379,7 @@ impl LibraryBackend for FakeLibrary {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(ids.into_iter().map(fake_artist).collect())
             }
@@ -16351,7 +16390,7 @@ impl LibraryBackend for FakeLibrary {
         &self,
         _token: AccessToken,
         ids: Vec<u64>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<AlbumSummary>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Album>, Error>>>> {
         self.album_batches.borrow_mut().push(ids.clone());
         let refuse = self.refuse_albums.get();
         let delay = self.delay.get();
@@ -16363,7 +16402,7 @@ impl LibraryBackend for FakeLibrary {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(ids.into_iter().map(fake_album).collect())
             }
@@ -16373,7 +16412,7 @@ impl LibraryBackend for FakeLibrary {
     fn own_playlists(
         &self,
         _token: AccessToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlaylistSummary>, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlaylistSummary>, Error>>>> {
         let answered = self.own_playlists.borrow().clone();
         let refuse = self.refuse_own_playlists.get();
         let delay = self.delay.get();
@@ -16385,7 +16424,7 @@ impl LibraryBackend for FakeLibrary {
             }
 
             if refuse {
-                Err(ApiError::Service("refused".to_string()))
+                Err(Error::Service("refused".to_string()))
             } else {
                 Ok(answered)
             }
@@ -16395,8 +16434,8 @@ impl LibraryBackend for FakeLibrary {
     fn liked_playlists(
         &self,
         _token: AccessToken,
-        refs: Vec<ymapi::PlaylistRef>,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlaylistSummary>, ApiError>>>> {
+        refs: Vec<ya_music::PlaylistId>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<PlaylistSummary>, Error>>>> {
         let delay = self.delay.get();
         let executor = self.executor.clone();
 
@@ -16408,10 +16447,10 @@ impl LibraryBackend for FakeLibrary {
             Ok(refs
                 .into_iter()
                 .map(|reference| PlaylistSummary {
-                    context: reference.into(),
+                    id: reference,
                     title: format!("liked {}", reference.kind),
                     cover_uri: None,
-                    owner_name: Some(format!("owner {}", reference.uid)),
+                    owner_name: Some(format!("owner {}", reference.owner_uid)),
                     track_count: None,
                 })
                 .collect())
@@ -17034,7 +17073,7 @@ impl PlaylistCreateBackend for FakeCreate {
         &self,
         _token: AccessToken,
         title: String,
-    ) -> Pin<Box<dyn Future<Output = Result<PlaylistSummary, ApiError>>>> {
+    ) -> Pin<Box<dyn Future<Output = Result<PlaylistSummary, Error>>>> {
         self.asked.borrow_mut().push(title.clone());
 
         let refuse = self.refuse.get();
@@ -17047,11 +17086,14 @@ impl PlaylistCreateBackend for FakeCreate {
             }
 
             if refuse {
-                return Err(ApiError::Service("refused".to_string()));
+                return Err(Error::Service("refused".to_string()));
             }
 
             Ok(PlaylistSummary {
-                context: ContextRef::Playlist { uid: 7, kind: 1010 },
+                id: PlaylistId {
+                    owner_uid: 7,
+                    kind: 1010,
+                },
                 title,
                 cover_uri: None,
                 owner_name: None,
@@ -17269,9 +17311,9 @@ async fn cancelling_creates_nothing(cx: &mut TestAppContext) {
 /// A rotor that hands out scripted batches and records what it was told.
 #[derive(Default)]
 struct FakeWave {
-    batches: RefCell<std::collections::VecDeque<ymapi::WaveBatch>>,
+    batches: RefCell<std::collections::VecDeque<ya_music::WaveBatch>>,
     asked_after: RefCell<Vec<Option<String>>>,
-    told: RefCell<Vec<ymapi::WaveFeedback>>,
+    told: RefCell<Vec<ya_music::WaveFeedback>>,
 }
 
 impl FakeWave {
@@ -17280,10 +17322,14 @@ impl FakeWave {
             .borrow()
             .iter()
             .map(|feedback| match feedback {
-                ymapi::WaveFeedback::RadioStarted => "radioStarted".to_string(),
-                ymapi::WaveFeedback::TrackStarted { track_id, .. } => format!("start:{track_id}"),
-                ymapi::WaveFeedback::TrackFinished { track_id, .. } => format!("finish:{track_id}"),
-                ymapi::WaveFeedback::Skip { track_id, .. } => format!("skip:{track_id}"),
+                ya_music::WaveFeedback::WaveStarted => "radioStarted".to_string(),
+                ya_music::WaveFeedback::TrackStarted { track_id, .. } => {
+                    format!("start:{track_id}")
+                }
+                ya_music::WaveFeedback::TrackFinished { track_id, .. } => {
+                    format!("finish:{track_id}")
+                }
+                ya_music::WaveFeedback::TrackSkipped { track_id, .. } => format!("skip:{track_id}"),
             })
             .collect()
     }
@@ -17294,36 +17340,38 @@ impl crate::viewmodel::WaveBackend for Rc<FakeWave> {
         &self,
         _token: AccessToken,
         after: Option<String>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ymapi::WaveBatch, ApiError>>>>
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ya_music::WaveBatch, Error>>>>
     {
         self.asked_after.borrow_mut().push(after);
         let next = self.batches.borrow_mut().pop_front();
-        Box::pin(async move { next.ok_or_else(|| ApiError::Service("no batch".into())) })
+        Box::pin(async move { next.ok_or_else(|| Error::Service("no batch".into())) })
     }
 
     fn feedback(
         &self,
         _token: AccessToken,
-        feedback: ymapi::WaveFeedback,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ApiError>>>> {
+        feedback: ya_music::WaveFeedback,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>>>> {
         self.told.borrow_mut().push(feedback);
         Box::pin(async { Ok(()) })
     }
 }
 
-fn wave_batch(batch_id: &str, ids: &[&str]) -> ymapi::WaveBatch {
-    ymapi::WaveBatch {
+fn wave_batch(batch_id: &str, ids: &[&str]) -> ya_music::WaveBatch {
+    ya_music::WaveBatch {
         batch_id: batch_id.to_string(),
         tracks: ids
             .iter()
-            .map(|id| TrackSummary {
+            .map(|id| Track {
                 id: (*id).to_string(),
                 title: String::new(),
                 artists: String::new(),
                 cover_uri: None,
                 duration: None,
                 album_id: None,
-                genre: None,
+                genre_id: None,
+                artist_refs: Vec::new(),
+                album_title: None,
             })
             .collect(),
     }
@@ -17359,7 +17407,7 @@ fn wired_wave(cx: &mut TestAppContext) -> WiredWave {
 async fn the_wave_refills_before_running_dry_and_reports_each_track(cx: &mut TestAppContext) {
     let (player, engine, backend, wave, rotor) = wired_wave(cx);
     for id in ["1", "2", "3", "4"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
     rotor
         .batches
@@ -17375,8 +17423,8 @@ async fn the_wave_refills_before_running_dry_and_reports_each_track(cx: &mut Tes
         assert_eq!(player.queue_ids_for_test(), ["1", "2", "3", "4"]);
     });
 
-    engine.emit(audio::AudioEvent::EndOfTrack {
-        reason: audio::EndReason::FileEnd,
+    engine.emit(rodio_http_player::AudioEvent::EndOfTrack {
+        reason: rodio_http_player::EndReason::FileEnd,
     });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -17393,7 +17441,7 @@ async fn the_wave_refills_before_running_dry_and_reports_each_track(cx: &mut Tes
 async fn a_skip_is_reported_and_other_music_ends_the_wave(cx: &mut TestAppContext) {
     let (player, _engine, backend, wave, rotor) = wired_wave(cx);
     for id in ["1", "2", "3", "x"] {
-        backend.offer(id, PlaybackLimit::Full);
+        backend.offer(id, PlaybackAccess::Full);
     }
 
     cx.update(|cx| {

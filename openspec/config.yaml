@@ -8,8 +8,9 @@ context: |
   Workspace layout:
     packages/desktop/  binary: window setup, routes, feature views
     packages/ui/       shared widgets, design tokens, embedded assets (rust-embed)
-    packages/ymapi/    Yandex Music API client
     tools/icons/       sprite sheet + extraction script
+
+  From crates.io: ya-music (Yandex Music API client), rodio-http-player (audio).
 
   Run: cargo run -p desktop
   Check: cargo check --workspace / cargo clippy --workspace

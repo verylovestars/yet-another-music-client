@@ -4,9 +4,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use audio::{AudioEngine, AudioEvent, EndReason, PlayRequest};
 use gpui::{Context, EventEmitter, Task};
-use ymapi::{AccessToken, Activation, ApiError, PlaybackLimit, StreamQuality, TrackSummary, YMApi};
+use rodio_http_player::{AudioEngine, AudioEvent, EndReason, PlayRequest};
+use ya_music::{AccessToken, Client, Error, Playback, PlaybackAccess, StreamQuality, Track};
 
 use crate::model::{
     CROSSFADE, PlayState, PlaybackFault, Queue, RepeatMode, crossfade_due, seed_from_clock,
@@ -31,8 +31,8 @@ const TICK: Duration = Duration::from_millis(250);
 /// the panel and a little beyond it, and scrolling buys the next.
 pub(crate) const QUEUE_PAGE: usize = 50;
 
-type ActivationFuture = Pin<Box<dyn Future<Output = Result<Activation, ApiError>>>>;
-type TracksFuture = Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>, ApiError>>>>;
+type ActivationFuture = Pin<Box<dyn Future<Output = Result<Playback, Error>>>>;
+type TracksFuture = Pin<Box<dyn Future<Output = Result<Vec<Track>, Error>>>>;
 
 /// What the player tells its listeners about the track it holds.
 ///
@@ -86,10 +86,10 @@ impl LiveBackend {
     /// An anonymous client is not a harmless default: a signed-in user's library
     /// holds tracks the service will not describe to a token-less caller, so
     /// building one unconditionally made activating them do nothing at all.
-    fn client(token: Option<AccessToken>) -> Result<YMApi, ApiError> {
+    fn client(token: Option<AccessToken>) -> Result<Client, Error> {
         match token {
-            Some(token) => YMApi::authenticated(&token),
-            None => YMApi::anonymous(),
+            Some(token) => Client::authenticated(&token),
+            None => Client::anonymous(),
         }
     }
 }
@@ -101,7 +101,7 @@ impl PlayerBackend for LiveBackend {
         quality: StreamQuality,
         token: Option<AccessToken>,
     ) -> ActivationFuture {
-        Box::pin(async move { Self::client(token)?.activation(&track_id, quality).await })
+        Box::pin(async move { Self::client(token)?.playback(&track_id, quality).await })
     }
 
     fn tracks(&self, ids: Vec<String>, token: Option<AccessToken>) -> TracksFuture {
@@ -124,10 +124,10 @@ pub struct PlayerVm {
     backend: Rc<dyn PlayerBackend>,
     play_state: PlayState,
     /// The track the transport is holding, straight from the API model.
-    track: Option<TrackSummary>,
+    track: Option<Track>,
     /// What this session may do with that track, read from response fields.
     /// Bounds seeking *and* the audio; `None` until a response has said.
-    limit: Option<PlaybackLimit>,
+    limit: Option<PlaybackAccess>,
     position: Duration,
     volume: f32,
     repeat: RepeatMode,
@@ -153,7 +153,7 @@ pub struct PlayerVm {
     queue: Queue,
     /// Metadata for the upcoming ids, fetched only when the panel is opened —
     /// an activation must not pay for a surface nobody has looked at.
-    queue_tracks: Rc<[TrackSummary]>,
+    queue_tracks: Rc<[Track]>,
     /// How many upcoming ids the panel has asked the service about.
     ///
     /// Tracked separately from `queue_tracks.len()` because the service may
@@ -238,7 +238,7 @@ impl PlayerVm {
         self.play_state
     }
 
-    pub fn track(&self) -> Option<&TrackSummary> {
+    pub fn track(&self) -> Option<&Track> {
         self.track.as_ref()
     }
 
@@ -296,7 +296,7 @@ impl PlayerVm {
     /// summary and all of its strings on every frame, whether or not the panel
     /// was even open. An `Rc` clone ends the borrow just as well and costs a
     /// refcount.
-    pub fn queue(&self) -> Rc<[TrackSummary]> {
+    pub fn queue(&self) -> Rc<[Track]> {
         Rc::clone(&self.queue_tracks)
     }
 
@@ -346,10 +346,10 @@ impl PlayerVm {
         let total = self.duration().unwrap_or(Duration::ZERO);
 
         match self.limit {
-            Some(PlaybackLimit::Unavailable) => None,
-            Some(PlaybackLimit::Preview { duration }) => Some(duration.min(total)),
+            Some(PlaybackAccess::Unavailable) => None,
+            Some(PlaybackAccess::Preview { duration }) => Some(duration.min(total)),
             // `Full`, and "nothing has said yet": the whole track.
-            Some(PlaybackLimit::Full) | None => Some(total),
+            Some(PlaybackAccess::Full) | None => Some(total),
         }
     }
 
@@ -460,7 +460,7 @@ impl PlayerVm {
     /// activating a search result names the track on the next frame instead of a
     /// round trip later. The id is still re-resolved: the caller's summary says
     /// nothing about what this session may play or where the audio is.
-    pub fn play_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+    pub fn play_track(&mut self, track: Track, cx: &mut Context<Self>) {
         let id = track.id.clone();
 
         if !self.holds(&id) {
@@ -479,7 +479,7 @@ impl PlayerVm {
     /// paused, because claiming to play a track that does not exist is exactly
     /// the lie this change was written to remove. No request is issued and no
     /// fault is raised: nothing failed.
-    pub fn show_track(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+    pub fn show_track(&mut self, track: Track, cx: &mut Context<Self>) {
         self.end_started(false, cx);
         self.engine.stop();
         self.track = Some(track);
@@ -599,7 +599,7 @@ impl PlayerVm {
     /// of `upcoming()` fetched in pages, and inserting an id in the middle
     /// invalidates every entry after it; refetching is what `play_queue`
     /// already does for the same reason.
-    pub fn play_next(&mut self, track: TrackSummary, cx: &mut Context<Self>) {
+    pub fn play_next(&mut self, track: Track, cx: &mut Context<Self>) {
         if !self.queue.insert_next(track.id.clone()) {
             self.play_track(track, cx);
             return;
@@ -817,7 +817,7 @@ impl PlayerVm {
 
     /// Command: show or hide the queue panel.
     ///
-    /// Opening it is what pays for the upcoming tracks' metadata. Activation does
+    /// Opening it is what pays for the upcoming tracks' metadata. Playback does
     /// not, because most activations are never followed by a look at the queue.
     pub fn toggle_queue(&mut self, cx: &mut Context<Self>) {
         self.queue_visible = !self.queue_visible;
@@ -895,8 +895,8 @@ impl PlayerVm {
     #[cfg(test)]
     pub(crate) fn set_track(
         &mut self,
-        track: TrackSummary,
-        limit: Option<PlaybackLimit>,
+        track: Track,
+        limit: Option<PlaybackAccess>,
         cx: &mut Context<Self>,
     ) {
         self.track = Some(track);
@@ -972,8 +972,8 @@ impl PlayerVm {
     }
 
     /// Take a resolved activation and start the audio.
-    fn apply(&mut self, activation: Activation, cx: &mut Context<Self>) {
-        let limit = activation.limit;
+    fn apply(&mut self, activation: Playback, cx: &mut Context<Self>) {
+        let limit = activation.access;
 
         self.track = Some(activation.track);
         self.limit = Some(limit);
@@ -983,7 +983,7 @@ impl PlayerVm {
         // endpoint twice, so whichever command fetched the limit hands it over.
         SessionVm::global(cx).update(cx, |session, cx| session.record_playback_limit(limit, cx));
 
-        if matches!(limit, PlaybackLimit::Unavailable) {
+        if matches!(limit, PlaybackAccess::Unavailable) {
             // Nothing was requested and nothing will play. The existing notice
             // explains why; this is not a fault.
             self.play_state = PlayState::Paused;
@@ -997,7 +997,7 @@ impl PlayerVm {
             return;
         };
 
-        let mime_hint = stream.container_hint().map(str::to_string);
+        let mime_hint = stream.file_extension().map(str::to_string);
         let request = PlayRequest {
             url: stream.url,
             byte_len: stream.byte_len,
@@ -1146,7 +1146,7 @@ impl PlayerVm {
         if self.crossfade_started
             || !self.stream_loaded
             || self.play_state != PlayState::Playing
-            || !matches!(self.limit, Some(PlaybackLimit::Full))
+            || !matches!(self.limit, Some(PlaybackAccess::Full))
         {
             return false;
         }
@@ -1161,7 +1161,7 @@ impl PlayerVm {
     /// Fetch the first page of upcoming titles.
     ///
     /// One batch request, in request order, dropping ids the service did not
-    /// answer for — `YMApi::tracks` already guarantees both.
+    /// answer for — `Client::tracks` already guarantees both.
     fn load_queue_metadata(&mut self, cx: &mut Context<Self>) {
         self.fetch_queue_metadata(QUEUE_PAGE, cx);
     }

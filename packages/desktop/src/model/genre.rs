@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ymapi::TrackSummary;
+use ya_music::Track;
 
 /// One genre chip: the id the filter compares against, the title it draws, and
 /// how many hydrated rows carry it.
@@ -44,7 +44,7 @@ pub const GENRE_CHIP_CAP: usize = 4;
 /// whether there is anything to filter by.
 #[must_use]
 pub fn genre_chips(
-    rows: &[TrackSummary],
+    rows: &[Track],
     titles: &HashMap<String, String>,
     selected: Option<&str>,
     cap: usize,
@@ -54,7 +54,7 @@ pub fn genre_chips(
     let mut counts: HashMap<&str, (usize, usize)> = HashMap::new();
 
     for (index, row) in rows.iter().enumerate() {
-        let Some(genre) = row.genre.as_deref() else {
+        let Some(genre) = row.genre_id.as_deref() else {
             continue;
         };
 
@@ -109,19 +109,21 @@ mod tests {
     }
 
     /// `n` rows carrying `genre`, in the order the arguments name them.
-    fn rows(counts: &[(&str, usize)]) -> Vec<TrackSummary> {
+    fn rows(counts: &[(&str, usize)]) -> Vec<Track> {
         let mut rows = Vec::new();
 
         for (genre, count) in counts {
             for index in 0..*count {
-                rows.push(TrackSummary {
+                rows.push(Track {
                     id: format!("{genre}-{index}"),
                     title: format!("{genre} {index}"),
                     artists: String::new(),
                     cover_uri: None,
                     duration: None,
                     album_id: None,
-                    genre: (!genre.is_empty()).then(|| (*genre).to_string()),
+                    genre_id: (!genre.is_empty()).then(|| (*genre).to_string()),
+                    artist_refs: Vec::new(),
+                    album_title: None,
                 });
             }
         }
@@ -195,7 +197,7 @@ mod tests {
         );
     }
 
-    fn rows_reversed(order: &[&str]) -> Vec<TrackSummary> {
+    fn rows_reversed(order: &[&str]) -> Vec<Track> {
         rows(&order.iter().map(|genre| (*genre, 3)).collect::<Vec<_>>())
     }
 
@@ -292,70 +294,6 @@ mod tests {
         assert!(
             genre_chips(&rows(&[("pop", 5)]), &HashMap::new(), None, GENRE_CHIP_CAP).is_empty(),
             "an empty catalogue titled a chip anyway"
-        );
-    }
-
-    /// The catalogue as the service actually sends it has to reach a titled
-    /// chip. The fixture is a redacted, abbreviated real `GET /genres` body:
-    /// every `req-id`, `hostname` and image path in it is `REDACTED`, and it
-    /// carries the three shapes that matter — a nested `subGenres` level, an
-    /// entry with no title, and an entry with no id.
-    ///
-    /// The test lives here rather than in `ymapi` because deserialising a
-    /// fixture needs a JSON parser and that crate has none: its request path
-    /// decodes through `reqwest::Response::json`, and declaring `serde_json`
-    /// there even as a dev-dependency would add a line to `Cargo.lock`. This
-    /// crate already depends on it.
-    ///
-    /// It also pins the reason the wire model is hand-written: `electronics` in
-    /// the fixture carries a `radioIcon` with no `backgroundColor`, which is a
-    /// required field of the vendor's `Icon` (`model/info/icon.rs:6-7`) and
-    /// would fail the **whole** catalogue through `YandexMusicClient::get_genres`.
-    #[test]
-    fn the_captured_catalogue_reaches_titled_chips() {
-        const LIVE_GENRES: &str = include_str!("../../../ymapi/fixtures/genres.json");
-
-        let response: ymapi::GenresResponse =
-            serde_json::from_str(LIVE_GENRES).expect("the captured body deserialises");
-        let flattened = response.into_titles().expect("no error in the envelope");
-
-        let titles: HashMap<String, String> = flattened
-            .iter()
-            .map(|entry| (entry.id.clone(), entry.title.clone()))
-            .collect();
-
-        // Depth-first, parent before children, three levels deep.
-        assert_eq!(
-            flattened
-                .iter()
-                .map(|entry| entry.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "all",
-                "rap",
-                "rusrap",
-                "foreignrap",
-                "trap",
-                "electronics",
-                "pop"
-            ],
-            "the untitled and the id-less entries were not skipped"
-        );
-
-        // A leaf resolves to its own title, not to its parent's.
-        assert_eq!(titles["rusrap"], "Русский рэп");
-        assert_eq!(titles["rap"], "Рэп и хип-хоп");
-
-        let rows = rows(&[("rusrap", 3), ("electronics", 2), ("untitled", 9)]);
-        let chips = genre_chips(&rows, &titles, None, GENRE_CHIP_CAP);
-
-        assert_eq!(
-            chips
-                .iter()
-                .map(|chip| chip.title.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Русский рэп", "Электроника"],
-            "the entry the catalogue could not title was drawn anyway"
         );
     }
 }

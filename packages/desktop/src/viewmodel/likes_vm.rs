@@ -5,13 +5,13 @@ use std::rc::Rc;
 use std::task::{Context as PollContext, Waker};
 
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription, Task};
-use ymapi::{AccessToken, ApiError, YMApi};
+use ya_music::{AccessToken, Client, Error};
 
 use crate::model::{RemovedId, TrackIdSet};
 use crate::viewmodel::SessionVm;
 
-type IdsFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, ApiError>>>>;
-type MutationFuture = Pin<Box<dyn Future<Output = Result<(), ApiError>>>>;
+type IdsFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, Error>>>>;
+type MutationFuture = Pin<Box<dyn Future<Output = Result<(), Error>>>>;
 
 /// Where the liked ids come from and where a like goes.
 ///
@@ -47,11 +47,11 @@ pub struct LiveLikes;
 impl LikesBackend for LiveLikes {
     fn liked_ids(&self, token: AccessToken) -> IdsFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // `account()` first, and not for tidiness: every likes endpoint is
             // addressed by a uid the client learns only from account status, and
-            // a client that has not asked refuses with `RequiresAccount` before
+            // a client that has not asked refuses with `AccountNotLoaded` before
             // a request goes out — which would render as a failure and read as a
             // bug for a user who is plainly signed in.
             api.account().await?;
@@ -61,7 +61,7 @@ impl LikesBackend for LiveLikes {
 
     fn set_liked(&self, token: AccessToken, track_id: String, liked: bool) -> MutationFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             api.account().await?;
 
@@ -75,7 +75,7 @@ impl LikesBackend for LiveLikes {
 
     fn disliked_ids(&self, token: AccessToken) -> IdsFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // `account()` first, for the reason `liked_ids` states: the dislike
             // endpoints are addressed by a uid the client learns only from
@@ -87,7 +87,7 @@ impl LikesBackend for LiveLikes {
 
     fn set_disliked(&self, token: AccessToken, track_id: String, disliked: bool) -> MutationFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             api.account().await?;
 

@@ -23,7 +23,7 @@ use ui::{
     ARTIST_CARD_HEIGHT, ARTIST_CARD_WIDTH, AppIcon, ArtistCard, BODY_PADDING_BOTTOM,
     BODY_PADDING_X, EmptyState, PillButton, SkeletonArtistRow, VerticalOnly as _, theme,
 };
-use ymapi::{ArtistSummary, CoverSize};
+use ya_music::{Artist, CoverSize};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{HydrationState, grid_columns, grid_row, grid_rows};
@@ -71,7 +71,7 @@ pub(super) enum ArtistsGridState {
 /// answer both to choose the page's framing form — windowed or scrolling — and
 /// to build the body inside it.
 #[must_use]
-pub(super) fn state(signed_in: bool, artists: &HydrationState<ArtistSummary>) -> ArtistsGridState {
+pub(super) fn state(signed_in: bool, artists: &HydrationState<Artist>) -> ArtistsGridState {
     if !signed_in {
         // Checked before anything else: an anonymous session issues no request,
         // so every other state below describes an account that has one.
@@ -141,7 +141,7 @@ pub(super) fn columns(window: &Window) -> usize {
 /// a cell holds its place from the frame the snapshot lands and nothing reflows
 /// as the fan-out completes.
 #[must_use]
-pub(super) fn rows(artists: &HydrationState<ArtistSummary>, columns: usize) -> Rc<[Vec<u64>]> {
+pub(super) fn rows(artists: &HydrationState<Artist>, columns: usize) -> Rc<[Vec<u64>]> {
     let keys = artists.keys();
 
     (0..grid_rows(keys.len(), columns))
@@ -229,7 +229,7 @@ pub(super) fn grid(
 /// Keyed by the id rather than by its position, so a card keeps its element
 /// identity — and therefore its cover's place in the image cache — across a
 /// re-partition.
-fn cell(id: u64, artists: &HydrationState<ArtistSummary>) -> impl IntoElement + use<> {
+fn cell(id: u64, artists: &HydrationState<Artist>) -> impl IntoElement + use<> {
     let summary = artists.get(&id);
 
     ArtistCard::new(
@@ -245,7 +245,7 @@ fn cell(id: u64, artists: &HydrationState<ArtistSummary>) -> impl IntoElement + 
         summary
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Artist))
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Medium))
     }))
 }
 
@@ -303,12 +303,12 @@ pub(super) fn fixed(
 mod tests {
     use super::*;
 
-    fn planned(ids: &[u64]) -> HydrationState<ArtistSummary> {
+    fn planned(ids: &[u64]) -> HydrationState<Artist> {
         HydrationState::planned(ids.to_vec())
     }
 
-    fn artist(id: u64) -> ArtistSummary {
-        ArtistSummary {
+    fn artist(id: u64) -> Artist {
+        Artist {
             id,
             name: format!("artist {id}"),
             cover_uri: None,
@@ -397,8 +397,8 @@ mod tests {
     /// A state with no plan draws no rows at all, rather than one empty row.
     #[test]
     fn a_library_with_no_plan_partitions_into_nothing() {
-        assert!(rows(&HydrationState::<ArtistSummary>::Loading, 6).is_empty());
-        assert!(rows(&HydrationState::<ArtistSummary>::Failed, 6).is_empty());
+        assert!(rows(&HydrationState::<Artist>::Loading, 6).is_empty());
+        assert!(rows(&HydrationState::<Artist>::Failed, 6).is_empty());
     }
 
     /// The first row is a leading item at the bare card height and every later

@@ -6,7 +6,7 @@ TBD - created by archiving change image-loading-cache. Update Purpose after arch
 ### Requirement: A cover URI is resolved to a URL in exactly one place
 
 The service returns cover art as a size-templated path carrying a literal `%%` and no scheme. That
-template SHALL be resolved by `packages/ymapi` and by nothing else. The crate SHALL expose a named
+template SHALL be resolved by `ya-music` and by nothing else. The crate SHALL expose a named
 size set and a resolver that substitutes the template and produces an absolute `https` URL, and no
 other package SHALL construct a cover URL, substitute `%%`, or prepend a scheme. A resolver given a
 value it cannot turn into a URL SHALL return nothing rather than a broken URL.
@@ -30,14 +30,14 @@ value it cannot turn into a URL SHALL return nothing rather than a broken URL.
 
 #### Scenario: The template is written down once
 
-- **WHEN** any package other than `packages/ymapi` is inspected for cover URL construction
+- **WHEN** any package other than `ya-music` is inspected for cover URL construction
 - **THEN** none of them substitutes the template, prepends a scheme, or names a size in a URL
 - **AND** the only occurrences of the literal `%%` elsewhere are prose describing what the
   resolver does
 
 ### Requirement: Cover bytes are fetched through the crate that already owns the network
 
-Cover bytes SHALL be fetched by `packages/ymapi` over its existing pooled HTTP client and its
+Cover bytes SHALL be fetched by `ya-music` over its existing pooled HTTP client and its
 existing tokio bridge. The workspace SHALL NOT gain a second HTTP client stack, a second TLS
 stack, or a third tokio runtime for this purpose. GPUI's own HTTP seam SHALL be left unused: the
 application SHALL NOT register an `HttpClient`, and no cover SHALL be fetched by GPUI's asset
@@ -46,7 +46,7 @@ loader.
 #### Scenario: A cover is fetched
 
 - **WHEN** a cover URL is requested
-- **THEN** the request is issued by `packages/ymapi` on its own runtime
+- **THEN** the request is issued by `ya-music` on its own runtime
 - **AND** the result is awaited on a GPUI task without a tokio reactor in scope
 
 #### Scenario: GPUI is never asked to fetch

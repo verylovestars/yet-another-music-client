@@ -3,8 +3,6 @@ resolver = "2"
 members = [
     "packages/ui",
     "packages/desktop",
-    "packages/ymapi",
-    "packages/audio",
 ]
 
 [workspace.dependencies]
@@ -16,5 +14,8 @@ rust-embed = "8.7"
 
 # workspace
 ui = { path = "packages/ui" }
-ymapi = { path = "packages/ymapi" }
-audio = { path = "packages/audio" }
+
+# `keyring` is the token at rest; `dotenv` lets a development checkout keep its
+# OAuth client pair in `.env`.
+ya-music = { version = "0.7.1", features = ["keyring", "dotenv"] }
+rodio-http-player = "0.1.0"

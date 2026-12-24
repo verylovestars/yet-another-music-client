@@ -64,7 +64,7 @@ pub use preferences::{Preferences, PreferencesStore};
 pub use queue::Queue;
 pub use repeat::RepeatMode;
 pub use route::Route;
-pub use search::{MoreState, SearchState, is_query};
+pub use search::{MoreState, SearchEntity, SearchState, is_query};
 /// The two kind labels a history row renders. Re-exported only for the copy
 /// audit, which lists every Russian string the Search view draws; the view
 /// itself reads them through [`SearchHistoryEntry::subtitle`].

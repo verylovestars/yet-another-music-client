@@ -14,7 +14,7 @@ use ui::{
     AppIcon, AxisLockedScroll as _, ContextMenu, ContextMenuItem, ScrollAxis, TRACK_ROW_HEIGHT,
     TypeScaleExt as _, VerticalOnly as _, format_duration, theme,
 };
-use ymapi::CoverSize;
+use ya_music::CoverSize;
 
 use crate::model::{PlayState, PlaybackFault, RepeatMode, TrackIdSet};
 use crate::viewmodel::{AppVm, LikesVm, PlayerVm, SessionVm};
@@ -947,7 +947,7 @@ impl Render for Player {
 /// Takes the line already decided rather than the artists and the fault, so the
 /// precedence is one pure function this cannot contradict.
 fn now_playing(
-    track: Option<&ymapi::TrackSummary>,
+    track: Option<&ya_music::Track>,
     secondary: &str,
     menu: Option<TitleMenu>,
     tokens: &theme::Tokens,
@@ -965,11 +965,11 @@ fn now_playing(
 
     // 50 px is 100 device px at 2×, so `Bar` (200×200) is the smallest named
     // size that covers the square. The view constructs nothing and fetches
-    // nothing: `ymapi::cover_url` owns the service's size template and the cache
+    // nothing: `ya_music::cover_url` owns the service's size template and the cache
     // mounted on the shell's root owns the request.
     let cover_url = track
         .and_then(|track| track.cover_uri.as_deref())
-        .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Bar));
+        .and_then(|uri| ya_music::cover_url(uri, ya_music::CoverSize::Medium));
 
     let title = match track {
         Some(track) => track.title.clone(),
@@ -1720,7 +1720,7 @@ struct PanelHandles<'a> {
 }
 
 fn queue_panel(
-    queue: &Rc<[ymapi::TrackSummary]>,
+    queue: &Rc<[ya_music::Track]>,
     upcoming: usize,
     hearts: Hearts<'_>,
     sizes: Rc<Vec<Size<Pixels>>>,
@@ -1880,7 +1880,7 @@ fn queue_panel(
 /// cache entry and a fetch task per row in a single frame. A windowed list
 /// builds only what is on screen, which is the same bound Collection, Home and
 /// search already draw covers under.
-fn queue_row(track: &ymapi::TrackSummary, liked: &TrackIdSet, likeable: bool) -> ui::TrackRow {
+fn queue_row(track: &ya_music::Track, liked: &TrackIdSet, likeable: bool) -> ui::TrackRow {
     let row = ui::TrackRow::new(
         gpui::SharedString::from(format!("queue-{}", track.id)),
         track.title.clone(),
@@ -1894,7 +1894,7 @@ fn queue_row(track: &ymapi::TrackSummary, liked: &TrackIdSet, likeable: bool) ->
         track
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
     );
 
     // These are real service tracks, so they are likeable like any other — but

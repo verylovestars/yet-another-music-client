@@ -17,7 +17,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{App, Entity, FocusHandle, SharedString};
 use ui::ShelfCard;
-use ymapi::ContextRef;
+use ya_music::TracklistId;
 
 use super::{EntityMenuActions, MenuState, entity_menu_items};
 use crate::model::Route;
@@ -47,7 +47,7 @@ pub(crate) struct EntityCardWiring<V: MenuHost> {
     /// The focus an open popup takes, so Escape reaches it.
     pub menu_focus: FocusHandle,
     /// Which entity's play control is waiting on its tracks, if any.
-    pub pending: Option<ContextRef>,
+    pub pending: Option<TracklistId>,
 }
 
 impl<V: MenuHost> EntityCardWiring<V> {
@@ -69,10 +69,10 @@ impl<V: MenuHost> EntityCardWiring<V> {
         &self,
         card: ShelfCard,
         key: SharedString,
-        context: ContextRef,
+        context: TracklistId,
         removable: bool,
     ) -> ShelfCard {
-        let entity_action = |run: fn(&EntityCardWiring<V>, ContextRef, &mut App)| {
+        let entity_action = |run: fn(&EntityCardWiring<V>, TracklistId, &mut App)| {
             let vm = self.vm.clone();
             let player = self.player.clone();
             let app = self.app.clone();

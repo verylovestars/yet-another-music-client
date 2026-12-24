@@ -74,7 +74,7 @@ const MAX_IN_FLIGHT: usize = 6;
 /// that asks for the same cover.
 ///
 /// A string rather than the underlying error, because `reqwest::Error` — which
-/// is what `ymapi::ApiError` wraps — is not `Clone`, and a negative cache entry
+/// is what `ya_music::Error` wraps — is not `Clone`, and a negative cache entry
 /// has to be returnable to an unbounded number of later callers. Nothing
 /// branches on the text; it exists so a failure that reaches a log is legible.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,10 +124,10 @@ pub trait CoverSource: Send + Sync + 'static {
 
 /// The real service.
 ///
-/// The request goes out through `packages/ymapi`, which already owns a pooled
+/// The request goes out through the `ya-music` crate, which already owns a pooled
 /// `reqwest::Client` and the tokio bridge that exists because "GPUI's executor
 /// is not tokio, so awaiting a reqwest future directly on a GPUI task panics
-/// with 'no reactor running'" (`ymapi/src/runtime.rs:9-14`). GPUI's own
+/// with 'no reactor running'". GPUI's own
 /// `HttpClient` seam is deliberately left unregistered, so no code path can
 /// quietly start fetching through `NullHttpClient` instead.
 pub struct LiveCoverSource;
@@ -135,7 +135,7 @@ pub struct LiveCoverSource;
 impl CoverSource for LiveCoverSource {
     fn fetch(&self, url: String) -> CoverFuture {
         Box::pin(async move {
-            ymapi::fetch_cover(url)
+            ya_music::fetch_cover(&url)
                 .await
                 .map_err(|error| CoverError::new(error.to_string()))
         })
@@ -696,7 +696,7 @@ impl ImageCache for CoverCache {
         // second view that lays out the same cover while it is `Queued` or
         // `Loading` returns `None` above without re-aiming, so it never becomes
         // the notify target. That is reachable in ordinary use: Collection and
-        // Search both resolve `CoverSize::Row` for the same track and therefore
+        // Search both resolve `CoverSize::Small` for the same track and therefore
         // share one entry, keyed by URL.
         //
         // It is harmless while every cover-drawing view outlives its fetches.
@@ -1601,7 +1601,7 @@ mod tests {
     /// This is the failure the mount makes possible and nothing else in the
     /// suite would catch: `images/default-avatar.webp` is not a URL, so a
     /// `Resource::Embedded` that fell through to `start_cover` would be handed
-    /// to `ymapi::fetch_cover` as one. The assertion is on the fake source's
+    /// to `ya_music::fetch_cover` as one. The assertion is on the fake source's
     /// call count, because that is the only place the mistake is visible — the
     /// element draws nothing either way.
     ///

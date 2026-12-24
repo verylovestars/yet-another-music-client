@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::{ClipboardItem, Context, Entity, Task};
 #[cfg(test)]
-use ymapi::ContextDetail;
-use ymapi::{ContextRef, YMApi};
+use ya_music::Tracklist;
+use ya_music::{Client, TracklistId};
 
 use crate::model::{DetailState, seed_from_clock, shuffled};
 use crate::viewmodel::{LINK_COPIED, PlayerVm, SessionVm};
@@ -17,7 +17,7 @@ use crate::viewmodel::{LINK_COPIED, PlayerVm, SessionVm};
 pub struct PlaylistVm {
     /// Which entity the state below describes. `None` before the first arrival,
     /// which is the state the screen is in while it is not the showing route.
-    context: Option<ContextRef>,
+    context: Option<TracklistId>,
     detail: DetailState,
     /// The in-screen filter's text. Owned here rather than in the view because
     /// the rows it selects are state the view renders, not element state.
@@ -53,7 +53,7 @@ impl PlaylistVm {
     /// and the async guard reads the field directly. Only a test has reason to
     /// assert *which* entity a second arrival left behind.
     #[cfg(test)]
-    pub(crate) fn context(&self) -> Option<ContextRef> {
+    pub(crate) fn context(&self) -> Option<TracklistId> {
         self.context
     }
 
@@ -86,7 +86,7 @@ impl PlaylistVm {
     /// without a token, so an anonymous visitor gets the entity rather than a
     /// sign-in wall. The token is passed when there is one only so the request
     /// is identified the same way every other request is.
-    pub fn open(&mut self, context: ContextRef, cx: &mut Context<Self>) {
+    pub fn open(&mut self, context: TracklistId, cx: &mut Context<Self>) {
         self.context = Some(context);
         self.detail = DetailState::Loading;
         self.query.clear();
@@ -99,12 +99,12 @@ impl PlaylistVm {
 
         self.task = Some(cx.spawn(async move |this, cx| {
             let api = match token {
-                Some(token) => YMApi::authenticated(&token),
-                None => YMApi::anonymous(),
+                Some(token) => Client::authenticated(&token),
+                None => Client::anonymous(),
             };
 
             let result = match api {
-                Ok(api) => api.context_detail(context).await,
+                Ok(api) => api.tracklist(context).await,
                 Err(error) => Err(error),
             };
 
@@ -227,7 +227,7 @@ impl PlaylistVm {
             return false;
         };
 
-        cx.write_to_clipboard(ClipboardItem::new_string(ymapi::share_url(context)));
+        cx.write_to_clipboard(ClipboardItem::new_string(context.web_url()));
         self.notice = Some(LINK_COPIED);
         cx.notify();
         true
@@ -247,12 +247,12 @@ impl PlaylistVm {
     /// Put a loaded entity in place with no network round-trip.
     ///
     /// The same seam `CollectionVm::load_for_test` is, and for the same reason:
-    /// `open` fetches through `YMApi`, which no test has a service for, so this
+    /// `open` fetches through `Client`, which no test has a service for, so this
     /// is the only way a test can render a screen that actually has rows on it.
     /// The task field is cleared with the state, so an in-flight fetch cannot
     /// land on top of what a test just put there.
-    pub fn load_for_test(&mut self, detail: ContextDetail, cx: &mut Context<Self>) {
-        self.context = Some(detail.context);
+    pub fn load_for_test(&mut self, detail: Tracklist, cx: &mut Context<Self>) {
+        self.context = Some(detail.id);
         self.task = None;
         self.detail = DetailState::Loaded(Box::new(detail));
         cx.notify();

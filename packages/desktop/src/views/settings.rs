@@ -153,7 +153,7 @@ pub(crate) struct AccountRow {
 
 /// Derive the account row from the session.
 ///
-/// The Secondary line states `has_plus` and nothing more. `AccountSummary`
+/// The Secondary line states `has_plus` and nothing more. `ServiceAccount`
 /// carries no expiry field, so the design's drawn `"Плюс активен до 14 марта"`
 /// would have to fabricate the date — and a fabricated date on a paid
 /// subscription is the one thing a user will act on.

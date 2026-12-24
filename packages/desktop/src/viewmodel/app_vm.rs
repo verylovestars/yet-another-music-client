@@ -92,15 +92,15 @@ impl AppVm {
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
-    use ymapi::ContextRef;
+    use ya_music::{PlaylistId, TracklistId};
 
     use super::*;
 
-    const PLAYLIST: Route = Route::Context(ContextRef::Playlist {
-        uid: 139954184,
+    const PLAYLIST: Route = Route::Context(TracklistId::Playlist(PlaylistId {
+        owner_uid: 139954184,
         kind: 1632,
-    });
-    const ALBUM: Route = Route::Context(ContextRef::Album { id: 43481949 });
+    }));
+    const ALBUM: Route = Route::Context(TracklistId::Album(43481949));
 
     /// Back returns where the user actually was, not to a hardcoded Home.
     #[gpui::test]

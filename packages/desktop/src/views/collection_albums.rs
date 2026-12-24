@@ -35,7 +35,7 @@ use ui::{
     PageContent, PageHeader, PillButton, ShelfCard, SkeletonCards, TypeScaleExt as _,
     VerticalOnly as _, theme,
 };
-use ymapi::{AlbumSummary, ContextRef, CoverSize};
+use ya_music::{Album, CoverSize, PlaylistId, TracklistId};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{HydrationState, grid_columns, grid_row, grid_rows};
@@ -241,7 +241,7 @@ pub(super) fn albums_page(
 /// A part that has loaded with an empty plan is *not* a grid: it is either the
 /// empty collection or the first frames of a hydration, and [`state_body`] tells
 /// those two apart. Everything else is loading or failed.
-fn grid_keys(albums: &HydrationState<AlbumSummary>) -> Option<Rc<[ContextRef]>> {
+fn grid_keys(albums: &HydrationState<Album>) -> Option<Rc<[TracklistId]>> {
     let HydrationState::Loaded { keys, .. } = albums else {
         return None;
     };
@@ -287,8 +287,8 @@ fn album_row(
     index: usize,
     columns: usize,
     row_height: Pixels,
-    keys: &[ContextRef],
-    albums: &HydrationState<AlbumSummary>,
+    keys: &[TracklistId],
+    albums: &HydrationState<Album>,
     wiring: &EntityCardWiring<Collection>,
 ) -> AnyElement {
     h_flex()
@@ -318,8 +318,8 @@ fn album_row(
 /// One card. Keyed on the album's id rather than on its title, so two albums of
 /// the same name are two elements and a title arriving does not change an id.
 fn album_card(
-    key: ContextRef,
-    summary: Option<&AlbumSummary>,
+    key: TracklistId,
+    summary: Option<&Album>,
     wiring: &EntityCardWiring<Collection>,
 ) -> impl IntoElement + use<> {
     let id = SharedString::from(format!("album-{}", context_id(key)));
@@ -342,10 +342,10 @@ fn album_card(
         summary
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card))
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large))
     }));
 
-    // Activation opens the album, and the hover cluster plays it, unlikes it or
+    // Playback opens the album, and the hover cluster plays it, unlikes it or
     // opens its menu. The id comes from the *plan*, so a card whose metadata has
     // not landed is still activatable and still playable: the id is the whole of
     // the route and the whole of the play request.
@@ -357,7 +357,7 @@ fn album_card(
 
 /// The artists line, or `None` when the summary names no artist.
 ///
-/// `AlbumSummary::artists` is already joined with `", "` by `packages/ymapi`,
+/// `Album::artists` is already joined with `", "` by `packages/ya-music`,
 /// which is what makes a two-artist album read the same on a card as in a track
 /// row. What is left to decide here is the *absence*: the service answers an
 /// empty string, and passing that to the card would draw an empty second line
@@ -371,19 +371,22 @@ fn artists_line(artists: &str) -> Option<SharedString> {
 /// The id inside a context ref, for an element id.
 ///
 /// A playlist ref cannot reach the album grid — the plan is built from
-/// `liked_album_ids` — but `ContextRef` is one type and this is total over it
+/// `liked_album_ids` — but `TracklistId` is one type and this is total over it
 /// rather than a `let else` that would have to invent a fallback.
-fn context_id(context: ContextRef) -> String {
+fn context_id(context: TracklistId) -> String {
     match context {
-        ContextRef::Album { id } => format!("{id}"),
-        ContextRef::Playlist { uid, kind } => format!("{uid}-{kind}"),
+        TracklistId::Album(id) => format!("{id}"),
+        TracklistId::Playlist(PlaylistId {
+            owner_uid: uid,
+            kind,
+        }) => format!("{uid}-{kind}"),
     }
 }
 
 /// The four bodies that are not the grid.
 fn state_body(
     signed_in: bool,
-    albums: &HydrationState<AlbumSummary>,
+    albums: &HydrationState<Album>,
     window: &Window,
     cx: &mut Context<Collection>,
 ) -> AnyElement {
@@ -497,7 +500,7 @@ mod tests {
         assert_eq!(artists_line("\t \n"), None);
     }
 
-    /// The line is the summary's own joined string, which `packages/ymapi`
+    /// The line is the summary's own joined string, which `packages/ya-music`
     /// already built with `", "` — this trims and never re-joins, so a card and
     /// a track row cannot spell the same pair of artists differently.
     #[test]
@@ -525,24 +528,30 @@ mod tests {
     /// elements and a title arriving cannot change one.
     #[test]
     fn a_cards_id_is_its_albums_id() {
-        assert_eq!(context_id(ContextRef::Album { id: 42 }), "42");
-        assert_eq!(context_id(ContextRef::Playlist { uid: 7, kind: 3 }), "7-3");
+        assert_eq!(context_id(TracklistId::Album(42)), "42");
+        assert_eq!(
+            context_id(TracklistId::Playlist(PlaylistId {
+                owner_uid: 7,
+                kind: 3
+            })),
+            "7-3"
+        );
     }
 
     /// A plan with ids is a grid; every other state is one of the four bodies,
     /// including a plan that is loaded and empty.
     #[test]
     fn only_a_plan_with_ids_is_a_grid() {
-        let ids: Vec<ContextRef> = (1..=3).map(|id| ContextRef::Album { id }).collect();
+        let ids: Vec<TracklistId> = (1..=3).map(TracklistId::Album).collect();
 
         assert_eq!(
-            grid_keys(&HydrationState::<AlbumSummary>::planned(ids.clone())).map(|keys| keys.len()),
+            grid_keys(&HydrationState::<Album>::planned(ids.clone())).map(|keys| keys.len()),
             Some(3)
         );
-        assert!(grid_keys(&HydrationState::<AlbumSummary>::planned(Vec::new())).is_none());
-        assert!(grid_keys(&HydrationState::<AlbumSummary>::Idle).is_none());
-        assert!(grid_keys(&HydrationState::<AlbumSummary>::Loading).is_none());
-        assert!(grid_keys(&HydrationState::<AlbumSummary>::Failed).is_none());
+        assert!(grid_keys(&HydrationState::<Album>::planned(Vec::new())).is_none());
+        assert!(grid_keys(&HydrationState::<Album>::Idle).is_none());
+        assert!(grid_keys(&HydrationState::<Album>::Loading).is_none());
+        assert!(grid_keys(&HydrationState::<Album>::Failed).is_none());
     }
 
     /// The size vector `v_virtual_list` consumes is one `Size` per item, so

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 
-use ymapi::{AlbumSummary, ArtistSummary, CollectionSnapshot, ContextRef, PlaylistSummary};
+use ya_music::{Album, Artist, LikesSnapshot, Playlist, TracklistId};
 
 /// What the account's collection is, as one answer.
 ///
@@ -14,14 +14,14 @@ pub enum LibrarySnapshotState {
     /// Nothing asked for yet — no account, or nothing has asked.
     Idle,
     Loading,
-    Loaded(CollectionSnapshot),
+    Loaded(LikesSnapshot),
     Failed,
 }
 
 impl LibrarySnapshotState {
     /// The snapshot a loaded state holds.
     #[must_use]
-    pub fn snapshot(&self) -> Option<&CollectionSnapshot> {
+    pub fn snapshot(&self) -> Option<&LikesSnapshot> {
         match self {
             Self::Loaded(snapshot) => Some(snapshot),
             _ => None,
@@ -47,7 +47,7 @@ impl LibrarySnapshotState {
 /// What identifies one hydrated entity, so one merge rule serves all of them.
 ///
 /// The key is what the snapshot planned the request by: an artist's bare id, an
-/// album's or a playlist's [`ContextRef`]. `Copy` because every implementor's key
+/// album's or a playlist's [`TracklistId`]. `Copy` because every implementor's key
 /// is a small value type, which keeps the plan a list of keys rather than a list
 /// of clones.
 pub trait Hydrated {
@@ -56,7 +56,7 @@ pub trait Hydrated {
     fn key(&self) -> Self::Key;
 }
 
-impl Hydrated for ArtistSummary {
+impl Hydrated for Artist {
     type Key = u64;
 
     fn key(&self) -> u64 {
@@ -64,19 +64,19 @@ impl Hydrated for ArtistSummary {
     }
 }
 
-impl Hydrated for AlbumSummary {
-    type Key = ContextRef;
+impl Hydrated for Album {
+    type Key = TracklistId;
 
-    fn key(&self) -> ContextRef {
-        self.context
+    fn key(&self) -> TracklistId {
+        TracklistId::Album(self.id)
     }
 }
 
-impl Hydrated for PlaylistSummary {
-    type Key = ContextRef;
+impl Hydrated for Playlist {
+    type Key = TracklistId;
 
-    fn key(&self) -> ContextRef {
-        self.context
+    fn key(&self) -> TracklistId {
+        self.id.into()
     }
 }
 
@@ -341,21 +341,23 @@ impl<T: Hydrated> HydrationState<T> {
 
 #[cfg(test)]
 mod tests {
+    use ya_music::PlaylistId;
+
     use super::*;
 
-    fn artist(id: u64) -> ArtistSummary {
-        ArtistSummary {
+    fn artist(id: u64) -> Artist {
+        Artist {
             id,
             name: format!("artist {id}"),
             cover_uri: None,
         }
     }
 
-    fn planned(ids: &[u64]) -> HydrationState<ArtistSummary> {
+    fn planned(ids: &[u64]) -> HydrationState<Artist> {
         HydrationState::planned(ids.to_vec())
     }
 
-    fn hydrated_ids(state: &HydrationState<ArtistSummary>) -> Vec<u64> {
+    fn hydrated_ids(state: &HydrationState<Artist>) -> Vec<u64> {
         state.items().iter().map(|item| item.id).collect()
     }
 
@@ -414,7 +416,7 @@ mod tests {
     #[test]
     fn a_batch_spliced_into_a_part_with_no_plan_answers_none() {
         for state in [
-            HydrationState::<ArtistSummary>::Idle,
+            HydrationState::<Artist>::Idle,
             HydrationState::Loading,
             HydrationState::Failed,
         ] {
@@ -495,26 +497,33 @@ mod tests {
     /// playlist and an album can never collide in one part's index.
     #[test]
     fn a_context_keyed_part_uses_the_route_value() {
-        let album = AlbumSummary {
-            context: ContextRef::Album { id: 42 },
+        let album = Album {
+            id: 42,
             title: "Robotboy".to_string(),
             artists: "Yung Lean".to_string(),
             cover_uri: None,
+            artist_refs: Vec::new(),
         };
 
-        let state = HydrationState::planned(vec![ContextRef::Album { id: 42 }])
+        let state = HydrationState::planned(vec![TracklistId::Album(42)])
             .with_batch(vec![album.clone()])
             .expect("loaded");
 
-        assert_eq!(state.get(&ContextRef::Album { id: 42 }), Some(&album));
-        assert_eq!(state.get(&ContextRef::Playlist { uid: 1, kind: 42 }), None);
+        assert_eq!(state.get(&TracklistId::Album(42)), Some(&album));
+        assert_eq!(
+            state.get(&TracklistId::Playlist(PlaylistId {
+                owner_uid: 1,
+                kind: 42
+            })),
+            None
+        );
     }
 
     /// Failure and emptiness are different values, which is the whole reason
     /// there are four states.
     #[test]
     fn a_failed_part_is_not_an_empty_one() {
-        let failed = HydrationState::<ArtistSummary>::Failed;
+        let failed = HydrationState::<Artist>::Failed;
 
         assert!(failed.has_failed());
         assert!(!failed.is_empty_collection());
@@ -525,14 +534,14 @@ mod tests {
 
     #[test]
     fn a_snapshot_state_tells_failure_from_emptiness() {
-        let empty = LibrarySnapshotState::Loaded(CollectionSnapshot::default());
+        let empty = LibrarySnapshotState::Loaded(LikesSnapshot::default());
 
         assert!(empty.is_loaded());
         assert!(!empty.has_failed());
         assert!(
             empty
                 .snapshot()
-                .is_some_and(|snapshot| snapshot.liked_artist_ids.is_empty())
+                .is_some_and(|snapshot| snapshot.artist_ids.is_empty())
         );
 
         assert!(LibrarySnapshotState::Failed.has_failed());

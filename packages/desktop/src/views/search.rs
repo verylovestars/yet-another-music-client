@@ -13,13 +13,15 @@ use ui::{
     SEARCH_PLACEHOLDER, SKELETON_ROWS, SearchField, ShelfCard, SkeletonList, TRACK_ROW_HEIGHT,
     TrackRow, TrailingControl, TypeScaleExt as _, VerticalOnly as _, theme,
 };
-use ymapi::{CoverSize, TrackSummary};
+use ya_music::{CoverSize, Track};
 
 // The failure detail is shared: the remedy is the same on every surface that
 // can fail, so `copy.rs` owns the sentence and this view names it locally.
 use super::{MenuState, TrackMenuContext, dislikeable, track_menu_items};
 use crate::copy::{CONNECTION_HINT as FAILED_DETAIL, RETRY};
-use crate::model::{self, MoreState, Route, SearchHistoryEntry, SearchHistoryStore, SearchState};
+use crate::model::{
+    self, MoreState, Route, SearchEntity, SearchHistoryEntry, SearchHistoryStore, SearchState,
+};
 use crate::viewmodel::{
     AppVm, LikesVm, PlayerVm, SearchBackend, SearchHistoryVm, SearchVm, SessionVm,
 };
@@ -55,9 +57,7 @@ const MORE_FAILED: &str = "Не удалось загрузить ещё";
 
 /// The `"Часто ищут"` cards: designed content with no source behind it.
 ///
-/// The vendored crate's search API is `get_search` and `get_search_suggestion`
-/// and nothing else (`yandex-music-0.7.0/src/api/search/mod.rs:1-2`) — there is
-/// no trending or popular-queries endpoint anywhere in it — so these six are
+/// `ya-music` has no trending or popular-queries endpoint, so these six are
 /// drawn with the provisional treatment and issue no request, exactly as
 /// `"Недавно прослушанное"` does on Home.
 const POPULAR: [(&str, &str); 6] = [
@@ -608,7 +608,7 @@ impl Search {
             .cover(
                 cover_uri
                     .as_deref()
-                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                    .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
             ),
         };
 
@@ -645,7 +645,7 @@ impl Search {
                 cover_uri,
                 duration_ms,
             } => {
-                let track = TrackSummary {
+                let track = Track {
                     id: id.clone(),
                     title: title.clone(),
                     artists: artist.clone(),
@@ -656,7 +656,9 @@ impl Search {
                     // action, which is the same answer as for a track the
                     // service returned without one.
                     album_id: None,
-                    genre: None,
+                    genre_id: None,
+                    artist_refs: Vec::new(),
+                    album_title: None,
                 };
 
                 player.update(cx, |player, cx| player.play_track(track, cx));
@@ -760,7 +762,7 @@ impl Search {
     /// cannot act is the defect, whether or not it also shows a cursor.
     fn result_row(
         &self,
-        track: &TrackSummary,
+        track: &Track,
         query: Option<&str>,
         liked: bool,
         likeable: bool,
@@ -818,7 +820,7 @@ impl Search {
                 track
                     .cover_uri
                     .as_deref()
-                    .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                    .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
             )
             // A guest's results are not a dead end: activation hands the track
             // to the player, which then reads the real limit for this session
@@ -1096,7 +1098,7 @@ pub(crate) enum BodyForm {
 /// draws — and they carry no play intent either, because search has no queue of
 /// its own to hand the player and opening the entity is where playing one is
 /// decided.
-fn entity_results(entities: &[ymapi::LibraryEntry], cx: &mut Context<Search>) -> AnyElement {
+fn entity_results(entities: &[SearchEntity], cx: &mut Context<Search>) -> AnyElement {
     v_flex()
         .w_full()
         .gap(ENTITY_ROW_GAP)
@@ -1117,13 +1119,13 @@ fn entity_results(entities: &[ymapi::LibraryEntry], cx: &mut Context<Search>) ->
         .into_any_element()
 }
 
-fn entity_card(entry: &ymapi::LibraryEntry, cx: &mut Context<Search>) -> AnyElement {
+fn entity_card(entry: &SearchEntity, cx: &mut Context<Search>) -> AnyElement {
     let context = entry.context;
 
     ShelfCard::new(
         // Keyed by identity with a Search-specific prefix, so the same playlist
         // drawn here and in Collection does not share hover state with itself.
-        SharedString::from(format!("search-{}", context.element_key())),
+        SharedString::from(format!("search-{context}")),
         entry.title.clone(),
     )
     .subtitle(entry.subtitle.clone())
@@ -1132,7 +1134,7 @@ fn entity_card(entry: &ymapi::LibraryEntry, cx: &mut Context<Search>) -> AnyElem
         entry
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
     )
     .on_activate(cx.listener(move |this, _, _, cx| {
         this.app
@@ -1475,7 +1477,7 @@ mod tests {
     fn only_a_page_in_flight_or_a_failed_one_draws_a_footer() {
         assert!(has_footer(&MoreState::Loading));
         assert!(has_footer(&MoreState::Failed(std::rc::Rc::new(
-            ymapi::ApiError::Service("503".to_string())
+            ya_music::Error::Service("503".to_string())
         ))));
 
         // Nothing to say: the trigger is the scroll, so there is no button

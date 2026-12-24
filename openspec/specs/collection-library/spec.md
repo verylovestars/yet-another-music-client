@@ -462,9 +462,9 @@ session change and a reload, together with the text displayed in the field.
 
 ### Requirement: `Альбомы` and `Плейлисты` read the account's library through wrapped endpoints only
 
-Both tabs SHALL obtain their content through `ymapi` methods. No view and no ViewModel SHALL build a
+Both tabs SHALL obtain their content through `ya-music` methods. No view and no ViewModel SHALL build a
 URL, name a host, name a path segment, or hold the account's user id. The user id these endpoints are
-addressed by SHALL stay inside `ymapi`; it SHALL NOT be added to the account summary and SHALL NOT be
+addressed by SHALL stay inside `ya-music`; it SHALL NOT be added to the account summary and SHALL NOT be
 exposed by any accessor.
 
 Each tab's content SHALL be obtained in the smallest number of requests the service permits. The
@@ -478,7 +478,7 @@ subtitle's wording is decided where the entry is reduced, not where it is drawn.
 #### Scenario: No URL leaves the API crate
 
 - **WHEN** either tab loads
-- **THEN** every request is issued by a `ymapi` method
+- **THEN** every request is issued by a `ya-music` method
 - **AND** no string containing a host, a path segment or a user id exists in `packages/desktop`
 - **AND** the account summary carries no user id
 

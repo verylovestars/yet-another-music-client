@@ -3,9 +3,8 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, EventEmitter, Global, Subscription, Task};
-use ymapi::{
-    AccessToken, AlbumSummary, ApiError, ArtistSummary, CollectionSnapshot, ContextRef,
-    PlaylistRef, PlaylistSummary, YMApi,
+use ya_music::{
+    AccessToken, Album, Artist, Client, Error, LikesSnapshot, Playlist, PlaylistId, TracklistId,
 };
 
 use crate::model::{HydrationState, LibrarySnapshotState, PlaylistCell, ProvisionalId};
@@ -26,10 +25,10 @@ const ALBUM_BATCH: usize = 100;
 /// collection of 120 artists publishes fifteen times rather than once.
 pub(crate) const ARTIST_CHUNK: usize = 8;
 
-type SnapshotFuture = Pin<Box<dyn Future<Output = Result<CollectionSnapshot, ApiError>>>>;
-type ArtistsFuture = Pin<Box<dyn Future<Output = Result<Vec<ArtistSummary>, ApiError>>>>;
-type AlbumsFuture = Pin<Box<dyn Future<Output = Result<Vec<AlbumSummary>, ApiError>>>>;
-type PlaylistsFuture = Pin<Box<dyn Future<Output = Result<Vec<PlaylistSummary>, ApiError>>>>;
+type SnapshotFuture = Pin<Box<dyn Future<Output = Result<LikesSnapshot, Error>>>>;
+type ArtistsFuture = Pin<Box<dyn Future<Output = Result<Vec<Artist>, Error>>>>;
+type AlbumsFuture = Pin<Box<dyn Future<Output = Result<Vec<Album>, Error>>>>;
+type PlaylistsFuture = Pin<Box<dyn Future<Output = Result<Vec<Playlist>, Error>>>>;
 
 /// Where the account's collection comes from.
 ///
@@ -55,7 +54,7 @@ pub trait LibraryBackend: 'static {
     ///
     /// Here rather than in the tab that draws them so that change consumes this
     /// interface instead of widening it.
-    fn liked_playlists(&self, token: AccessToken, refs: Vec<PlaylistRef>) -> PlaylistsFuture;
+    fn liked_playlists(&self, token: AccessToken, refs: Vec<PlaylistId>) -> PlaylistsFuture;
 }
 
 /// The real service.
@@ -64,17 +63,17 @@ pub struct LiveLibrary;
 impl LibraryBackend for LiveLibrary {
     fn snapshot(&self, token: AccessToken) -> SnapshotFuture {
         Box::pin(async move {
-            let api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // No `account()` here: `collection/sync` is account-bound but not
             // uid-addressed, so a bound token is all it needs.
-            api.collection_snapshot().await
+            api.likes_snapshot().await
         })
     }
 
     fn artists(&self, token: AccessToken, ids: Vec<u64>) -> ArtistsFuture {
         Box::pin(async move {
-            let api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             api.artists(&ids).await
         })
@@ -82,7 +81,7 @@ impl LibraryBackend for LiveLibrary {
 
     fn albums(&self, token: AccessToken, ids: Vec<u64>) -> AlbumsFuture {
         Box::pin(async move {
-            let api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             api.albums(&ids).await
         })
@@ -90,7 +89,7 @@ impl LibraryBackend for LiveLibrary {
 
     fn own_playlists(&self, token: AccessToken) -> PlaylistsFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // `account()` first, and not for tidiness: this endpoint is
             // addressed by the account's own uid, which the client learns only
@@ -102,13 +101,13 @@ impl LibraryBackend for LiveLibrary {
         })
     }
 
-    fn liked_playlists(&self, token: AccessToken, refs: Vec<PlaylistRef>) -> PlaylistsFuture {
+    fn liked_playlists(&self, token: AccessToken, refs: Vec<PlaylistId>) -> PlaylistsFuture {
         Box::pin(async move {
-            let api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // Addressed by each playlist's *owner*, which the ref states, so
             // this account's own uid is not needed.
-            api.liked_playlists(&refs).await
+            api.playlists(&refs).await
         })
     }
 }
@@ -157,10 +156,10 @@ impl EventEmitter<LibraryChanged> for LibraryVm {}
 /// independent fetches.
 pub struct LibraryVm {
     snapshot: LibrarySnapshotState,
-    artists: HydrationState<ArtistSummary>,
-    albums: HydrationState<AlbumSummary>,
-    own_playlists: HydrationState<PlaylistSummary>,
-    liked_playlists: HydrationState<PlaylistSummary>,
+    artists: HydrationState<Artist>,
+    albums: HydrationState<Album>,
+    own_playlists: HydrationState<Playlist>,
+    liked_playlists: HydrationState<Playlist>,
     /// The playlists this app made in this session, newest first, ahead of the
     /// own-playlists group.
     ///
@@ -215,21 +214,21 @@ impl LibraryVm {
         &self.snapshot
     }
 
-    pub fn artists(&self) -> &HydrationState<ArtistSummary> {
+    pub fn artists(&self) -> &HydrationState<Artist> {
         &self.artists
     }
 
-    pub fn albums(&self) -> &HydrationState<AlbumSummary> {
+    pub fn albums(&self) -> &HydrationState<Album> {
         &self.albums
     }
 
     /// The playlists this account owns, in the order the service lists them.
-    pub fn own_playlists(&self) -> &HydrationState<PlaylistSummary> {
+    pub fn own_playlists(&self) -> &HydrationState<Playlist> {
         &self.own_playlists
     }
 
     /// The playlists this account has liked, in the snapshot's ref order.
-    pub fn liked_playlists(&self) -> &HydrationState<PlaylistSummary> {
+    pub fn liked_playlists(&self) -> &HydrationState<Playlist> {
         &self.liked_playlists
     }
 
@@ -376,7 +375,7 @@ impl LibraryVm {
     pub fn resolve_provisional_playlist(
         &mut self,
         id: ProvisionalId,
-        playlist: Option<PlaylistSummary>,
+        playlist: Option<Playlist>,
         cx: &mut Context<Self>,
     ) {
         let Some(at) = self.created.iter().position(
@@ -425,24 +424,20 @@ impl LibraryVm {
     /// A part is `Loaded` with an empty list from here on rather than once its
     /// first answer arrives, so a header's count is the snapshot's from the
     /// first frame instead of creeping upward.
-    fn publish(&mut self, snapshot: CollectionSnapshot, cx: &mut Context<Self>) {
+    fn publish(&mut self, snapshot: LikesSnapshot, cx: &mut Context<Self>) {
         let Some(token) = SessionVm::global(cx).read(cx).account_token() else {
             // Signed out between the request and its answer. Nothing from the
             // previous account may be published.
             return;
         };
 
-        let artist_ids = snapshot.liked_artist_ids.clone();
-        let album_ids = snapshot.liked_album_ids.clone();
-        let liked_refs = snapshot.liked_playlists.clone();
+        let artist_ids = snapshot.artist_ids.clone();
+        let album_ids = snapshot.album_ids.clone();
+        let liked_refs = snapshot.playlist_ids.clone();
 
         self.artists = HydrationState::planned(artist_ids.clone());
-        self.albums = HydrationState::planned(
-            album_ids
-                .iter()
-                .map(|id| ContextRef::Album { id: *id })
-                .collect(),
-        );
+        self.albums =
+            HydrationState::planned(album_ids.iter().map(|id| TracklistId::Album(*id)).collect());
         // The own-playlist list is not planned from the snapshot: the service
         // answers *which* playlists this account owns in the same call that
         // hydrates them, so the plan is not known until the answer arrives.
@@ -565,7 +560,7 @@ impl LibraryVm {
                     // describes them — so it is established now rather than
                     // from the snapshot.
                     this.own_playlists = HydrationState::planned(
-                        answered.iter().map(|summary| summary.context).collect(),
+                        answered.iter().map(|summary| summary.id.into()).collect(),
                     );
 
                     if let Some(next) = this.own_playlists.with_batch(answered) {
@@ -583,7 +578,7 @@ impl LibraryVm {
     /// Hydrate the playlists this account has liked, from the snapshot's refs.
     fn hydrate_liked_playlists(
         &mut self,
-        refs: Vec<PlaylistRef>,
+        refs: Vec<PlaylistId>,
         token: AccessToken,
         cx: &mut Context<Self>,
     ) {

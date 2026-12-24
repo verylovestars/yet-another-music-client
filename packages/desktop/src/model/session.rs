@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ymapi::{AccessToken, AccountSummary, AuthFailure};
+use ya_music::{AccessToken, Account as ServiceAccount, SignInFailure};
 
 /// A bound account.
 ///
@@ -9,16 +9,16 @@ use ymapi::{AccessToken, AccountSummary, AuthFailure};
 /// private field with no public accessor, so no view can reach it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Account {
-    summary: AccountSummary,
+    summary: ServiceAccount,
     token: AccessToken,
 }
 
 impl Account {
-    pub fn new(summary: AccountSummary, token: AccessToken) -> Self {
+    pub fn new(summary: ServiceAccount, token: AccessToken) -> Self {
         Self { summary, token }
     }
 
-    pub fn summary(&self) -> &AccountSummary {
+    pub fn summary(&self) -> &ServiceAccount {
         &self.summary
     }
 
@@ -31,7 +31,7 @@ impl Account {
     /// The initials the rail avatar draws, or `None` when this account names
     /// itself in a way that yields no character.
     ///
-    /// `AccountSummary` carries no avatar image — `display_name`, `login`,
+    /// `ServiceAccount` carries no avatar image — `display_name`, `login`,
     /// `has_plus` and `service_available` are the whole surface — so initials are
     /// the only account-specific mark available without inventing an endpoint.
     pub fn initials(&self) -> Option<String> {
@@ -45,7 +45,7 @@ impl Account {
     /// login below it when there is one worth drawing.
     ///
     /// The login is drawn only when it is present, non-blank *and* different
-    /// from the name line. `AccountSummary::label` already falls back from
+    /// from the name line. `ServiceAccount::label` already falls back from
     /// `display_name` to `login`, so a login-only account would otherwise print
     /// the same string twice at two sizes — which reads as a rendering fault
     /// rather than as data.
@@ -88,7 +88,7 @@ mod identity_tests {
 
     fn account_of(display_name: Option<&str>, login: Option<&str>) -> Account {
         Account::new(
-            AccountSummary {
+            ServiceAccount {
                 display_name: display_name.map(str::to_string),
                 login: login.map(str::to_string),
                 has_plus: false,
@@ -210,7 +210,7 @@ pub enum Session {
     Anonymous,
     Authenticating(SignIn),
     Authenticated(Account),
-    Failed(AuthFailure),
+    Failed(SignInFailure),
 }
 
 impl Session {
@@ -225,7 +225,7 @@ impl Session {
         }
     }
 
-    pub fn failure(&self) -> Option<AuthFailure> {
+    pub fn failure(&self) -> Option<SignInFailure> {
         match self {
             Self::Failed(reason) => Some(*reason),
             _ => None,
@@ -287,7 +287,7 @@ impl Session {
 
     /// `Authenticating → Failed`.
     #[must_use]
-    pub fn fail(&self, reason: AuthFailure) -> Option<Self> {
+    pub fn fail(&self, reason: SignInFailure) -> Option<Self> {
         match self {
             Self::Authenticating(_) => Some(Self::Failed(reason)),
             _ => None,
@@ -310,7 +310,7 @@ mod tests {
 
     fn account() -> Account {
         Account::new(
-            AccountSummary {
+            ServiceAccount {
                 display_name: Some("Ada".to_string()),
                 login: Some("ada@ya.ru".to_string()),
                 has_plus: true,
@@ -325,7 +325,7 @@ mod tests {
             Session::Anonymous,
             Session::Authenticating(SignIn::Starting),
             Session::Authenticated(account()),
-            Session::Failed(AuthFailure::Network),
+            Session::Failed(SignInFailure::Network),
         ]
     }
 
@@ -360,7 +360,7 @@ mod tests {
                 "confirm from {state:?}"
             );
             assert_eq!(
-                state.fail(AuthFailure::Network).is_some(),
+                state.fail(SignInFailure::Network).is_some(),
                 permitted,
                 "fail from {state:?}"
             );
@@ -405,9 +405,9 @@ mod tests {
 
     #[test]
     fn a_failed_sign_in_can_be_retried() {
-        let session = Session::Failed(AuthFailure::Network);
+        let session = Session::Failed(SignInFailure::Network);
 
-        assert_eq!(session.failure(), Some(AuthFailure::Network));
+        assert_eq!(session.failure(), Some(SignInFailure::Network));
         assert!(session.begin_sign_in().is_some());
     }
 
@@ -415,7 +415,7 @@ mod tests {
     fn plus_is_never_claimed_outside_an_authenticated_session() {
         assert!(!Session::Anonymous.has_plus());
         assert!(!Session::Authenticating(SignIn::Starting).has_plus());
-        assert!(!Session::Failed(AuthFailure::Service).has_plus());
+        assert!(!Session::Failed(SignInFailure::Service).has_plus());
     }
 
     #[test]

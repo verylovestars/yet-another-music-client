@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ymapi::WaveBatch;
+use ya_music::WaveBatch;
 
 /// Ask for the next batch when this few tracks are left after the current one.
 ///
@@ -70,21 +70,23 @@ impl WaveSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ymapi::TrackSummary;
+    use ya_music::Track;
 
     fn batch(id: &str, tracks: &[&str]) -> WaveBatch {
         WaveBatch {
             batch_id: id.into(),
             tracks: tracks
                 .iter()
-                .map(|t| TrackSummary {
+                .map(|t| Track {
                     id: (*t).into(),
                     title: String::new(),
                     artists: String::new(),
                     cover_uri: None,
                     duration: None,
                     album_id: None,
-                    genre: None,
+                    genre_id: None,
+                    artist_refs: Vec::new(),
+                    album_title: None,
                 })
                 .collect(),
         }

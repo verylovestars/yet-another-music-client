@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{Context, Task};
-use ymapi::{ApiError, SearchPage, YMApi};
+use ya_music::{Client, Error, SearchPage};
 
 use crate::model::{self, MoreState, SearchState, is_query};
 
@@ -17,7 +17,7 @@ use crate::model::{self, MoreState, SearchState, is_query};
 /// where the answer feels like a direct consequence of typing.
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
-type SearchResult = Result<SearchPage, ApiError>;
+type SearchResult = Result<SearchPage, Error>;
 type SearchFuture = Pin<Box<dyn Future<Output = SearchResult>>>;
 
 /// Where results come from.
@@ -26,22 +26,24 @@ type SearchFuture = Pin<Box<dyn Future<Output = SearchResult>>>;
 /// without a network. Production is [`SearchBackend::live`]; a test supplies its
 /// own closure.
 #[derive(Clone)]
-pub struct SearchBackend(Rc<dyn Fn(String, ymapi::SearchScope, u32) -> SearchFuture>);
+pub struct SearchBackend(Rc<dyn Fn(String, ya_music::SearchScope, u32) -> SearchFuture>);
 
 impl SearchBackend {
-    pub fn new(search: impl Fn(String, ymapi::SearchScope, u32) -> SearchFuture + 'static) -> Self {
+    pub fn new(
+        search: impl Fn(String, ya_music::SearchScope, u32) -> SearchFuture + 'static,
+    ) -> Self {
         Self(Rc::new(search))
     }
 
     /// The real endpoint. `GET /search` needs no token, so this client is
     /// anonymous whatever the session is — search is never gated on an account.
     pub fn live() -> Self {
-        // One client for the session. `YMApi::anonymous` builds a reqwest client,
+        // One client for the session. `Client::anonymous` builds a reqwest client,
         // and building one per keystroke would throw the connection pool away
         // each time. Built on first use so construction failure is a search
         // failure rather than a panic at startup, and a `RefCell` because GPUI
         // foreground tasks are single-threaded.
-        let api: Rc<RefCell<Option<Rc<YMApi>>>> = Rc::new(RefCell::new(None));
+        let api: Rc<RefCell<Option<Rc<Client>>>> = Rc::new(RefCell::new(None));
 
         Self::new(move |query, scope, page| {
             let api = api.clone();
@@ -52,7 +54,7 @@ impl SearchBackend {
                     match slot.as_ref() {
                         Some(client) => client.clone(),
                         None => {
-                            let client = Rc::new(YMApi::anonymous()?);
+                            let client = Rc::new(Client::anonymous()?);
                             *slot = Some(client.clone());
                             client
                         }
@@ -214,7 +216,7 @@ impl SearchVm {
     /// Issue the current query under the current scope, or say why not.
     ///
     /// The one place the honesty rule is applied, so the three commands that
-    /// reach it cannot disagree: an unwired chip has no `ymapi::SearchScope` to
+    /// reach it cannot disagree: an unwired chip has no `ya_music::SearchScope` to
     /// pass, so there is nothing to ask and the surface says so instead.
     fn run_query(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.scope.wired() else {
@@ -235,7 +237,7 @@ impl SearchVm {
         self.spawn_search(scope, cx);
     }
 
-    fn spawn_search(&mut self, scope: ymapi::SearchScope, cx: &mut Context<Self>) {
+    fn spawn_search(&mut self, scope: ya_music::SearchScope, cx: &mut Context<Self>) {
         let query = self.query.trim().to_string();
         let backend = self.backend.clone();
 

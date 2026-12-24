@@ -3,14 +3,14 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{App, Context, Entity, Global, Subscription, Task};
-use ymapi::{AccessToken, ApiError, PlaylistSummary, YMApi};
+use ya_music::{AccessToken, Client, Error, Playlist};
 
 use crate::viewmodel::{LibraryVm, SessionVm};
 
 /// The one line a failed creation states, on the surface that opened the dialog.
 pub const CREATE_FAILED: &str = "Не удалось создать плейлист";
 
-type CreateFuture = Pin<Box<dyn Future<Output = Result<PlaylistSummary, ApiError>>>>;
+type CreateFuture = Pin<Box<dyn Future<Output = Result<Playlist, Error>>>>;
 
 /// Where a created playlist comes from.
 ///
@@ -29,7 +29,7 @@ pub struct LivePlaylistCreate;
 impl PlaylistCreateBackend for LivePlaylistCreate {
     fn create(&self, token: AccessToken, title: String) -> CreateFuture {
         Box::pin(async move {
-            let mut api = YMApi::authenticated(&token)?;
+            let api = Client::authenticated(&token)?;
 
             // `account()` first, and not for tidiness: this endpoint is
             // addressed by the account's own uid, which the client learns only

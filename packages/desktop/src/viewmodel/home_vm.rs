@@ -1,5 +1,5 @@
 use gpui::{Context, Entity, Task};
-use ymapi::YMApi;
+use ya_music::Client;
 
 use crate::model::{DESIGNED_ROWS, RecentState, ShelfState, WaveState};
 use crate::viewmodel::{PlayerVm, SessionVm, WaveVm};
@@ -51,7 +51,7 @@ impl HomeVm {
     /// Command: fetch the landing shelf.
     ///
     /// Issues nothing while anonymous: `shelf_entries` refuses before the request
-    /// goes out, and `RequiresAccount` resolves to the placeholder state rather
+    /// goes out, and `AccountRequired` resolves to the placeholder state rather
     /// than to a failure, so no retry is offered for something signing in fixes.
     ///
     /// Idempotent in both directions, which is what lets the view call it on any
@@ -78,8 +78,8 @@ impl HomeVm {
         cx.notify();
 
         self.shelf_task = Some(cx.spawn(async move |this, cx| {
-            let result = match YMApi::authenticated(&token) {
-                Ok(api) => api.shelf_entries().await,
+            let result = match Client::authenticated(&token) {
+                Ok(api) => api.personal_playlists().await,
                 Err(error) => Err(error),
             };
 
@@ -125,8 +125,8 @@ impl HomeVm {
         cx.notify();
 
         self.recent_task = Some(cx.spawn(async move |this, cx| {
-            let result = match YMApi::authenticated(&token) {
-                Ok(api) => api.recent_contexts().await,
+            let result = match Client::authenticated(&token) {
+                Ok(api) => api.recent_tracklists().await,
                 Err(error) => Err(error),
             };
 
@@ -154,7 +154,7 @@ impl HomeVm {
             return;
         };
 
-        let track = ymapi::TrackSummary {
+        let track = ya_music::Track {
             id: format!("designed:{index}"),
             title: row.title.to_string(),
             artists: row.artist.to_string(),
@@ -162,7 +162,9 @@ impl HomeVm {
             duration: Some(row.duration()),
             // Placeholder content is on no album.
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         };
 
         // `show_track`, not a play command: these four rows are the design's
@@ -198,7 +200,7 @@ impl HomeVm {
         let player = self.player.clone();
 
         self.wave_task = Some(cx.spawn(async move |this, cx| {
-            let result = match YMApi::authenticated(&token) {
+            let result = match Client::authenticated(&token) {
                 Ok(api) => api.wave_batch(None).await,
                 Err(error) => Err(error),
             };
@@ -238,11 +240,15 @@ impl HomeVm {
 impl HomeVm {
     /// Publish a loaded shelf without a network.
     ///
-    /// The shelf is fetched by `YMApi::authenticated`, which no test has an
+    /// The shelf is fetched by `Client::authenticated`, which no test has an
     /// account for, so this is the seam that makes "the shelf holds real
     /// entities" reachable — the same disposition
     /// `CollectionVm::apply_batch_for_test` takes, and for the same reason.
-    pub fn load_shelf_for_test(&mut self, entries: Vec<ymapi::ShelfEntry>, cx: &mut Context<Self>) {
+    pub fn load_shelf_for_test(
+        &mut self,
+        entries: Vec<ya_music::PersonalPlaylist>,
+        cx: &mut Context<Self>,
+    ) {
         self.shelf = ShelfState::for_result(Ok(entries));
         cx.notify();
     }

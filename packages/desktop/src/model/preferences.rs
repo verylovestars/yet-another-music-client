@@ -35,7 +35,7 @@ const FILE_NAME: &str = "preferences.json";
 /// The app's directory inside `dirs::config_dir()`.
 ///
 /// The same reverse-DNS identifier the keychain entry is namespaced under
-/// (`ymapi::storage`), minus the vendor segment: the configuration directory
+/// (`ya_music::storage`), minus the vendor segment: the configuration directory
 /// belongs to the application, not to one service it talks to. On macOS this
 /// resolves to `~/Library/Application Support/dev.lovestars.music`.
 pub(super) const APP_DIR: &str = "dev.lovestars.music";
@@ -141,7 +141,7 @@ impl PreferencesStore {
     /// Returns whether the file now holds them, for a caller that wants to
     /// assert it. Nothing in the app branches on the answer: a preference that
     /// fails to persist costs the next launch, not this session, exactly as the
-    /// keychain writer in `ymapi::storage` already treats a refused write.
+    /// keychain writer in `ya_music::storage` already treats a refused write.
     pub fn save(&self, preferences: &Preferences) -> bool {
         let Some(path) = self.path.as_deref() else {
             return false;

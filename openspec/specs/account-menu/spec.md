@@ -5,7 +5,7 @@ TBD - created by archiving change guest-mode-and-auth. Update Purpose after arch
 ## Requirements
 ### Requirement: Avatar reflects session state
 
-`ymapi::AccountSummary` carries `display_name`, `login`, `has_plus` and `service_available` — it carries no avatar image, so there is no account picture to render. The navbar avatar SHALL therefore render the account's initials when the session is `Authenticated`, and SHALL render the embedded placeholder image when the session is `Anonymous` or when no initial can be derived. The navbar avatar SHALL NOT draw a Plus ring in either state; the rail avatar is a plain circle and the account's Plus standing is surfaced in the account menu instead.
+`ya_music::Account` carries `display_name`, `login`, `has_plus` and `service_available` — it carries no avatar image, so there is no account picture to render. The navbar avatar SHALL therefore render the account's initials when the session is `Authenticated`, and SHALL render the embedded placeholder image when the session is `Anonymous` or when no initial can be derived. The navbar avatar SHALL NOT draw a Plus ring in either state; the rail avatar is a plain circle and the account's Plus standing is surfaced in the account menu instead.
 
 #### Scenario: Anonymous avatar
 

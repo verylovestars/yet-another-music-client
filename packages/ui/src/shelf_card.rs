@@ -187,7 +187,7 @@ impl ShelfCard {
     }
 
     /// This entry's artwork, already resolved to an address by the caller
-    /// (`ymapi::cover_url`). `None`, empty and whitespace-only all mean "draw
+    /// (`ya_music::cover_url`). `None`, empty and whitespace-only all mean "draw
     /// the square's fill alone": an address made of blanks addresses nothing,
     /// and filtering it here spares every call site from doing so — exactly as
     /// `Avatar::src` filters an empty portrait (`avatar.rs:64-68`).

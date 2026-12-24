@@ -1,4 +1,4 @@
-use ymapi::{ApiError, ContextDetail, TrackSummary};
+use ya_music::{Error, Track, Tracklist};
 
 /// What the playlist screen has to show.
 ///
@@ -13,7 +13,7 @@ use ymapi::{ApiError, ContextDetail, TrackSummary};
 pub enum DetailState {
     #[default]
     Loading,
-    Loaded(Box<ContextDetail>),
+    Loaded(Box<Tracklist>),
     /// The fetch failed and a retry is offered. The screen stays laid out and
     /// the back control stays usable.
     Failed,
@@ -21,7 +21,7 @@ pub enum DetailState {
 
 impl DetailState {
     #[must_use]
-    pub fn detail(&self) -> Option<&ContextDetail> {
+    pub fn detail(&self) -> Option<&Tracklist> {
         match self {
             Self::Loaded(detail) => Some(detail),
             _ => None,
@@ -40,12 +40,12 @@ impl DetailState {
 
     /// The state a completed fetch lands in.
     ///
-    /// Every error is a failure with a retry, including `RequiresAccount` —
+    /// Every error is a failure with a retry, including `AccountRequired` —
     /// which cannot in fact arrive, because neither detail endpoint is
     /// account-bound (both answer HTTP 200 anonymously, probed 2026-08-29). If
     /// one ever became account-bound, a retry that fails the same way is a
     /// better answer than a screen that quietly pretends the entity is empty.
-    pub fn for_result(result: Result<ContextDetail, ApiError>) -> Self {
+    pub fn for_result(result: Result<Tracklist, Error>) -> Self {
         match result {
             Ok(detail) => Self::Loaded(Box::new(detail)),
             Err(_) => Self::Failed,
@@ -64,7 +64,7 @@ impl DetailState {
 /// A blank query is every position rather than none, so clearing the field
 /// restores the list without a second code path.
 #[must_use]
-pub fn matching(tracks: &[TrackSummary], query: &str) -> Vec<usize> {
+pub fn matching(tracks: &[Track], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
 
     tracks
@@ -83,23 +83,23 @@ pub fn matching(tracks: &[TrackSummary], query: &str) -> Vec<usize> {
 mod tests {
     use std::time::Duration;
 
-    use ymapi::{ContextKind, ContextRef};
-
     use super::*;
 
-    fn track(title: &str, artists: &str) -> TrackSummary {
-        TrackSummary {
+    fn track(title: &str, artists: &str) -> Track {
+        Track {
             id: title.to_string(),
             title: title.to_string(),
             artists: artists.to_string(),
             cover_uri: None,
             duration: Some(Duration::from_secs(180)),
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 
-    fn tracks() -> Vec<TrackSummary> {
+    fn tracks() -> Vec<Track> {
         vec![
             track("Memories", "David Guetta, Kid Cudi"),
             track("Window Rain", "Tokyo Sketchbook"),
@@ -140,92 +140,9 @@ mod tests {
 
     #[test]
     fn a_failure_is_a_failure_and_not_an_empty_entity() {
-        let state = DetailState::for_result(Err(ApiError::Service("500".to_string())));
+        let state = DetailState::for_result(Err(Error::Service("500".to_string())));
 
         assert!(state.has_failed());
         assert!(state.detail().is_none());
-    }
-
-    /// The two bodies the service actually sends, captured live on 2026-08-29
-    /// and redacted to `invocationInfo: "REDACTED"`. The playlist's `tracks`
-    /// array is trimmed to three, which is deliberate and load-bearing: the
-    /// header must quote the service's `trackCount` of 162 rather than the
-    /// length of the list it happens to hold, and a fixture where the two agree
-    /// could not tell the difference.
-    ///
-    /// Both playlists here are public editorial ones. Neither carries an account
-    /// identity.
-    const LIVE_PLAYLIST: &str = include_str!("../../../ymapi/fixtures/playlist_detail.json");
-    const LIVE_ALBUM: &str = include_str!("../../../ymapi/fixtures/album_with_tracks.json");
-
-    #[test]
-    fn the_real_playlist_body_yields_a_drawable_screen() {
-        let context = ContextRef::Playlist {
-            uid: 139954184,
-            kind: 1632,
-        };
-        let response: ymapi::PlaylistResponse = serde_json::from_str(LIVE_PLAYLIST)
-            .expect("the body the service actually sends must deserialise");
-
-        let detail = DetailState::for_result(response.into_detail(context))
-            .detail()
-            .cloned()
-            .expect("the playlist must load");
-
-        assert_eq!(detail.kind, ContextKind::Playlist);
-        assert_eq!(detail.title, "Авиарежим: плейлист в самолёт");
-        assert_eq!(detail.subtitle.as_deref(), Some("Музыкальная редакция"));
-        assert!(
-            detail
-                .description
-                .as_deref()
-                .is_some_and(|text| text.starts_with("Треки, которые погружают"))
-        );
-        assert_eq!(detail.track_count, Some(162));
-        assert_eq!(detail.total, Some(Duration::from_millis(31_244_920)));
-        assert_eq!(detail.likes, Some(80_503));
-
-        // The service's count, not the list's: the fixture holds three tracks
-        // under a `trackCount` of 162.
-        assert_eq!(detail.tracks.len(), 3);
-        assert_eq!(detail.tracks[0].id, "364729");
-        assert_eq!(detail.tracks[0].title, "Memories");
-        assert_eq!(detail.tracks[0].artists, "David Guetta, Kid Cudi");
-        assert_eq!(
-            detail.tracks[0].duration,
-            Some(Duration::from_millis(210_840))
-        );
-
-        assert!(
-            detail
-                .cover_uri
-                .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, ymapi::CoverSize::Card))
-                .is_some_and(|url| url.contains("/400x400")),
-            "the hero cover must resolve"
-        );
-    }
-
-    #[test]
-    fn the_real_album_body_yields_a_drawable_screen() {
-        let context = ContextRef::Album { id: 43481949 };
-        let response: ymapi::AlbumResponse =
-            serde_json::from_str(LIVE_ALBUM).expect("the body must deserialise");
-
-        let detail = response.into_detail(context).expect("the album must load");
-
-        assert_eq!(detail.kind, ContextKind::Album);
-        assert_eq!(detail.title, "Robotboy");
-        assert_eq!(detail.subtitle.as_deref(), Some("Yung Lean"));
-        assert_eq!(detail.description, None);
-        assert_eq!(detail.year, Some(2026));
-        assert_eq!(detail.track_count, Some(1));
-
-        // Flattened out of `volumes`, in order.
-        assert_eq!(detail.tracks.len(), 1);
-        assert_eq!(detail.tracks[0].id, "154645470");
-        // An album states no duration of its own, so it is summed from tracks
-        // that all carried one.
-        assert_eq!(detail.total, Some(Duration::from_millis(154_830)));
     }
 }

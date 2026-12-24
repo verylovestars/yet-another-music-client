@@ -34,7 +34,7 @@ derive its background from cover artwork.
 ### Requirement: Now Playing shows the current track from the API model
 
 The NowPlaying zone SHALL render the current track's title and artists from a
-`ymapi::TrackSummary` held by the player's ViewModel. It SHALL NOT render a literal placeholder
+`ya_music::Track` held by the player's ViewModel. It SHALL NOT render a literal placeholder
 string in place of track metadata. Its like control SHALL be a live toggle over the account's liked
 tracks, owned by the `track-likes` capability.
 

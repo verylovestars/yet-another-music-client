@@ -19,7 +19,7 @@ use ui::{
     CreateCard, EmptyState, PillButton, ScrollAxis, ShelfCard, Skeleton, TypeScaleExt as _,
     VerticalOnly as _, theme,
 };
-use ymapi::{ContextRef, CoverSize};
+use ya_music::{CoverSize, PlaylistId, TracklistId};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{self, PlaylistCell, track_count};
@@ -386,14 +386,14 @@ fn playlist_card(
         .into_any_element();
     }
 
-    let (PlaylistCell::Playlist(playlist), Some(ContextRef::Playlist { uid, kind })) =
-        (cell, cell.context())
-    else {
-        // `PlaylistCell::Playlist` always carries a playlist route by
-        // construction, so this is a defect rather than a state: it draws
-        // nothing instead of a card that opens somewhere wrong.
+    let PlaylistCell::Playlist(playlist) = cell else {
+        // Provisional cells returned above.
         return div().into_any_element();
     };
+    let PlaylistId {
+        owner_uid: uid,
+        kind,
+    } = playlist.id;
 
     // The owner's name for a playlist this account does not own, its track
     // count for one it does, and — when neither is known — nothing at all,
@@ -408,7 +408,7 @@ fn playlist_card(
         named.or(counted)
     };
 
-    let context = playlist.context;
+    let context = TracklistId::from(playlist.id);
     let key = SharedString::from(format!("playlist-{uid}-{kind}"));
 
     let card = ShelfCard::new(key.clone(), playlist.title.clone())
@@ -419,10 +419,10 @@ fn playlist_card(
             playlist
                 .cover_uri
                 .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+                .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
         );
 
-    // Activation opens the playlist and the cluster does the rest. A playlist
+    // Playback opens the playlist and the cluster does the rest. A playlist
     // the account *created* offers no library action: see `EntityCardWiring`.
     wiring
         .wire(card, key, context, !owned_by(account_uid, uid))

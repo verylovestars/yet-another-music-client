@@ -7,8 +7,8 @@ edition = "2024"
 gpui = { workspace = true }
 gpui-component = { workspace = true }
 ui = { workspace = true }
-ymapi = { workspace = true }
-audio = { workspace = true }
+ya-music = { workspace = true }
+rodio-http-player = { workspace = true }
 
 anyhow = { workspace = true }
 
@@ -30,7 +30,7 @@ gpui = { workspace = true, features = ["test-support"] }
 # The fake engine, so the headless suite never opens an output device. Same
 # reasoning as `gpui`'s `test-support`: a dev dependency is not compiled for
 # `cargo build`, so no fake reaches the shipped binary.
-audio = { workspace = true, features = ["test-support"] }
+rodio-http-player = { workspace = true, features = ["test-support"] }
 
 # Embeds `assets/YaMusic.ico` into the Windows executable so Explorer and the
 # taskbar show the app icon. Windows-only: the build script is a no-op elsewhere.

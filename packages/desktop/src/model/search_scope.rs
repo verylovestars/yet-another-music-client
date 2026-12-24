@@ -1,9 +1,7 @@
 /// The type filter the chip row selects.
 ///
-/// A local enum rather than the vendored `SearchType`, which derives nothing at
-/// all (`yandex-music-0.7.0/src/model/search/mod.rs:39-45`) — it can be neither
-/// held in state nor compared against a selection — and which has no
-/// `Playlists` variant, so two of the design's six chips have nothing to map to.
+/// A local enum rather than [`ya_music::SearchScope`], because the design has
+/// chips the service cannot answer for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchScope {
     All,
@@ -42,14 +40,14 @@ impl SearchScope {
     ///
     /// The honesty rule is a type rather than a branch somebody can forget: an
     /// unwired chip yields no value, so there is nothing to pass at the call
-    /// site. `ymapi::SearchScope` is deliberately the smaller enum.
+    /// site. `ya_music::SearchScope` is deliberately the smaller enum.
     #[must_use]
-    pub fn wired(self) -> Option<ymapi::SearchScope> {
+    pub fn wired(self) -> Option<ya_music::SearchScope> {
         match self {
-            Self::All => Some(ymapi::SearchScope::All),
-            Self::Tracks => Some(ymapi::SearchScope::Tracks),
-            Self::Albums => Some(ymapi::SearchScope::Albums),
-            Self::Playlists => Some(ymapi::SearchScope::Playlists),
+            Self::All => Some(ya_music::SearchScope::All),
+            Self::Tracks => Some(ya_music::SearchScope::Tracks),
+            Self::Albums => Some(ya_music::SearchScope::Albums),
+            Self::Playlists => Some(ya_music::SearchScope::Playlists),
             Self::Artists | Self::Podcasts => None,
         }
     }
@@ -99,7 +97,10 @@ mod tests {
     fn exactly_the_two_entity_chips_answer_entities() {
         for scope in SearchScope::ALL.iter().copied() {
             assert_eq!(
-                scope.wired().is_some_and(ymapi::SearchScope::is_entities),
+                matches!(
+                    scope.wired(),
+                    Some(ya_music::SearchScope::Albums | ya_music::SearchScope::Playlists)
+                ),
                 matches!(scope, SearchScope::Albums | SearchScope::Playlists),
                 "{scope:?}"
             );

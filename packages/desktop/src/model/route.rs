@@ -1,4 +1,4 @@
-use ymapi::ContextRef;
+use ya_music::TracklistId;
 
 /// The screens reachable in the app.
 ///
@@ -19,14 +19,14 @@ pub enum Route {
     ///
     /// Reached from content rather than from the rail, so it is deliberately not
     /// in [`Route::IN_NAVBAR`]. The identity travels **inside** the route rather
-    /// than beside it: a `route` plus a separate `Option<ContextRef>` field can
+    /// than beside it: a `route` plus a separate `Option<TracklistId>` field can
     /// be constructed disagreeing with itself — "Settings, and also a playlist" —
     /// and one enum makes that unrepresentable.
     ///
-    /// `Copy` survives because [`ContextRef`] is two integers, so
+    /// `Copy` survives because [`TracklistId`] is two integers, so
     /// `AppVm::navigate`'s "notify only on a real change" comparison still costs
     /// nothing.
-    Context(ContextRef),
+    Context(TracklistId),
     /// The account's liked tracks, and the first route that is *not* about
     /// something: there is exactly one liked library per account, so a
     /// parameter here would be a field with one legal value that could still be
@@ -79,6 +79,8 @@ impl Route {
 
 #[cfg(test)]
 mod tests {
+    use ya_music::PlaylistId;
+
     use super::*;
 
     /// Constructed with no `App`, `Window` or `Context` — the point of the layer.
@@ -92,10 +94,10 @@ mod tests {
     /// is unchanged by it and the shell has one question to ask about any route.
     #[test]
     fn a_playlist_is_a_route_but_not_a_destination() {
-        let playlist = Route::Context(ContextRef::Playlist {
-            uid: 139954184,
+        let playlist = Route::Context(TracklistId::Playlist(PlaylistId {
+            owner_uid: 139954184,
             kind: 1632,
-        });
+        }));
 
         assert!(!playlist.is_rail_destination());
         assert!(!Route::IN_NAVBAR.contains(&playlist));
@@ -108,11 +110,11 @@ mod tests {
     /// between them a change the shell notices.
     #[test]
     fn the_identity_is_part_of_the_route() {
-        let one = Route::Context(ContextRef::Album { id: 1 });
-        let other = Route::Context(ContextRef::Album { id: 2 });
+        let one = Route::Context(TracklistId::Album(1));
+        let other = Route::Context(TracklistId::Album(2));
 
         assert_ne!(one, other);
-        assert_eq!(one, Route::Context(ContextRef::Album { id: 1 }));
+        assert_eq!(one, Route::Context(TracklistId::Album(1)));
     }
 
     /// The liked tracks are a route but never a rail destination, so the rail's

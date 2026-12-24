@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use ymapi::TrackSummary;
+use ya_music::Track;
 
 /// `5 ч 32 мин`, or `32 мин` under an hour.
 ///
@@ -38,7 +38,7 @@ pub fn duration_line(total: Duration) -> String {
 /// An empty library has no total either: `0 мин` beside `0 треков` states a
 /// duration for a library that has none.
 #[must_use]
-pub fn liked_total(ids: &[String], rows: &[TrackSummary]) -> Option<Duration> {
+pub fn liked_total(ids: &[String], rows: &[Track]) -> Option<Duration> {
     if ids.is_empty() || rows.len() != ids.len() {
         return None;
     }
@@ -53,15 +53,17 @@ mod tests {
     use super::*;
 
     /// Constructed with no `App`, `Window` or `Context` — the point of the layer.
-    fn row(id: &str, duration: Option<Duration>) -> TrackSummary {
-        TrackSummary {
+    fn row(id: &str, duration: Option<Duration>) -> Track {
+        Track {
             id: id.to_string(),
             title: format!("Track {id}"),
             artists: "Artist".to_string(),
             cover_uri: None,
             duration,
             album_id: None,
-            genre: None,
+            genre_id: None,
+            artist_refs: Vec::new(),
+            album_title: None,
         }
     }
 

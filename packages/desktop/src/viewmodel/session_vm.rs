@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{App, Context, Entity, Global, Task};
-use ymapi::{
-    AccessToken, AuthFailure, Config, DeviceFlow, PlaybackLimit, TokenSource, TokenStore, YMApi,
+use ya_music::{
+    AccessToken, Client, Config, DeviceFlow, PlaybackAccess, SignInFailure, TokenStore,
 };
 
 use crate::model::{Account, Session};
@@ -20,7 +20,7 @@ pub struct SessionVm {
     /// What the player may do with the track it is holding, once the API has
     /// been asked. `None` means no track is loaded — this change ships no
     /// content, so it is `None` throughout.
-    playback_limit: Option<PlaybackLimit>,
+    playback_limit: Option<PlaybackAccess>,
     /// Held so the work is not cancelled: dropping a `Task` cancels it
     /// immediately. Reassigning cancels the previous attempt, which is exactly
     /// the latest-wins behaviour a second click on **Login** should have.
@@ -86,7 +86,7 @@ impl SessionVm {
     /// display name and exists to be *read*: this one is the account's
     /// identifier in a public URL, so a display name would compose an address
     /// that does not resolve. Blank is rejected here rather than at the call
-    /// site because `AccountSummary` documents that the service returns `""`
+    /// site because `ServiceAccount` documents that the service returns `""`
     /// for an account that never named itself.
     pub fn account_login(&self) -> Option<&str> {
         self.session
@@ -98,7 +98,7 @@ impl SessionVm {
 
     /// Whether the bound account holds Plus, `false` in every other state.
     ///
-    /// The only subscription fact the API supplies: `AccountSummary` carries
+    /// The only subscription fact the API supplies: `ServiceAccount` carries
     /// `has_plus` and nothing else about the subscription — no tier, no expiry —
     /// so nothing that renders may imply more than this boolean.
     pub fn has_plus(&self) -> bool {
@@ -120,7 +120,7 @@ impl SessionVm {
             // is why the token has to come back before anything is applied.
             let stored = cx
                 .background_executor()
-                .spawn(async { TokenStore::load().ok().flatten() })
+                .spawn(async { token_store().load().ok().flatten() })
                 .await;
 
             let Some(token) = stored else {
@@ -141,7 +141,7 @@ impl SessionVm {
                         this.session = Session::Anonymous;
                         this.persisted = false;
                         cx.background_executor()
-                            .spawn(async { TokenStore::clear().ok() })
+                            .spawn(async { token_store().clear().ok() })
                             .detach();
                     }
                 }
@@ -164,8 +164,8 @@ impl SessionVm {
         self.session = pending;
         cx.notify();
 
-        let config = match Config::from_env() {
-            Ok(config) => config,
+        let flow = match device_flow() {
+            Ok(flow) => flow,
             Err(error) => {
                 self.settle_failure((&error).into(), cx);
                 return;
@@ -175,7 +175,7 @@ impl SessionVm {
         self.task = Some(cx.spawn(async move |this, cx| {
             // Shared rather than moved, because the same flow has to survive
             // both the opening request and every poll after it.
-            let flow = Arc::new(DeviceFlow::new(config));
+            let flow = Arc::new(flow);
 
             let grant = match flow.begin().await {
                 Ok(grant) => grant,
@@ -214,7 +214,7 @@ impl SessionVm {
                 .await;
 
             let token = match polled {
-                Ok(token) => token,
+                Ok(granted) => granted.access,
                 Err(error) => {
                     apply_failure(&this, cx, (&error).into());
                     return;
@@ -222,7 +222,7 @@ impl SessionVm {
             };
 
             let Some(account) = validate(token).await else {
-                apply_failure(&this, cx, AuthFailure::BadCredentials);
+                apply_failure(&this, cx, SignInFailure::InvalidCredentials);
                 return;
             };
 
@@ -231,7 +231,7 @@ impl SessionVm {
             let token = account.token().clone();
             let persisted = cx
                 .background_executor()
-                .spawn(async move { TokenStore::save(&token).is_ok() })
+                .spawn(async move { token_store().save(&token).is_ok() })
                 .await;
 
             this.update(cx, |this, cx| {
@@ -266,14 +266,14 @@ impl SessionVm {
 
         self.task = Some(cx.spawn(async move |this, cx| {
             let Some(account) = validate(token).await else {
-                apply_failure(&this, cx, AuthFailure::BadCredentials);
+                apply_failure(&this, cx, SignInFailure::InvalidCredentials);
                 return;
             };
 
             let token = account.token().clone();
             let persisted = cx
                 .background_executor()
-                .spawn(async move { TokenStore::save(&token).is_ok() })
+                .spawn(async move { token_store().save(&token).is_ok() })
                 .await;
 
             this.update(cx, |this, cx| {
@@ -300,7 +300,7 @@ impl SessionVm {
         cx.notify();
 
         cx.background_executor()
-            .spawn(async { TokenStore::clear().ok() })
+            .spawn(async { token_store().clear().ok() })
             .detach();
     }
 
@@ -308,7 +308,7 @@ impl SessionVm {
     ///
     /// `PlayerVm::load_track` needs the same answer, and one activation must not
     /// call the endpoint twice, so whichever command fetched it hands it over.
-    pub fn record_playback_limit(&mut self, limit: PlaybackLimit, cx: &mut Context<Self>) {
+    pub fn record_playback_limit(&mut self, limit: PlaybackAccess, cx: &mut Context<Self>) {
         if self.playback_limit == Some(limit) {
             return;
         }
@@ -331,15 +331,15 @@ impl SessionVm {
 
         self.task = Some(cx.spawn(async move |this, cx| {
             let api = match &token {
-                Some(token) => YMApi::authenticated(token),
-                None => YMApi::anonymous(),
+                Some(token) => Client::authenticated(token),
+                None => Client::anonymous(),
             };
 
             let Ok(api) = api else {
                 return;
             };
 
-            let Ok(limit) = api.playback_limit(&track_id).await else {
+            let Ok(limit) = api.playback_access(&track_id).await else {
                 // Unknown is not permission. Leave the previous verdict alone
                 // rather than upgrading to "you may play this".
                 return;
@@ -355,7 +355,7 @@ impl SessionVm {
         }));
     }
 
-    fn settle_failure(&mut self, reason: AuthFailure, cx: &mut Context<Self>) {
+    fn settle_failure(&mut self, reason: SignInFailure, cx: &mut Context<Self>) {
         if let Some(next) = self.session.fail(reason) {
             self.session = next;
             cx.notify();
@@ -363,11 +363,32 @@ impl SessionVm {
     }
 }
 
+/// The keychain service the token is stored under. Changing it signs every user
+/// out, because the old entry would no longer be found.
+const TOKEN_SERVICE: &str = "dev.lovestars.music.yandex";
+
+/// Shown on Yandex's confirmation page unless `YM_DEVICE_NAME` names another.
+const DEVICE_NAME: &str = "Music (desktop)";
+
+fn token_store() -> TokenStore {
+    TokenStore::new(TOKEN_SERVICE)
+}
+
+fn device_flow() -> Result<DeviceFlow, ya_music::Error> {
+    let mut config = Config::from_env()?;
+
+    if config.device_name == ya_music::DEFAULT_DEVICE_NAME {
+        config.device_name = DEVICE_NAME.to_string();
+    }
+
+    DeviceFlow::new(config)
+}
+
 /// Exchange a token for an account, or `None` if the service rejected it.
 async fn validate(token: AccessToken) -> Option<Account> {
     let checked = token.clone();
 
-    let mut api = YMApi::authenticated(&checked).ok()?;
+    let api = Client::authenticated(&checked).ok()?;
     let summary = api.account().await.ok()?;
 
     Some(Account::new(summary, token))
@@ -377,7 +398,11 @@ async fn validate(token: AccessToken) -> Option<Account> {
 ///
 /// A failure is a *state*, never a panic: the app stays fully usable in its
 /// anonymous form and the user can retry without reopening it.
-fn apply_failure(this: &gpui::WeakEntity<SessionVm>, cx: &mut gpui::AsyncApp, reason: AuthFailure) {
+fn apply_failure(
+    this: &gpui::WeakEntity<SessionVm>,
+    cx: &mut gpui::AsyncApp,
+    reason: SignInFailure,
+) {
     this.update(cx, |this, cx| this.settle_failure(reason, cx))
         .ok();
 }

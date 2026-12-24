@@ -82,11 +82,7 @@ impl RenderOnce for Navbar {
                     .flex_none()
                     .items_center()
                     .gap(LOGO_GAP)
-                    .child(
-                        img(APP_ICON)
-                            .size(LOGO_SIZE)
-                            .object_fit(ObjectFit::Contain),
-                    )
+                    .child(img(APP_ICON).size(LOGO_SIZE).object_fit(ObjectFit::Contain))
                     .child(
                         v_flex()
                             .items_center()

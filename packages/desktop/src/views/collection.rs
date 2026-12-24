@@ -11,7 +11,7 @@ use ui::{
     AppIcon, ArtistCard, BorderedButton, EmptyState, PageContainer, PageContent, PageHeader,
     PillButton, ShelfCard, Skeleton, TrackRow, TypeScaleExt as _, theme,
 };
-use ymapi::{ArtistSummary, ContextRef, CoverSize, PlaylistSummary, TrackSummary};
+use ya_music::{Artist, CoverSize, Playlist, PlaylistId, Track, TracklistId};
 
 use crate::copy::{CONNECTION_HINT, RETRY};
 use crate::model::{
@@ -371,14 +371,14 @@ struct Overview {
     /// for the same reason `app` is.
     player: Entity<PlayerVm>,
     likes: TrackIdSet,
-    preview: Vec<TrackSummary>,
+    preview: Vec<Track>,
     /// Which preview row's menu is open, and the focus it takes. Copied out of
     /// the view because the card is built by free functions that are handed a
     /// context, not the view.
     menu: MenuState,
     menu_focus: FocusHandle,
-    artists: HydrationState<ArtistSummary>,
-    playlists: HydrationState<PlaylistSummary>,
+    artists: HydrationState<Artist>,
+    playlists: HydrationState<Playlist>,
 }
 
 impl Render for Collection {
@@ -962,7 +962,7 @@ fn preview_columns(
 /// One preview row: a `ui::TrackRow` with every control the Liked screen gives
 /// it.
 fn preview_row(
-    track: &TrackSummary,
+    track: &Track,
     index: usize,
     ids: &Rc<[String]>,
     overview: &Overview,
@@ -994,7 +994,7 @@ fn preview_row(
             track
                 .cover_uri
                 .as_deref()
-                .and_then(|uri| ymapi::cover_url(uri, CoverSize::Row)),
+                .and_then(|uri| ya_music::cover_url(uri, CoverSize::Small)),
         )
         // By construction: the preview is derived from the liked ids, so the
         // outlined heart appears nowhere in it.
@@ -1049,7 +1049,7 @@ fn preview_row(
 /// `ShelfCard`'s own rule — `ui::ArtistCard` offers no activation, draws no
 /// pointer cursor and answers no hover.
 fn artists_section(
-    artists: &HydrationState<ArtistSummary>,
+    artists: &HydrationState<Artist>,
     tokens: &theme::Tokens,
     cx: &mut Context<Collection>,
 ) -> Option<AnyElement> {
@@ -1080,7 +1080,7 @@ fn artists_section(
     ))
 }
 
-fn artist_card(artist: &ArtistSummary) -> impl IntoElement + use<> {
+fn artist_card(artist: &Artist) -> impl IntoElement + use<> {
     // The card's own 142 and the circle's 88 are both `ui::ArtistCard`'s
     // defaults, so this shelf states neither.
     ArtistCard::new(
@@ -1091,7 +1091,7 @@ fn artist_card(artist: &ArtistSummary) -> impl IntoElement + use<> {
         artist
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Artist)),
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Medium)),
     )
 }
 
@@ -1102,7 +1102,7 @@ fn artist_card(artist: &ArtistSummary) -> impl IntoElement + use<> {
 /// card that opens nothing is the promise this codebase refuses to make
 /// (`design.md` decision 10).
 fn playlists_section(
-    playlists: &HydrationState<PlaylistSummary>,
+    playlists: &HydrationState<Playlist>,
     app: &Entity<AppVm>,
     tokens: &theme::Tokens,
     cx: &mut Context<Collection>,
@@ -1139,14 +1139,12 @@ fn playlists_section(
     ))
 }
 
-fn playlist_card(playlist: &PlaylistSummary, app: &Entity<AppVm>) -> impl IntoElement + use<> {
-    let context = playlist.context;
-    let ContextRef::Playlist { uid, kind } = context else {
-        // `own_playlists` holds playlists by construction, so an album here
-        // would be a defect in the snapshot rather than a state: it draws an
-        // inert card rather than navigating somewhere wrong.
-        return ShelfCard::new("playlist-unknown", playlist.title.clone()).width(PLAYLIST_CARD);
-    };
+fn playlist_card(playlist: &Playlist, app: &Entity<AppVm>) -> impl IntoElement + use<> {
+    let context = TracklistId::from(playlist.id);
+    let PlaylistId {
+        owner_uid: uid,
+        kind,
+    } = playlist.id;
 
     let app = app.clone();
 
@@ -1164,7 +1162,7 @@ fn playlist_card(playlist: &PlaylistSummary, app: &Entity<AppVm>) -> impl IntoEl
         playlist
             .cover_uri
             .as_deref()
-            .and_then(|uri| ymapi::cover_url(uri, CoverSize::Card)),
+            .and_then(|uri| ya_music::cover_url(uri, CoverSize::Large)),
     )
     // Navigation only: opening a playlist leaves the transport exactly where it
     // was.

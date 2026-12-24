@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use ymapi::{ContextRef, PlaylistSummary};
+use ya_music::{Playlist, PlaylistId, TracklistId};
 
 /// The service's own identity for the account's liked-tracks pseudo-playlist.
 ///
@@ -17,14 +17,14 @@ const LIKED_TRACKS_KIND: u64 = 3;
 
 /// One cell of the grid, after the Create card.
 ///
-/// A provisional entry is **not** a [`PlaylistSummary`]: a playlist the service
+/// A provisional entry is **not** a [`Playlist`]: a playlist the service
 /// has not confirmed has no `(uid, kind)`, and inventing one would give the card
 /// a route that opens nothing. The token is what tells two creations in flight
 /// apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaylistCell {
     /// A playlist the service has answered for.
-    Playlist(PlaylistSummary),
+    Playlist(Playlist),
     /// A playlist this app has asked for and not yet been given.
     Provisional { id: ProvisionalId, title: String },
 }
@@ -51,9 +51,9 @@ impl PlaylistCell {
     /// is what makes it un-activatable rather than a card that navigates
     /// nowhere.
     #[must_use]
-    pub fn context(&self) -> Option<ContextRef> {
+    pub fn context(&self) -> Option<TracklistId> {
         match self {
-            Self::Playlist(playlist) => Some(playlist.context),
+            Self::Playlist(playlist) => Some(playlist.id.into()),
             Self::Provisional { .. } => None,
         }
     }
@@ -86,10 +86,10 @@ impl PlaylistCell {
 #[must_use]
 pub fn cells(
     own: &[PlaylistCell],
-    liked: &[PlaylistSummary],
+    liked: &[Playlist],
     account_uid: Option<u64>,
 ) -> Vec<PlaylistCell> {
-    let mut seen: HashSet<ContextRef> = HashSet::new();
+    let mut seen: HashSet<TracklistId> = HashSet::new();
     let mut cells = Vec::with_capacity(own.len() + liked.len());
 
     let mut push = |cell: PlaylistCell, cells: &mut Vec<PlaylistCell>| {
@@ -100,7 +100,10 @@ pub fn cells(
             return;
         };
 
-        if let ContextRef::Playlist { uid, kind } = context
+        if let TracklistId::Playlist(PlaylistId {
+            owner_uid: uid,
+            kind,
+        }) = context
             && kind == LIKED_TRACKS_KIND
             && Some(uid) == account_uid
         {
@@ -124,25 +127,25 @@ pub fn cells(
 
 /// The account's own user id, as the playlists it owns state it.
 ///
-/// The session carries no uid — `AccountSummary` is a display name, a login and
+/// The session carries no uid — `ServiceAccount` is a display name, a login and
 /// two flags — so the only place the app learns its own uid is the answer to
 /// `users/{uid}/playlists/list`, where every entry is by definition this
 /// account's. `None` until one arrives.
 #[must_use]
-pub fn account_uid(own: &[PlaylistSummary]) -> Option<u64> {
-    own.iter().find_map(|playlist| match playlist.context {
-        ContextRef::Playlist { uid, .. } => Some(uid),
-        _ => None,
-    })
+pub fn account_uid(own: &[Playlist]) -> Option<u64> {
+    own.first().map(|playlist| playlist.id.owner_uid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn playlist(uid: u64, kind: u64, title: &str) -> PlaylistSummary {
-        PlaylistSummary {
-            context: ContextRef::Playlist { uid, kind },
+    fn playlist(uid: u64, kind: u64, title: &str) -> Playlist {
+        Playlist {
+            id: PlaylistId {
+                owner_uid: uid,
+                kind,
+            },
             title: title.to_string(),
             cover_uri: None,
             owner_name: None,
