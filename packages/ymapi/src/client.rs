@@ -38,6 +38,7 @@ use crate::shelf::{LandingResponse, ShelfEntry};
 use crate::stream::{Activation, StreamQuality, StreamSource, decodable_codecs, is_decodable};
 use crate::token::AccessToken;
 use crate::track::TrackSummary;
+use crate::wave::{WaveBatch, WaveFeedback};
 
 /// Re-sort a batch answer into the order the ids were asked for, dropping ids
 /// the service did not answer for.
@@ -1121,21 +1122,66 @@ impl YMApi {
     /// wave never starts. `StationTracks` carries none of those landmines, and it
     /// is the only rotor payload on this path that returns tracks at all.
     pub async fn wave_tracks(&self) -> Result<Vec<TrackSummary>, ApiError> {
+        Ok(self.wave_batch(None).await?.tracks)
+    }
+
+    /// One batch of "Моя волна", continuing after `after` when given.
+    ///
+    /// `after` is the id of the last track the listener already has. The rotor
+    /// uses it to pick what follows, which is how the wave keeps going without
+    /// repeating the batch it just played.
+    pub async fn wave_batch(&self, after: Option<String>) -> Result<WaveBatch, ApiError> {
         self.require_account()?;
 
         let client = self.detached();
 
         run(async move {
+            let mut options = GetStationTracksOptions::new(MY_WAVE_STATION).settings2(true);
+            if let Some(after) = after {
+                options = options.queue(after);
+            }
+
             let station = client
-                .get_station_tracks(&GetStationTracksOptions::new(MY_WAVE_STATION).settings2(true))
+                .get_station_tracks(&options)
                 .await
                 .map_err(ApiError::from)?;
 
-            Ok(station
-                .sequence
-                .iter()
-                .map(|item| TrackSummary::from(&item.track))
-                .collect())
+            Ok(WaveBatch {
+                batch_id: station.batch_id,
+                tracks: station
+                    .sequence
+                    .iter()
+                    .map(|item| TrackSummary::from(&item.track))
+                    .collect(),
+            })
+        })
+        .await?
+    }
+
+    /// Tell the rotor what happened in "Моя волна".
+    ///
+    /// Posted by hand rather than through `send_station_feedback`: in
+    /// `yandex-music` 0.7.0 that call addresses `rotor/session/{id}/feedback`,
+    /// the session API, not the station the wave plays from.
+    pub async fn wave_feedback(&self, feedback: WaveFeedback) -> Result<(), ApiError> {
+        self.require_account()?;
+
+        let mut url = format!("{}rotor/station/{MY_WAVE_STATION}/feedback", yandex_music::API_PATH);
+        if let Some(batch_id) = feedback.batch_id() {
+            url.push_str("?batch-id=");
+            url.push_str(batch_id);
+        }
+        let body = feedback.body(chrono::Utc::now());
+        let http = self.http();
+
+        run(async move {
+            let response = http.post(url).json(&body).send().await?;
+            let status = response.status();
+            if status.is_success() {
+                Ok(())
+            } else {
+                Err(ApiError::Service(status.to_string()))
+            }
         })
         .await?
     }

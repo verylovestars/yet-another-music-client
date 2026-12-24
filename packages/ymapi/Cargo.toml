@@ -34,13 +34,9 @@ chrono = { version = "0.4", features = ["serde"] }
 # owns a small runtime and bridges results back — see `runtime.rs`.
 tokio = { version = "1.48.0", features = ["rt-multi-thread", "sync"] }
 serde = { version = "1.0.228", features = ["derive"] }
+# Wave feedback bodies are built as dynamic JSON (see `wave.rs`).
+serde_json = "1.0"
 
 [dev-dependencies]
 tokio = { version = "1.48.0", features = ["rt", "macros"] }
 
-# Only the fixture tests and the live probes need a JSON parser: production
-# code here either goes through the vendor's models, through named wire types,
-# or through `reqwest`'s own `json()`. A probe that has to read a response whose
-# shape is not yet known needs a dynamic value to walk. Already in the graph
-# through `yandex-music`.
-serde_json = "1.0"

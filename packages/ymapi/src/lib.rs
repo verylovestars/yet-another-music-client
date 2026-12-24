@@ -41,6 +41,7 @@ mod storage;
 mod stream;
 mod token;
 mod track;
+mod wave;
 
 pub use account::AccountSummary;
 pub use auth::{DeviceFlow, DeviceGrant, GrantStatus, TokenSource};
@@ -63,3 +64,4 @@ pub use storage::{StorageError, TokenStore};
 pub use stream::{Activation, StreamQuality, StreamSource};
 pub use token::AccessToken;
 pub use track::TrackSummary;
+pub use wave::{WaveBatch, WaveFeedback};
